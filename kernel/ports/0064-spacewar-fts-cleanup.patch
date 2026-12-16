@@ -1,0 +1,277 @@
+SPDX-License-Identifier: GPL-2.0-only
+Subject: input: focaltech: bound frame preparation and unwind probe failures
+
+Avoid an allocation per verbose report and clearing 4K for a normal 62-byte
+packet. Preserve full padding for all ten contacts. Propagate deferred GPIO
+and slot setup failures; power down cleanly, drain IRQ before freeing buffers.
+
+--- a/drivers/input/touchscreen/focaltech_touch/focaltech_core.c
++++ b/drivers/input/touchscreen/focaltech_touch/focaltech_core.c
+@@ -345,24 +345,8 @@
+ *****************************************************************************/
+ static void fts_show_touch_buffer(u8 *data, u32 datalen)
+ {
+-	u32 i = 0;
+-	u32 count = 0;
+-	char *tmpbuf = NULL;
+-
+-	tmpbuf = devm_kzalloc(fts_data->dev, 1024, GFP_KERNEL);
+-	if (!tmpbuf)
+-		return;
+-
+-	for (i = 0; i < datalen; i++) {
+-		count += snprintf(tmpbuf + count, 1024 - count, "%02X,",
+-				  data[i]);
+-		if (count >= 1024)
+-			break;
+-	}
+-	dev_dbg(fts_data->dev, "touch_buf:%s", tmpbuf);
+-
+-	if (tmpbuf)
+-		tmpbuf = NULL;
++	/* No device-lifetime allocations for transient diagnostic frames. */
++	dev_dbg(fts_data->dev, "touch_buf:%*ph\n", min_t(u32, datalen, 64), data);
+ }
+ 
+ void fts_release_all_finger(void)
+@@ -511,12 +495,12 @@
+ 	return 0;
+ }
+ 
+-static int fts_read_touchdata(struct fts_ts_data *ts_data, u8 *buf)
++static int fts_read_touchdata(struct fts_ts_data *ts_data, u8 *buf, u16 size)
+ {
+ 	int ret = 0;
+ 
+ 	ts_data->touch_addr = 0x01;
+-	ret = fts_read(&ts_data->touch_addr, 1, buf, ts_data->touch_size);
++	ret = fts_read(&ts_data->touch_addr, 1, buf, size);
+ 
+ 	if (((0xEF == buf[1]) && (0xEF == buf[2]) && (0xEF == buf[3])) ||
+ 	    ((ret < 0) && (0xEF == buf[0]))) {
+@@ -538,11 +522,19 @@
+ {
+ 	int ret = 0;
+ 
+-	memset(touch_buf, 0xFF, FTS_MAX_TOUCH_BUF);
+-	ts_data->ta_size = ts_data->touch_size;
++	/* One snapshot: the diagnostic report length may change via sysfs.
++	 * Keep padding through the last possible extra-message coordinate.
++	 */
++	u16 size = READ_ONCE(ts_data->touch_size);
++
++	if (size < 3 || size > FTS_MAX_TOUCH_BUF)
++		return TOUCH_ERROR;
++
++	memset(touch_buf, 0xff, max_t(u16, size, FTS_TOUCH_DATA_LEN + 2));
++	ts_data->ta_size = size;
+ 
+ 	/*read touch data*/
+-	ret = fts_read_touchdata(ts_data, touch_buf);
++	ret = fts_read_touchdata(ts_data, touch_buf, size);
+ 	if (ret < 0) {
+ 		dev_err(ts_data->dev, "read touch data fails");
+ 		return TOUCH_ERROR;
+@@ -747,7 +739,7 @@
+ 
+ static irqreturn_t fts_irq_handler(int irq, void *data)
+ {
+-	struct fts_ts_data *ts_data = fts_data;
++	struct fts_ts_data *ts_data = data;
+ #if defined(CONFIG_PM) && FTS_PATCH_COMERR_PM
+ 	int ret = 0;
+ 
+@@ -781,6 +773,8 @@
+ 	struct fts_ts_platform_data *pdata = ts_data->pdata;
+ 
+ 	ts_data->irq = gpiod_to_irq(pdata->irq_gpio);
++	if (ts_data->irq < 0)
++		return ts_data->irq;
+ 	pdata->irq_gpio_flags = IRQF_TRIGGER_FALLING | IRQF_ONESHOT;
+ 	dev_info(ts_data->dev, "irq:%d, flag:%x", ts_data->irq,
+ 		 pdata->irq_gpio_flags);
+@@ -828,8 +822,12 @@
+ 					     pdata->keys[key_num]);
+ 	}
+ 
+-	input_mt_init_slots(input_dev, pdata->max_touch_number,
+-			    INPUT_MT_DIRECT);
++	ret = input_mt_init_slots(input_dev, pdata->max_touch_number,
++				  INPUT_MT_DIRECT);
++	if (ret) {
++		input_free_device(input_dev);
++		return ret;
++	}
+ 	input_set_abs_params(input_dev, ABS_MT_POSITION_X, pdata->x_min,
+ 			     pdata->x_max, 0, 0);
+ 	input_set_abs_params(input_dev, ABS_MT_POSITION_Y, pdata->y_min,
+@@ -873,11 +871,9 @@
+ 
+ 	ret = regulator_bulk_enable(ARRAY_SIZE(fts_tp_supplies),
+ 				    ts_data->supplies);
+-	if (ret < 0) {
+-		regulator_bulk_disable(ARRAY_SIZE(fts_tp_supplies),
+-				       ts_data->supplies);
++	/* regulator_bulk_enable() unwinds the rails it enabled on failure. */
++	if (ret < 0)
+ 		return ret;
+-	}
+ 
+ 	gpiod_set_value_cansleep(ts_data->reset_gpio, 0);
+ 
+@@ -964,22 +960,20 @@
+ 
+ 	ret = fts_get_dt_coords(dev, "focaltech,display-coords", pdata);
+ 	if (ret < 0)
+-		dev_err(dev, "Unable to get display-coords");
++		return dev_err_probe(dev, ret, "Unable to get display-coords\n");
+ 
+ 	/* key */
+ 	pdata->have_key = of_property_read_bool(np, "focaltech,have-key");
+ 	if (pdata->have_key) {
+ 		ret = of_property_read_u32(np, "focaltech,key-number",
+ 					   &pdata->key_number);
+-		if (ret < 0)
+-			dev_err(dev, "Key number undefined!");
++		if (ret < 0 || !pdata->key_number || pdata->key_number > FTS_MAX_KEYS)
++			return -EINVAL;
+ 
+ 		ret = of_property_read_u32_array(
+ 			np, "focaltech,keys", pdata->keys, pdata->key_number);
+ 		if (ret < 0)
+ 			dev_err(dev, "Keys undefined!");
+-		else if (pdata->key_number > FTS_MAX_KEYS)
+-			pdata->key_number = FTS_MAX_KEYS;
+ 
+ 		ret = of_property_read_u32_array(np, "focaltech,key-x-coords",
+ 						 pdata->key_x_coords,
+@@ -1004,10 +998,9 @@
+ 	}
+ 
+ 	pdata->irq_gpio = devm_gpiod_get(dev, "focaltech,irq", GPIOD_ASIS);
+-	if (IS_ERR(pdata->irq_gpio)) {
+-		dev_err(dev, "Unable to get irq_gpio");
+-		pdata->irq_gpio = NULL;
+-	}
++	if (IS_ERR(pdata->irq_gpio))
++		return dev_err_probe(dev, PTR_ERR(pdata->irq_gpio),
++				     "Unable to get irq_gpio\n");
+ 
+ 	ret = of_property_read_u32(np, "focaltech,max-touch-number", &temp_val);
+ 	if (ret < 0) {
+@@ -1147,19 +1140,22 @@
+ 	if (ts_data->dev->of_node) {
+ 		ret = fts_parse_dt(ts_data->dev, ts_data->pdata);
+ 		if (ret)
+-			dev_err(&spi->dev, "device-tree parse fail");
++			goto err_power;
+ 	} else {
+ 		if (ts_data->dev->platform_data)
+ 			memcpy(ts_data->pdata, ts_data->dev->platform_data,
+ 			       sizeof(struct fts_ts_platform_data));
+-		else
+-			return dev_err_probe(&spi->dev, -ENODEV,
+-					     "Platform_data is null\n");
++		else {
++			ret = -ENODEV;
++			goto err_power;
++		}
+ 	}
+ 
+ 	ts_data->ts_workqueue = create_singlethread_workqueue("fts_wq");
+-	if (!ts_data->ts_workqueue)
+-		dev_err(&spi->dev, "create fts workqueue fail");
++	if (!ts_data->ts_workqueue) {
++		ret = -ENOMEM;
++		goto err_power;
++	}
+ 
+ 	spin_lock_init(&ts_data->irq_lock);
+ 	mutex_init(&ts_data->report_mutex);
+@@ -1187,7 +1183,7 @@
+ 
+ 	ret = fts_gpio_configure(ts_data);
+ 	if (ret)
+-		dev_err(&spi->dev, "configure the gpios fail");
++		goto err_irq_req;
+ 
+ #if (!FTS_CHIP_IDC)
+ 	fts_request_handle_reset(ts_data, 200);
+@@ -1199,6 +1195,18 @@
+ 		goto err_irq_req;
+ 	}
+ 
++	ret = fts_irq_registration(ts_data);
++	if (ret)
++		goto err_irq_req;
++
++	ret = fts_fwupg_init(ts_data);
++	if (ret) {
++		free_irq(ts_data->irq, ts_data);
++		goto err_irq_req;
++	}
++
++	INIT_WORK(&ts_data->resume_work, fts_resume_work);
++	/* Publish controls only after the driver can service them. */
+ 	ret = fts_create_sysfs(ts_data);
+ 	if (ret)
+ 		dev_err(&spi->dev, "create sysfs node fail");
+@@ -1206,19 +1214,6 @@
+ 	ret = fts_ex_mode_init(ts_data);
+ 	if (ret)
+ 		dev_err(&spi->dev, "init glove/cover/charger fail");
+-
+-	ret = fts_irq_registration(ts_data);
+-	if (ret) {
+-		dev_err(&spi->dev, "request irq failed");
+-		goto err_irq_req;
+-	}
+-
+-	ret = fts_fwupg_init(ts_data);
+-	if (ret)
+-		dev_err(&spi->dev, "init fw upgrade fail");
+-
+-	if (ts_data->ts_workqueue)
+-		INIT_WORK(&ts_data->resume_work, fts_resume_work);
+ 
+ #if defined(CONFIG_PM) && FTS_PATCH_COMERR_PM
+ 	init_completion(&ts_data->pm_completion);
+@@ -1235,11 +1230,13 @@
+ err_buffer_init:
+ 	input_unregister_device(ts_data->input_dev);
+ err_input_init:
+-	if (ts_data->ts_workqueue)
+-		destroy_workqueue(ts_data->ts_workqueue);
+ err_bus_init:
+-	kfree_safe(ts_data->bus_tx_buf);
+-	kfree_safe(ts_data->bus_rx_buf);
++	destroy_workqueue(ts_data->ts_workqueue);
++	fts_bus_exit(ts_data);
++err_power:
++	fts_power_off(ts_data);
++	spi_set_drvdata(spi, NULL);
++	fts_data = NULL;
+ 
+ 	return ret;
+ }
+@@ -1250,8 +1247,10 @@
+ 	fts_remove_sysfs(fts_data);
+ 	fts_ex_mode_exit(fts_data);
+ 
++	/* Drain the threaded recovery before dropping its firmware buffers. */
++	device_init_wakeup(&spi->dev, false);
++	disable_irq(fts_data->irq);
+ 	fts_fwupg_exit(fts_data);
+-
+ 	free_irq(fts_data->irq, fts_data);
+ 
+ 	fts_bus_exit(fts_data);
+@@ -1262,6 +1261,8 @@
+ 		destroy_workqueue(fts_data->ts_workqueue);
+ 
+ 	fts_power_off(fts_data);
++	spi_set_drvdata(spi, NULL);
++	fts_data = NULL;
+ }
+ 
+ static const struct spi_device_id fts_ts_id[] = {

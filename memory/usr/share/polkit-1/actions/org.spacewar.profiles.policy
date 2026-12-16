@@ -1,0 +1,16 @@
+<policyconfig>
+  <action id="org.spacewar.profiles.set">
+    <description>Изменить профиль энергопотребления Spacewar</description>
+    <message>Нужен активный локальный сеанс</message>
+    <defaults>
+      <allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active>
+    </defaults>
+  </action>
+  <action id="org.spacewar.profiles.hold">
+    <description>Временно удерживать профиль энергопотребления Spacewar</description>
+    <message>Нужен активный локальный сеанс</message>
+    <defaults>
+      <allow_any>no</allow_any><allow_inactive>no</allow_inactive><allow_active>yes</allow_active>
+    </defaults>
+  </action>
+</policyconfig>

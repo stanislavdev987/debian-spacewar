@@ -1,24 +1,74 @@
 #!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
 set -euo pipefail
-. /etc/spacewar-memory
-[[ $DISK_MIB =~ ^[0-9]{1,6}$ && $PRIORITY =~ ^[0-9]{1,3}$ ]] || exit 2
-((DISK_MIB)) || exit 0
-root=$(findmnt -rn -o SOURCE /)
-[[ $(findmnt -rn -o FSTYPE /) == ext4 && $(blkid -s LABEL -o value "$root") == SPACEDEB13 ]]
-# Не менять размер внешних дисков без явного согласия.
-if [[ $(lsblk -dnro PARTLABEL "$root") == userdata && -e /etc/spacewar-grow-userdata ]]; then
-    resize2fs "$root"
-    rm -f /etc/spacewar-grow-userdata
-fi
-umask 077
+export LC_ALL=C
+die() { echo "spacewar-swap: $*" >&2; exit 1; }
+marker=/etc/spacewar-grow-userdata
 file=/.spacewar.swap
-if [[ ! -e $file ]]; then
-    (( $(df -Pm /|awk 'END{print $4}') >= DISK_MIB+4096 )) || { echo "Для swap и 4 ГиБ запаса расширьте ext4";exit 1; }
+. /etc/spacewar-memory
+[[ $DISK_MIB =~ ^[0-9]{1,6}$ && $PRIORITY =~ ^[0-9]{1,3}$ ]] || die 'некорректная конфигурация'
+DISK_MIB=$((10#$DISK_MIB))
+PRIORITY=$((10#$PRIORITY))
+if (( ! DISK_MIB )) && [[ ! -e $marker && ! -L $marker ]]; then exit 0; fi
+
+# По MAJ:MIN именно смонтированной корневой ФС, а не по первой найденной метке.
+read -r mm fs opts < <(findmnt -rn -o MAJ:MIN,FSTYPE,OPTIONS --target /)
+[[ $mm =~ ^[0-9]+:[0-9]+$ && $fs == ext4 && ,$opts, == *,rw,* ]] || die 'нужен корень ext4 rw'
+sys=$(readlink -e "/sys/dev/block/$mm")
+root="/dev/${sys##*/}"
+[[ -b $root && ! -L $root && $(lsblk -dnro MAJ:MIN "$root") == "$mm" ]] || die 'не совпадает устройство корня'
+[[ $(blkid -p -s LABEL -o value "$root") == SPACEDEB13 ]] || die 'неверная метка корня'
+tr '\0' '\n' </sys/firmware/devicetree/base/compatible | grep -Fxq 'nothing,spacewar' || die 'это не Spacewar'
+
+case "$sys" in
+    */1d84000.ufshc/*)
+        [[ -f $sys/partition ]] && grep -Fxq PARTNAME=userdata "$sys/uevent" || die 'корень не на userdata'
+        # Событие bind UFS может опередить async_scan. Повторяем политику 89-spacewar
+        # только на контроллере текущего корня; без подтверждения не нагружать UFS.
+        scale=/sys/bus/platform/devices/1d84000.ufshc/clkscale_enable
+        [[ -r $scale ]] || die 'нет контроля UFS'
+        case "$(<"$scale")" in
+            0) ;;
+            1) printf '0\n' > "$scale" || die 'не удалось отключить масштабирование UFS'
+               [[ $(<"$scale") == 0 ]] || die 'масштабирование UFS осталось включено' ;;
+            *) die 'неизвестное состояние UFS' ;;
+        esac
+        if [[ -e $marker || -L $marker ]]; then
+            [[ ! -L $marker && -f $marker && $(stat -c '%u:%a:%s:%h' "$marker") == 0:644:0:1 ]] ||
+                die 'неверные атрибуты маркера роста'
+            resize2fs "$root"
+            rm -- "$marker"
+        fi ;;
+    */usb[0-9]*/*)
+        [[ ! -e $marker && ! -L $marker ]] || die 'расширение USB-корня запрещено' ;;
+    *) die 'неизвестное размещение корня' ;;
+esac
+((DISK_MIB)) || exit 0
+umask 077
+space_ok() {
+    local free
+    free=$(df -B1 --output=avail / | awk 'END {print $1}')
+    [[ $free =~ ^[0-9]+$ ]] && (( free >= ($1+4096)*1048576 ))
+}
+if [[ ! -e $file && ! -L $file ]]; then
+    space_ok "$DISK_MIB" || die 'для swap и 4 ГиБ запаса недостаточно места'
     tmp=$(mktemp /.spacewar-swap.XXXXXXXX)
     trap 'rm -f -- "$tmp"' EXIT
     fallocate -l "${DISK_MIB}M" "$tmp"
     mkswap "$tmp"
+    space_ok 0 || die 'слишком мало места после выделения swap'
     mv -Tn "$tmp" "$file"
+    [[ ! -e $tmp ]] || die 'файл swap появился во время подготовки'
+    trap - EXIT
 fi
-[[ ! -L $file && -f $file && $(stat -c '%u:%a:%s' "$file") == "0:600:$((DISK_MIB*1048576))" ]]
+[[ ! -L $file && -f $file && $(stat -c '%u:%a:%s:%h' "$file") == "0:600:$((DISK_MIB*1048576)):1" ]] ||
+    die 'неверные атрибуты файла swap'
+# При restart не пытаться повторно swapon и не делать опасный swapoff.
+active=$(swapon --noheadings --raw --show=NAME,PRIO)
+while read -r name prio; do
+    if [[ $name == "$file" ]]; then
+        [[ $prio == "$PRIORITY" ]] || die 'активный swap имеет другой приоритет'
+        exit 0
+    fi
+done <<< "$active"
 swapon -p "$PRIORITY" "$file"

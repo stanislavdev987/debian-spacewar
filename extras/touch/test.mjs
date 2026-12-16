@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const code = readFileSync(new URL('./spacewar-touch@spacewar.local/logic.js', import.meta.url), 'utf8');
-const {PAD, MODS, MOD_KEYS, chord, physicalKeyboard, shortcutCharacters} =
+const {PAD, MODS, MOD_KEYS, mergedKeys, chord, physicalKeyboard, shortcutCharacters} =
     await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 
 test('полный блок навигации и терминала', () => {
@@ -61,4 +61,19 @@ test('udev: две физические клавиатуры, но не кноп
     assert(!physicalKeyboard({...base, keyboard:'0', path:'/sys/devices/platform/gpio-keys/input/input12/event12'}));
     assert(!physicalKeyboard({...base, keyboard:undefined, path:'/sys/devices/platform/touchscreen/input/input12/event12'}));
     assert(!physicalKeyboard({...base, node:'/dev/input/by-id/event12', path:'/sys/devices/usb12'}));
+});
+
+test('Ctrl от GNOME и Shift с панели образуют одно нажатие с обратным отпусканием', () => {
+    const keysyms = {KEY_Control_L: 1, KEY_Shift_L: 2};
+    const native = new Set([1]);
+    const keys = mergedKeys(new Set(['Control', 'Shift']), native, keysyms);
+    assert.deepEqual(keys, [1, 2]);
+    assert.deepEqual([...native], [1]);
+    const log = [];
+    chord(keys, 3, (v, down) => log.push(down ? v : -v));
+    assert.deepEqual(log, [1,2,3,-3,-2,-1]);
+});
+test('без штатных модификаторов сохраняется порядок клавиш панели', () => {
+    assert.deepEqual(mergedKeys(new Set(['Alt','Control']), undefined,
+        {KEY_Control_L: 1, KEY_Alt_L: 2}), [1, 2]);
 });

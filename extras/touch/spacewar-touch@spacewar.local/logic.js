@@ -28,6 +28,16 @@ export function shortcutCharacters(str, modifiers) {
     });
 }
 
+// Shell's terminal layer and Spacewar's toolbar can both toggle modifiers.
+export function mergedKeys(names, native, keysyms) {
+    const keys = new Set(native ?? []);
+    for (const mod of MODS) {
+        if (names.has(mod))
+            keys.add(keysyms[`KEY_${MOD_KEYS[mod]}`]);
+    }
+    return [...keys];
+}
+
 export function chord(mods, key, emit) {
     const pressed = [];
     try {

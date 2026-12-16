@@ -96,18 +96,26 @@ def backup(a,slot):
     (a.backup_dir/'backup.json').write_text(json.dumps(m,indent=2)+'\n')
     print('Сохранены только boot/dtbo/vendor_boot A/B. Нужны также отдельные резервные копии данных и калибровок.')
 
-def manifest(a,verify=True):
-    guard(a.backup_dir and a.backup_dir.is_dir(),'Нужна локальная копия разделов --backup-dir')
-    m=json.loads((a.backup_dir/'backup.json').read_text())
-    guard(m['device']=='spacewar' and m['id']==digest_bytes(a.serial.encode()) and m['android'] in ('a','b'),
+def manifest(a):
+    guard(a.backup_dir and a.backup_dir.is_dir() and not a.backup_dir.is_symlink(),
+          'Нужна локальная копия разделов --backup-dir')
+    manifest_path=a.backup_dir/'backup.json'
+    guard(not manifest_path.is_symlink() and manifest_path.is_file() and manifest_path.stat().st_size<=16384,
+          'Отсутствует или повреждён backup.json')
+    m=json.loads(manifest_path.read_text())
+    guard(isinstance(m,dict) and m.get('device')=='spacewar' and
+          m.get('id')==digest_bytes(a.serial.encode()) and m.get('android') in ('a','b'),
           'Архив не относится к этому Spacewar')
-    if verify:
-        for name,kind,size in parts():
-            p=a.backup_dir/(name+'.img')
-            guard(not p.is_symlink() and p.is_file() and p.stat().st_size==size and digest(p)==m['sha256'][name],
-                  'Повреждена резервная копия '+name)
-            with p.open('rb') as f:
-                guard(f.read(8).startswith(MAGIC[kind]),'Не найден заголовок Android: '+name+'; проверьте набор восстановления')
+    hashes=m.get('sha256')
+    guard(isinstance(hashes,dict) and set(hashes)=={name for name,_,_ in parts()},
+          'В backup.json должны быть суммы всех шести разделов')
+    for name,kind,size in parts():
+        p=a.backup_dir/(name+'.img')
+        guard(not p.is_symlink() and p.is_file() and p.stat().st_size==size,
+              'Повреждена резервная копия '+name)
+        with p.open('rb') as f:
+            guard(f.read(8).startswith(MAGIC[kind]),'Не найден заголовок Android: '+name+'; проверьте набор восстановления')
+        guard(digest(p)==hashes[name],'Не совпала сумма резервной копии '+name)
     return m['android']
 
 def getvar(a,key,optional=False):
@@ -128,10 +136,23 @@ def env(a):
     print(f'bootloader: product={product}, unlocked={unlocked}, current-slot={slot}')
     return slot
 
-def check_sizes(a):
+def check_boot_sizes(a):
     for name,_,size in parts():
         guard(int(getvar(a,'partition-size:'+name),0)==size, 'Разметка отличается: '+name)
+
+
+def check_sizes(a):
+    check_boot_sizes(a)
     return int(getvar(a,'partition-size:userdata'),0)
+
+def require_stock_slot(a, original):
+    # Fail closed on missing, ambiguous or nonstandard answers.
+    guard(getvar(a,'slot-count')=='2','Не подтверждены два слота загрузчика')
+    guard(getvar(a,'snapshot-update-status')=='none',
+          'Не подтверждено завершение OTA: остановитесь и проверьте Nothing OS')
+    guard(getvar(a,'slot-successful:'+original)=='yes' and getvar(a,'slot-unbootable:'+original)=='no',
+          'Загрузчик не подтвердил работоспособность исходного слота')
+
 
 def checked_image(a,mode):
     guard(a.images,'Укажите распакованные файлы --images')
@@ -198,7 +219,7 @@ def main(a):
         slot=property_map(a)
         if a.action=='backup':backup(a,slot)
         return
-    original=manifest(a,a.action not in ('check','probe'))
+    original=manifest(a)
     alt=other(original)
     current=env(a)
     def run(*cmd, bulk=False):
@@ -220,12 +241,21 @@ def main(a):
     if a.action=='check':
         print('userdata:',check_sizes(a),'bytes; Android:',original)
         return
+    if a.apply:
+        require_stock_slot(a,original)
     if a.action in ('probe','usb'):
+        if a.action=='probe':
+            guard(current==original,'Активный слот не совпадает с исходным слотом в резервной копии')
+            check_boot_sizes(a)
         img=checked_image(a,a.action)
         if a.action=='usb':
             print('USB-профиль загружает только доверенную внешнюю ФС; на ней возможны изменения.')
-        if ask(a,'RAM '+a.action+' '+a.serial):
+        if ask(a,'RAM '+a.action):
+            if a.action=='probe':
+                guard(manifest(a)==original,'Исходный слот в резервной копии изменился')
+                check_boot_sizes(a)
             guard(env(a)==current,'Подключённое устройство или текущий слот изменились')
+            require_stock_slot(a,original)
             run('boot',img)
         return
     guard(a.action in ('stage-probe','install','restore'),'Недопустимый режим')
@@ -236,6 +266,7 @@ def main(a):
         print('Загрузка исходного слота, возврат трёх резервных образов второго слота. Данные не восстанавливаются.')
         if not ask(a,'RESTORE '+a.serial+' '+alt):return
         guard(env(a)==current and check_sizes(a)==capacity,'Устройство или разметка изменились')
+        require_stock_slot(a,original)
         run('set_active',original)
         guard(getvar(a,'current-slot')==original,'Не удалось выбрать исходный слот')
         for part in ('vendor_boot','dtbo','boot'):
@@ -251,6 +282,7 @@ def main(a):
         print('Только если из RAM не загружается: перезапись boot, очистка dtbo и vendor_boot запасного слота. Не при незавершённом OTA!')
         if not ask(a,'REPLACE SPARE '+a.serial+' '+alt):return
         guard(env(a)==original and check_sizes(a)==capacity,'Устройство или разметка изменились')
+        require_stock_slot(a,original)
         run('flash','boot_'+alt,probe)
         for part in ('dtbo','vendor_boot'):
             run('erase',part+'_'+alt)
@@ -262,6 +294,7 @@ def main(a):
         print('ВНИМАНИЕ: уничтожение ВСЕХ пользовательских данных Android обоих слотов. Будет стёрт userdata.')
         if not ask(a,'PROBE OK BACKUP OK ERASE USERDATA '+a.serial+' '+alt):return
         guard(env(a)==alt and check_sizes(a)==capacity,'Устройство или разметка изменились')
+        require_stock_slot(a,original)
         run('erase','userdata')
         run('-S','128M','flash','userdata',root,bulk=True)
         run('flash','boot_'+alt,boot)

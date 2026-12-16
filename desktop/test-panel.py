@@ -27,10 +27,35 @@ class Panel(unittest.TestCase):
         serial, layout, changed = select(sample(), first=True)
         self.assertTrue(changed)
         message = GLib.Variant(PANEL['SIG'], (serial, 0, layout, {})).unpack()
-        self.assertEqual(message[2][0], (0,0,1.5,0,True,[('DSI-1','1080x2400@120',{'color-mode':0})]))
+        self.assertEqual(message[2][0], (0,0,1.5,0,True,[('DSI-1','1080x2400@60',{'color-mode':0})]))
 
     def test_keep60(self):
         self.assertFalse(select(sample([60], [1.,2.]), first=True)[2])
+
+    def test_each_fixed_rate(self):
+        for hz in (60, 90, 120):
+            self.assertEqual(select(sample(), hz=hz)[1][0][5][0][1], f'1080x2400@{hz}')
+
+    def test_first_does_not_override_high_refresh(self):
+        state = sample()
+        for mode in state[1][0][1]:
+            mode[6]['is-current'] = mode[0].endswith('@120')
+        self.assertEqual(select(state, first=True)[1][0][5][0][1], '1080x2400@120')
+
+    def test_no_vrr_or_interlace_without_support(self):
+        for props in [{'is-interlaced': True}, {'refresh-rate-mode': 'variable'},
+                      {'refresh-rate-mode': 'future'}]:
+            state = sample()
+            state[1][0][1][0][6].update(props)
+            with self.assertRaises(ValueError):
+                select(state, hz=120)
+            state[1][0][1][-1][6].update(props)
+            with self.assertRaises(ValueError):
+                select(state, first=True)
+
+    def test_reject_ambiguous_request(self):
+        with self.assertRaises(ValueError):
+            select(sample(), first=True, hz=120)
 
     def test_strict_rate(self):
         with self.assertRaises(ValueError):
@@ -59,6 +84,62 @@ class Panel(unittest.TestCase):
         state[1][0]=(('HDMI-1', 'V', 'M', 'S'),*state[1][0][1:])
         with self.assertRaises(ValueError):
             select(state, first=True)
+
+
+class Profile(unittest.TestCase):
+    def setUp(self):
+        self.state = sample()
+        self.requests = []
+        self.watch = PANEL['ProfileFollower'](lambda: self.state,
+            lambda serial, layout: self.requests.append(layout[0][5][0][1]))
+        self.set_active(120)
+
+    def set_active(self, hz):
+        for mode in self.state[1][0][1]:
+            mode[6]['is-current'] = mode[0] == f'1080x2400@{hz}'
+
+    def test_roundtrip(self):
+        for hz in (90, 120):
+            self.requests.clear()
+            self.set_active(hz)
+            self.watch.profile_changed('balanced')
+            self.watch.profile_changed('power-saver')
+            self.set_active(60)
+            self.watch.display_changed()
+            self.watch.profile_changed('power-saver')
+            self.watch.profile_changed('balanced')
+            self.assertEqual(self.requests, ['1080x2400@60', f'1080x2400@{hz}'])
+
+    def test_reject(self):
+        self.watch.profile_changed('power-saver')
+        self.watch.profile_changed('balanced')
+        self.assertEqual(self.requests, ['1080x2400@60'])
+
+    def test_manual(self):
+        self.watch.profile_changed('power-saver')
+        for rate in (60, 90, 60):
+            self.set_active(rate)
+            self.watch.display_changed()
+        self.watch.profile_changed('performance')
+        self.assertEqual(self.requests, ['1080x2400@60'])
+
+    def test_no_60(self):
+        self.state[1][0][1].pop()
+        with self.assertRaises(ValueError):
+            self.watch.profile_changed('power-saver')
+        self.assertFalse(self.requests)
+
+    def test_noop(self):
+        self.set_active(60)
+        self.watch.profile_changed('power-saver')
+        self.watch.profile_changed('balanced')
+        self.assertFalse(self.requests)
+
+    def test_failed_apply(self):
+        self.watch.apply = lambda *_: (_ for _ in ()).throw(ValueError('no mode'))
+        with self.assertRaises(ValueError):
+            self.watch.profile_changed('power-saver')
+        self.assertIsNone(self.watch.saved)
 
 
 if __name__ == '__main__':

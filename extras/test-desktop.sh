@@ -78,6 +78,12 @@ test "$(gsettings get org.gnome.desktop.a11y.applications screen-keyboard-enable
 test "$(gsettings get org.gnome.desktop.input-sources sources)" = "[('xkb', 'us'), ('xkb', 'ru')]"
 test "$(gsettings get org.gnome.settings-daemon.peripherals.touchscreen orientation-lock)" = true
 test "$(gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type)" = "'nothing'"
+test "$(gsettings get org.gnome.desktop.session idle-delay)" = 'uint32 120'
+test "$(gsettings get org.gnome.desktop.screensaver lock-enabled)" = true
+test "$(gsettings get org.gnome.desktop.screensaver lock-delay)" = 'uint32 0'
+test "$(gsettings get org.gnome.settings-daemon.plugins.power idle-dim)" = true
+test "$(gsettings get org.gnome.settings-daemon.plugins.power idle-brightness)" = 20
+test "$(gsettings get org.gnome.settings-daemon.plugins.power ambient-enabled)" = false
 test "$(gsettings get org.gnome.desktop.wm.preferences button-layout)" = "':minimize,maximize,close'"
 test "$(gsettings range org.gnome.desktop.interface text-scaling-factor | head -1)" = 'type d' ||
     gsettings range org.gnome.desktop.interface text-scaling-factor | grep -q '^range d '
@@ -99,7 +105,7 @@ sample = GLib.Variant('(ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv})
 n, layout, changed = sw['select'](sample, first=True)
 assert changed
 payload = GLib.Variant(sw['SIG'], (n, 0, layout, {})).unpack()
-assert payload[2][0] == (0,0,1.5,0,True,[('DSI-1','1080x2400@120',{})])
+assert payload[2][0] == (0,0,1.5,0,True,[('DSI-1','1080x2400@60',{})])
 # Multi-output and invented refresh rates must be rejected.
 bad = (sample[0], sample[1]*2, sample[2], sample[3])
 for v, k in [(bad,{'first': True}), (sample, {'hz':144})]:

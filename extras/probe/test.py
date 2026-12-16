@@ -8,6 +8,7 @@ from pathlib import Path
 import runpy
 import stat
 import subprocess
+import sys
 import tempfile
 from types import SimpleNamespace
 import unittest
@@ -57,6 +58,10 @@ class Host(unittest.TestCase):
     def test_chooses_rootless_linux_and_override(self):
         self.assertEqual(H.platform_mode({'PREFIX':'/data/data/com.termux/files/usr'},'/tmp/bin/python'),'termux')
         self.assertEqual(H.platform_mode({'TERMUX_VERSION':'x'},'/tmp/bin/python'),'termux')
+        self.assertEqual(H.platform_mode({},'/data/user/10/com.termux/files/usr/bin/python'),'termux')
+        self.assertEqual(H.platform_mode({'PREFIX':'/data/user/20/com.termux/files/usr'},'/usr/bin/python3'),'termux')
+        self.assertEqual(H.platform_mode({'PREFIX':'/data/user/20/com.termux.other/files/usr'},'/usr/bin/python'),'linux')
+        self.assertEqual(H.platform_mode({'PREFIX':'/data/data/com.termux'},'/usr/bin/python'),'termux')
         self.assertEqual(H.platform_mode({'PREFIX':'/usr'},'/usr/bin/python3'),'linux')
         with tempfile.TemporaryDirectory() as d:
             base=Path(d)
@@ -148,7 +153,9 @@ class Preflight(unittest.TestCase):
     def test_fastboot_commands_safe_and_scrubbed(self):
         t=H.Tools(args())
         vals={'product':'spacewar','current-slot':'a','is-userspace':'no','slot-count':'2',
-              'unlocked':'yes','partition-size:boot_a':'0x06000000','partition-size:userdata':'cafe-serial'}
+              'unlocked':'yes','partition-size:boot_a':'0x06000000','partition-size:userdata':'cafe-serial',
+              'snapshot-update-status':'Merging','slot-successful:a':'yes','slot-unbootable:a':'no',
+              'slot-unbootable:b':'slot-private-value'}
         def call(*cmd):
             if cmd==('fastboot','devices'):return reply(stderr=SERIAL+' fastboot')
             self.assertEqual(cmd[:4],('fastboot','-s',SERIAL,'getvar'))
@@ -159,6 +166,10 @@ class Preflight(unittest.TestCase):
         self.assertEqual(mocked.call_count,len(P.FB_KEYS)+len(P.FB_SIZES)+1)
         self.assertEqual(facts['partition_sizes_bytes']['boot_a'],96<<20)
         self.assertEqual(facts['partition_sizes_bytes']['userdata'],'unknown')
+        self.assertEqual(facts['snapshot_update_status'],'merging')
+        self.assertEqual(facts['boot_slots'],{'a':{'successful':'yes','unbootable':'no'},
+                                             'b':{'successful':'unknown','unbootable':'unknown'}})
+        self.assertNotIn('slot-private-value',json.dumps(facts))
         for s in (SERIAL,'cafe-serial','n/a'):self.assertNotIn(s,json.dumps(facts))
         with patch.object(t,'call',return_value=reply(SERIAL+' fastboot\nSECOND fastboot')) as mocked:
             with self.assertRaises(H.HostError):P.fastboot_report(t)
@@ -185,7 +196,8 @@ class Phone(unittest.TestCase):
         self.a=args(action='install',serial=SERIAL,tools=H.Tools(args(host='termux')),
                     apply=True,bulk_timeout=3600,backup_dir=self.temp,images=Path('.'),bootloader_seen=False)
         self.vars={'current-slot':'b','product':'spacewar','unlocked':'yes','is-userspace':'no',
-                   'partition-size:userdata':hex(200<<30)}
+                   'partition-size:userdata':hex(200<<30),'slot-count':'2',
+                   'snapshot-update-status':'none','slot-successful:a':'yes','slot-unbootable:a':'no'}
         self.vars.update({'partition-size:'+n:hex(s) for n,_,s in F.parts()})
         self.ops=[]
         for name,value in [('manifest','a'),('checked_image','/boot.img'),('checked_root','/rootfs.img'),
@@ -210,7 +222,9 @@ class Phone(unittest.TestCase):
     def test_dry_runs_do_not_write(self):
         self.a.apply=False
         self.ask.return_value=False
-        for action in ('install','restore','usb','probe','check'):self.run_action(action)
+        for action in ('install','restore','usb','check'):self.run_action(action)
+        self.vars['current-slot']='a'
+        self.run_action('probe')
         self.assertEqual(self.ops,[])
 
     def test_bulk_window_only_for_userdata(self):
@@ -219,6 +233,14 @@ class Phone(unittest.TestCase):
                                    (('-S','128M','flash','userdata','/rootfs.img'),{'timeout':3600}),
                                    (('flash','boot_b','/boot.img'),{'timeout':60}),
                                    (('set_active','b'),{'timeout':60})])
+
+    def test_every_persistent_action_stops_for_unfinished_ota(self):
+        for action in ('install','restore','stage-probe','usb','probe'):
+            self.vars['snapshot-update-status']='snapshotted'
+            with self.subTest(action=action),self.assertRaisesRegex(ValueError,'OTA'):
+                self.run_action(action)
+            self.ask.assert_not_called()
+            self.assertEqual(self.ops,[])
 
     def test_abort_no_retry_no_fallback(self):
         def fail(*cmd,**kw):
@@ -266,6 +288,171 @@ class Phone(unittest.TestCase):
     def test_restore_keeps_protected_partitions_untouched(self):
         self.run_action('restore')
         self.assertEqual([x[:2] for x,_ in self.ops],[('set_active','a'),('flash','vendor_boot_b'),('flash','dtbo_b'),('flash','boot_b')])
+
+
+class RetiredBootCli(unittest.TestCase):
+    def test_legacy_apply_stops_before_touching_usb(self):
+        for action in ('backup','probe','stage-probe','usb','install','restore'):
+            with self.subTest(action=action):
+                r=subprocess.run([sys.executable,'-B',str(HERE.parents[1]/'boot/phone.py'),
+                                  action,'--serial',SERIAL,'--apply'],capture_output=True,timeout=10)
+                self.assertEqual(r.returncode,2)
+                self.assertIn(b'extras/probe/README.md',r.stderr)
+                self.assertNotIn(SERIAL.encode(),r.stdout+r.stderr)
+
+
+class RamBackup(unittest.TestCase):
+    """Use real local manifests and hashes; no executable talks to USB."""
+    def setUp(self):
+        wd=tempfile.TemporaryDirectory()
+        self.addCleanup(wd.cleanup)
+        self.temp=Path(wd.name)
+        self.backup=self.temp/'backup'
+        self.backup.mkdir(mode=0o700)
+        q=patch.dict(F.SIZES,{'boot':64,'vendor_boot':32,'dtbo':16},clear=True)
+        self.addCleanup(q.stop)
+        q.start()
+        self.a=args(action='probe',serial=SERIAL,tools=H.Tools(args(host='termux')),
+                    apply=True,bulk_timeout=3600,backup_dir=self.backup,
+                    images=self.temp,bootloader_seen=False)
+        self.vars={'current-slot':'a','product':'spacewar','unlocked':'yes','is-userspace':'no',
+                   'slot-count':'2','snapshot-update-status':'none','slot-successful:a':'yes','slot-unbootable:a':'no'}
+        self.vars.update({'partition-size:'+n:hex(s) for n,_,s in F.parts()})
+        self.ops=[]
+        q=patch.object(self.a.tools,'call',side_effect=self.transport)
+        self.addCleanup(q.stop)
+        q.start()
+        # The real local boot-profile validator runs, but this fixture
+        # only has header fields and is not an executable boot image.
+        data=bytearray(4096)
+        data[:8]=b'ANDROID!'
+        F.struct.pack_into('<II',data,36,4096,2)
+        cmdline=b'spacewar.mode=probe'
+        data[64:64+len(cmdline)]=cmdline
+        self.img=self.temp/'probe.img'
+        self.img.write_bytes(data)
+        (self.temp/'SHA256SUMS.boot').write_text(F.digest(self.img)+'  probe.img\n')
+        self.reset_backup()
+
+    def reset_backup(self):
+        self.m={'device':'spacewar','id':F.digest_bytes(SERIAL.encode()),'android':'a','sha256':{}}
+        for name,kind,size in F.parts():
+            f=self.backup/(name+'.img')
+            if f.is_symlink():f.unlink()
+            f.write_bytes(F.MAGIC[kind].ljust(size,b'\0'))
+            self.m['sha256'][name]=F.digest(f)
+        self.write_manifest()
+
+    def write_manifest(self):
+        p=self.backup/'backup.json'
+        if p.is_symlink():p.unlink()
+        p.write_text(json.dumps(self.m))
+
+    def transport(self,*cmd,**kw):
+        if cmd==('fastboot','devices'):return reply(SERIAL+' fastboot')
+        self.assertEqual(cmd[:3],('fastboot','-s',SERIAL))
+        op=cmd[3:]
+        if op[0]=='getvar':return reply(stderr=op[1]+': '+self.vars[op[1]])
+        self.ops.append((op,kw))
+        return reply(stderr='OKAY')
+
+    def test_complete_backup_allows_only_one_simulated_ram_boot(self):
+        out=io.StringIO()
+        with patch.object(F,'ask',return_value=True) as confirm, redirect_stdout(out):
+            F.main(self.a)
+        confirm.assert_called_once_with(self.a,'RAM probe')
+        self.assertEqual(self.ops,[(('boot',str(self.img)),{'timeout':60})])
+        self.assertNotIn(SERIAL,out.getvalue())
+
+    def test_check_and_probe_refuse_incomplete_or_corrupt_backup(self):
+        f=self.backup/'boot_a.img'
+        for action in ('check','probe'):
+            self.a.action=action
+            for case in ('missing','short','hash','header','link','manifest-missing',
+                         'manifest-link','manifest-incomplete','manifest-identity'):
+                with self.subTest(action=action,case=case):
+                    self.reset_backup()
+                    if case=='missing':f.unlink()
+                    if case=='short':f.write_bytes(F.MAGIC['boot'])
+                    if case=='hash':f.write_bytes(F.MAGIC['boot'].ljust(64,b'x'))
+                    if case=='header':
+                        f.write_bytes(bytes(64))
+                        self.m['sha256']['boot_a']=F.digest(f)
+                        self.write_manifest()
+                    if case=='link':
+                        f.unlink()
+                        f.symlink_to(self.backup/'boot_b.img')
+                    if case=='manifest-missing':(self.backup/'backup.json').unlink()
+                    if case=='manifest-link':
+                        p=self.backup/'backup.json'
+                        p.replace(self.temp/'copy.json')
+                        p.symlink_to(self.temp/'copy.json')
+                    if case=='manifest-incomplete':
+                        del self.m['sha256']['boot_b']
+                        self.write_manifest()
+                    if case=='manifest-identity':
+                        self.m['id']=F.digest_bytes(b'OTHER')
+                        self.write_manifest()
+                    out=io.StringIO()
+                    with patch.object(F,'ask',return_value=True) as confirm, redirect_stdout(out):
+                        with self.assertRaises(ValueError) as error:F.main(self.a)
+                    confirm.assert_not_called()
+                    self.assertEqual(self.ops,[])
+                    self.assertNotIn(SERIAL,out.getvalue()+str(error.exception))
+
+    def test_probe_rejects_mismatched_live_slot_or_partition_size(self):
+        for key,bad in [('current-slot','b'),('partition-size:vendor_boot_b','0x1')]:
+            for after_prompt in (False,True):
+                with self.subTest(key=key,after_prompt=after_prompt):
+                    old=self.vars[key]
+                    if not after_prompt:self.vars[key]=bad
+                    def confirm(*_):
+                        self.vars[key]=bad
+                        return True
+                    try:
+                        with patch.object(F,'ask',side_effect=confirm) as ask, redirect_stdout(io.StringIO()):
+                            with self.assertRaises(ValueError):F.main(self.a)
+                        self.assertEqual(ask.call_count,int(after_prompt))
+                        self.assertEqual(self.ops,[])
+                    finally:self.vars[key]=old
+
+    def test_probe_rejects_unknown_ota_without_showing_raw_output(self):
+        def missing(*cmd,**kw):
+            if cmd[3:]==('getvar','snapshot-update-status'):
+                return reply(stderr='FAILED (remote: GetVar Variable not found) RAW-SERIAL: '+SERIAL,code=1)
+            return self.transport(*cmd,**kw)
+        out=io.StringIO()
+        with patch.object(self.a.tools,'call',side_effect=missing), redirect_stdout(out):
+            with self.assertRaises(H.HostError) as error:F.main(self.a)
+        self.assertNotIn(SERIAL,out.getvalue()+str(error.exception))
+        self.assertEqual(self.ops,[])
+
+    def test_probe_rejects_ota_or_bad_slot_before_and_after_confirmation(self):
+        rows=[('slot-count','1'),('snapshot-update-status','merging'),
+              ('snapshot-update-status','unknown'),('slot-successful:a','no'),
+              ('slot-unbootable:a','yes')]
+        for key,bad in rows:
+            for after_prompt in (False,True):
+                with self.subTest(key=key,after_prompt=after_prompt):
+                    old=self.vars[key]
+                    if not after_prompt:self.vars[key]=bad
+                    def confirm(*_):
+                        self.vars[key]=bad
+                        return True
+                    try:
+                        with patch.object(F,'ask',side_effect=confirm) as ask, redirect_stdout(io.StringIO()):
+                            with self.assertRaises(ValueError):F.main(self.a)
+                        self.assertEqual(ask.call_count,int(after_prompt))
+                        self.assertEqual(self.ops,[])
+                    finally:self.vars[key]=old
+
+    def test_probe_rechecks_backup_after_confirmation(self):
+        def confirm(*_):
+            (self.backup/'dtbo_b.img').unlink()
+            return True
+        with patch.object(F,'ask',side_effect=confirm), redirect_stdout(io.StringIO()):
+            with self.assertRaises(ValueError):F.main(self.a)
+        self.assertEqual(self.ops,[])
 
 
 if __name__=='__main__':unittest.main()

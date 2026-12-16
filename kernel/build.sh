@@ -24,8 +24,10 @@ test "$(git -C "$work" rev-parse 'FETCH_HEAD^{}')" = "$KERNEL_ID"
 cd "$work"
 git checkout -q --detach FETCH_HEAD
 bash "$p/apply"
+python3 -B "$p/../desktop/test-drivers.py" "$work"
 bash "$p/configure"
 bash "$p/check-config"
+python3 -B "$p/../tests/check-power-parity.py" "$work"
 flags=(-j"${JOBS:-$(nproc)}" ARCH=arm64)
 if [[ ${USE_CCACHE:-0} == 1 ]]; then flags+=("CC=ccache ${CROSS_COMPILE:-}gcc"); fi
 make "${flags[@]}" qcom/sm7325-nothing-spacewar.dtb

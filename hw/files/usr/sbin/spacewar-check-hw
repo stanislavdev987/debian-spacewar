@@ -15,7 +15,38 @@ function check(){
 function compatible() { tr '\000' '\n' </proc/device-tree/compatible | grep -Fxq 'nothing,spacewar'; }
 function status(){ systemctl is-active --quiet "$1"; }
 function seen(){ local paths=( "$@" ); [[ ${#paths[@]} -gt 0 ]]; }
-function modem(){ LC_ALL=C timeout 8 mmcli -L |grep -Fq '/Modem/'; }
+function modem(){
+    local id
+    while read -r id; do
+        if LC_ALL=C timeout 6 mmcli -m "$id" -K |grep -Eq '^modem\.generic\.plugin[[:space:]]*:[[:space:]]*qcom-soc[[:space:]]*$'; then
+            return 0
+        fi
+    done < <(LC_ALL=C timeout 6 mmcli -L | sed -nE 's#^.*org/freedesktop/ModemManager1/Modem/([0-9]+).*#\1#p')
+    return 1
+}
+function mixer(){
+    local controls name
+    controls=$(timeout 5 amixer -c NP1 controls) || return 1
+    for name in 'Speaker Output Switch' 'Earpiece Output Switch' 'TX DEC0 MUX'; do
+        grep -Fq "name='$name'" <<<"$controls" || return 1
+    done
+}
+function regdb(){
+    local f
+    for f in regulatory.db regulatory.db.p7s; do
+        [[ -s /lib/firmware/$f && /lib/firmware/$f -ef /lib/firmware/$f-upstream ]] || return 1
+    done
+}
+function bands(){
+    local phy channels
+    for phy in /sys/class/ieee80211/phy*; do
+        grep -Fzxq qcom,wcn6750-wifi "$phy/device/of_node/compatible" || continue
+        channels=$(timeout 6 iw phy "${phy##*/}" info | grep -v '(disabled)') || continue
+        grep -Eq '24[0-9]{2} MHz' <<<"$channels" &&
+            grep -Eq '5[0-9]{3} MHz' <<<"$channels" && return 0
+    done
+    return 1
+}
 function hci(){ timeout 6 bluetoothctl list|grep -q 'Controller '; }
 function touch(){ grep -Eiq 'fts_ts|fts_tp|focaltech' /proc/bus/input/devices; }
 function sound(){ grep -qw NP1 /proc/asound/cards; }
@@ -37,10 +68,16 @@ done
 check 'DRM render node' seen /dev/dri/renderD*
 check 'Тачскрин FocalTech' touch
 check 'Аудиокарта NP1' sound
-check 'Wi-Fi PHY' seen /sys/class/ieee80211/phy*
+check 'Регдомен: обе ссылки upstream' regdb
+for fw in ath11k/WCN6750/hw1.0/board-2.bin qca/msbtfw11.mbn qca/msbtfw11.tlv qca/msnv11.bin; do
+    check "$fw" test -s "/usr/lib/firmware/updates/$fw"
+done
+check 'Микшер NP1: оба усилителя и DEC0' mixer
+check 'Wi-Fi WCN6750: доступны частоты 2,4 и 5 ГГц' bands
+check 'Резервная память RMTFS' test -c /dev/qcom_rmtfs_mem1
 check 'Bluetooth-контроллер' hci
 for s in NetworkManager ModemManager rmtfs tqftpserv bluetooth; do check "$s" status "$s"; done
-check 'Регистрация модема в ModemManager' modem
+check 'Обнаружение встроенного модема плагином qcom-soc' modem
 check 'Аккумулятор виден ядру' device
 for p in /sys/class/power_supply/*; do
     for f in status online capacity temp; do

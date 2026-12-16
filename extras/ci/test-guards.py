@@ -3,7 +3,7 @@
 """Проверки отказа сборщика. Только одноразовые файлы, без сетевых обращений."""
 from pathlib import Path
 import tempfile,subprocess,sys,os
-from public import expected,expect_regular
+from public import expected,expect_regular,private_firmware_paths,reject_private_paths
 REPO=Path(__file__).resolve().parents[2]
 def reject(folder,names):
     try:expect_regular(folder,names)
@@ -30,4 +30,36 @@ with tempfile.TemporaryDirectory() as d:
     expect_regular(p,pack)
     key=p/'spacewar-firmware-local.deb';key.touch();reject(p,pack);key.unlink()
     first=next(p.iterdir());first.unlink();first.symlink_to(p/'missing');reject(p,pack);first.unlink();reject(p,pack)
-print('GUARDS_OK: ошибки e2fsck/verify-root не дали SHA; отказ при лишнем пакете, ссылке и отсутствующем файле')
+paths=set(private_firmware_paths(REPO))
+assert '/usr/share/doc/spacewar-firmware-local/SHA256SUMS' in paths
+assert '/usr/share/doc/spacewar-firmware-local/firmware-qcom-soc.copyright' in paths
+assert '/usr/share/doc/spacewar-firmware-local/firmware-atheros.copyright' in paths
+owner_rows=(REPO/'hw/firmware-tree.lock').read_text().splitlines()
+deb_rows=(REPO/'hw/firmware-debian.lock').read_text().splitlines()
+owner_inputs=[row.split(' ',2)[2] for row in owner_rows]
+deb_inputs=[row.split(' ',2)[2] for row in deb_rows]
+assert any(item.startswith('lib/firmware/postmarketos/') for item in owner_inputs)
+assert any(item.startswith('usr/lib/firmware/') for item in deb_inputs)
+for item in owner_inputs:
+    if item.startswith('lib/firmware/postmarketos/'):
+        assert '/usr/lib/firmware/updates/'+item.split('postmarketos/',1)[1] in paths
+for item in deb_inputs:
+    if item.startswith('usr/lib/firmware/'):
+        assert '/usr/lib/firmware/updates/'+item.split('firmware/',1)[1] in paths
+with tempfile.TemporaryDirectory() as d:
+    d=Path(d)
+    image=d/'fixture.img'
+    tree=d/'tree'
+    tree.mkdir()
+    cmd=['mkfs.ext4','-q','-F','-d',str(tree),str(image),'16M']
+    subprocess.run(cmd,check=True,capture_output=True)
+    reject_private_paths(image,sorted(paths))
+    path='/usr/share/doc/spacewar-firmware-local/SHA256SUMS'
+    item=tree/path.lstrip('/')
+    item.parent.mkdir(parents=True)
+    item.write_bytes(b'Not a real firmware manifest; regression fixture\n')
+    subprocess.run(cmd,check=True,capture_output=True)
+    try:reject_private_paths(image,sorted(paths))
+    except SystemExit as error:assert 'личная конфигурация' in str(error)
+    else:raise AssertionError('Публичный образ пропустил локальный манифест firmware')
+print('GUARDS_OK: проверены варианты размещения локальных прошивок и реальный ext4; отказы не дали SHA')

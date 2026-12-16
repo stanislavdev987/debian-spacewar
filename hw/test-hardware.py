@@ -80,4 +80,180 @@ class Hardware(unittest.TestCase):
         if shutil.which('udevadm') and int(subprocess.check_output(['udevadm','--version']).strip().split(b'.')[0])>=254:
             subprocess.run(['udevadm','verify',HERE/'files/usr/lib/udev/rules.d/89-spacewar.rules'],check=True)
 
+UIM=runpy.run_path(HERE/'files/usr/lib/spacewar/uim')
+AUDIO=runpy.run_path(HERE/'files/usr/lib/spacewar/audio-reprobe')
+class Runtime(unittest.TestCase):
+    def setUp(self):
+        d=tempfile.TemporaryDirectory()
+        self.addCleanup(d.cleanup)
+        self.r=Path(d.name)
+    def write(self,path,value):
+        f=self.r/path
+        f.parent.mkdir(parents=True,exist_ok=True)
+        f.write_bytes(value if isinstance(value,bytes) else value.encode())
+        return f
+    def qmi(self,replies,success=True,timeout=False):
+        calls=[]
+        sec=[0]
+        def wait(t):
+            sec[0]+=t
+        def ask(op,t):
+            calls.append(op)
+            if timeout:
+                wait(t)
+                return None
+            return next(answers)
+        answers=iter(replies)
+        if success:
+            msg=UIM['select']('auto',ask,lambda:sec[0],wait)
+            self.assertNotIn('A000',msg)
+        else:
+            with self.assertRaises(RuntimeError):
+                UIM['select']('auto',ask,lambda:sec[0],wait)
+        self.assertLessEqual(sec[0],38)
+        return [s for s in calls if s!=UIM['STATUS']]
+    def test_confirm_usim(self):
+        c=EMPTY+CARD.format(n=2)
+        ok="\tPrimary GW:   slot '2', application '1'\n"
+        changes=self.qmi([c,c,None,ok])
+        self.assertEqual(len(changes),1)
+        self.assertTrue(changes[0].endswith('slot=2,aid=A0000000871002'))
+        self.assertEqual(self.qmi([ok]),[])
+    def test_no_retry_after_ambiguous_activation(self):
+        c=EMPTY+CARD.format(n=1)
+        self.assertEqual(len(self.qmi([c,c,None,None],False)),1)
+        self.assertEqual(len(self.qmi([c,c,'success',EMPTY],False)),1)
+        self.assertEqual(self.qmi([],False,True),[])
+    def test_no_sim_and_unstable(self):
+        n=EMPTY+"Slot [1]:\n\tCard state: 'absent'\n"
+        a,b=[EMPTY+CARD.format(n=i) for i in [1,2]]
+        self.assertEqual(self.qmi([n]*6),[])
+        self.assertEqual(self.qmi([a,b,a,b,n,n]),[])
+        for card in [a+a, a+CARD.format(n=2).split('Application')[0],
+                     a.replace('A0:00','AA:0'),a+EMPTY,a.replace('Card state','Card status')]:
+            self.assertIsNone(CHOOSE(card))
+    def dsp(self,name='adsp',state='running'):
+        d='sys/class/remoteproc/remoteproc-'+name+'/'
+        fw='qcom/sm7325/nothing/spacewar/'+name+'.mbn'
+        self.write(d+'firmware',fw+'\n')
+        self.write('usr/lib/firmware/'+fw,'fixture')
+        return self.write(d+'state',state+'\n')
+    def platform(self):
+        self.dsp()
+        self.write('proc/device-tree/compatible',b'nothing,spacewar\0qcom,sm7325\0')
+        p='sys/bus/platform/'
+        c=p+'devices/3370000.codec/'
+        self.write(c+'of_node/compatible',b'qcom,sc7280-lpass-va-macro\0')
+        self.write(c+'driver_override','(null)\n')
+        (self.r/p/'drivers/va_macro').mkdir(parents=True,exist_ok=True)
+        return self.write(p+'drivers_probe',''),self.r/c
+    def test_audio_success_and_repeat(self):
+        probe,_=self.platform()
+        def tick(t):
+            if probe.read_text():
+                self.write('proc/asound/card2/id','NP1\n')
+        AUDIO['run'](self.r,tick)
+        self.assertEqual(probe.read_text(),'3370000.codec\n')
+        probe.write_text('')
+        AUDIO['run'](self.r,lambda _:self.fail('Карта уже обнаружена'))
+        self.assertFalse(probe.read_text())
+    def test_audio_unsafe(self):
+        probe,c=self.platform()
+        for path,value in [(c/'driver','busy'),(c/'driver_override','other'),
+                           (c/'of_node/compatible','unknown'),(self.r/'proc/device-tree/compatible','other'),
+                           (self.r/'sys/class/remoteproc/remoteproc-adsp/state','offline')]:
+            self.write(path,value)
+            with self.assertRaises(RuntimeError):
+                AUDIO['run'](self.r,lambda _:None)
+            self.assertFalse(probe.read_text())
+            path.unlink()
+            self.platform()
+    def shell(self,script,**env):
+        # Исполняется только после замены всех точек доступа на локальные фикстуры.
+        src=(HERE/'files/usr/lib/spacewar'/script).read_text()
+        for d in ('/sys/','/etc/machine-id','/usr/lib/firmware/'):
+            src=src.replace(d,str(self.r)+d)
+        return subprocess.run(['bash','-c',src],check=True,capture_output=True,
+            env={'PATH':str(self.r)+':/usr/bin:/bin','DIR':str(self.r),**env})
+    def test_cdsp_only(self):
+        nodes={n:self.dsp(n,'offline') for n in ('cdsp','adsp','modem','wpss')}
+        self.shell('late-dsp')
+        for n,p in nodes.items():
+            self.assertEqual(p.read_text(),'start\n' if n=='cdsp' else 'offline\n')
+        self.dsp('cdsp')
+        self.shell('late-dsp')
+        self.assertEqual(nodes['cdsp'].read_text(),'running\n')
+    def test_bt_only_unconfigured_integrated(self):
+        self.write('etc/machine-id','12345678'*4+'\n')
+        f=self.write('btmgmt',"""#!/bin/bash
+case "$3" in
+config) echo "missing options: $OPTIONS ";;
+public-addr) printf '%s %s\\n' "$2" "$4" >> "$DIR/issued";;
+*) exit 1;;
+esac
+""")
+        f.chmod(0o755)
+        base=self.r/'sys/class/bluetooth'
+        base.mkdir(parents=True)
+        for i,parent in [(0,'usb1/dongle'),(1,'serial/test'),(2,'other')]:
+            d='sys/devices/'+parent+'/'
+            self.write(d+'of_node/compatible',b'qcom,wcn6750-bt\0' if i!=2 else b'other\0')
+            (base/('hci'+str(i))).symlink_to(self.r/d)
+        for option in ('','external public-address'):
+            self.shell('bluetooth',OPTIONS=option)
+            self.assertFalse((self.r/'issued').exists())
+        self.shell('bluetooth',OPTIONS='public-address')
+        self.assertRegex((self.r/'issued').read_text(),r'^1 02(:[0-9a-f]{2}){5}\n$')
+    def test_units_and_idle(self):
+        units=HERE/'files/usr/lib/systemd/system'
+        for x in ('rmtfs','tqftpserv'):
+            cfg=(units/(x+'.service.d')/'spacewar.conf').read_text()
+            self.assertIn('StartLimitBurst=5',cfg)
+            self.assertIn('StartLimitIntervalSec=infinity',cfg)
+        self.assertIn('OnActiveSec=3s',(units/'spacewar-audio-reprobe.timer').read_text())
+        rule=(HERE/'files/usr/share/wireplumber/wireplumber.conf.d/51-np1.conf').read_text()
+        self.assertEqual(rule.count('session.suspend-timeout-seconds = 5'),2)
+
+    def test_radio_no_sensitive_data(self):
+        report=runpy.run_path(HERE/'files/usr/sbin/spacewar-radio-report')
+        props={'State':'i 11','Plugin':'s "qcom-soc"','PowerState':'u 3',
+               'AccessTechnologies':'u 49152'}
+        def call(*args):
+            if 'tree' in args:
+                return '/org/freedesktop/ModemManager1/Modem/3'
+            if args[0]=='iw':
+                return 'Power save: on'
+            if args[0]=='systemctl':
+                return '2'
+            self.assertIn('--auto-start=no',args)
+            self.assertIn('get-property',args)
+            return props[args[-1]]
+        self.write('proc/asound/card0/id','NP1')
+        self.write('proc/asound/card0/pcm1p/sub0/status','closed')
+        self.write('proc/asound/card0/pcm3c/sub0/status','state: RUNNING\nowner_pid: 12345\n')
+        phy='sys/class/ieee80211/phy0'
+        self.write(phy+'/device/of_node/compatible','qcom,wcn6750-wifi\0')
+        self.write(phy+'/device/power/runtime_status','suspended')
+        wifi=self.r/'sys/class/net/privateName'
+        wifi.mkdir(parents=True)
+        (wifi/'phy80211').symlink_to(self.r/phy)
+        self.dsp('modem')
+        out=report['snapshot'](self.r,call)
+        self.assertEqual(out['modem'],dict(state='connected',power='on',reported_lte=True,reported_nr=True))
+        self.assertEqual(out['wifi'],[dict(pm={'runtime_status':'suspended'},station_ps=[True])])
+        self.assertEqual(out['alsa'],{'playback:closed':1,'capture:RUNNING':1})
+        self.assertEqual(out['automatic_restarts']['rmtfs'],2)
+        self.assertNotIn('privateName',str(out))
+        self.assertNotIn('12345',str(out))
+        props.update(State='i -1',StateFailedReason='u 2',AccessTechnologies='u 4294967295')
+        self.assertEqual(report['modem'](call),dict(state='failed',power='on',failure='sim-missing'))
+        props['Plugin']='s "other"'
+        self.assertIsNone(report['modem'](call))
+    def test_no_dbus(self):
+        report=runpy.run_path(HERE/'files/usr/sbin/spacewar-radio-report')
+        out=report['snapshot'](self.r,lambda *args:'')
+        self.assertIsNone(out['modem'])
+        self.assertEqual(out['wifi'],[])
+        self.assertTrue(all(v is None for v in out['automatic_restarts'].values()))
+
 if __name__=='__main__': unittest.main()

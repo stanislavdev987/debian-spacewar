@@ -1,0 +1,17 @@
+[Unit]
+Description=Проверка появления NP1 после инициализации ADSP
+ConditionFirmware=device-tree-compatible(nothing,spacewar)
+ConditionPathExists=/usr/lib/firmware/qcom/sm7325/nothing/spacewar/adsp.mbn
+After=systemd-udev-trigger.service systemd-modules-load.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=65
+ExecStart=/usr/lib/spacewar/audio-reprobe
+NoNewPrivileges=yes
+ProtectHome=yes
+PrivateTmp=yes
+ProtectSystem=strict
+ProtectKernelModules=yes
+ReadOnlyPaths=/sys
+ReadWritePaths=/sys/bus/platform/drivers_probe

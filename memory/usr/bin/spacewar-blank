@@ -1,0 +1,15 @@
+#!/bin/bash
+# SPDX-License-Identifier: GPL-2.0-only
+# Только активная текстовая консоль. Не отключает яркость через sysfs или suspend.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+[[ $EUID == 0 && $# == 1 && ( $1 == off || $1 == on ) ]] || {
+    echo 'sudo spacewar-blank off | on' >&2; exit 64; }
+systemctl is-active --quiet multi-user.target || exit 69
+state=$(systemctl show -p ActiveState --value display-manager.service)
+[[ $state == inactive || $state == failed ]] || { echo 'Сначала выйдите из GNOME.' >&2; exit 69; }
+console=$(< /sys/class/tty/tty0/active)
+[[ $console =~ ^tty[1-9][0-9]?$ && -c /dev/$console ]] || exit 69
+mode=poke
+if [[ $1 == off ]]; then mode=force; fi
+exec /usr/bin/setterm --term linux --blank "$mode" </dev/"$console" >/dev/"$console"

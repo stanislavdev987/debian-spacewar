@@ -271,6 +271,9 @@ if __name__=='__main__':
     p.add_argument('--su',action='store_true',help='Только с собственным разрешённым su в Android')
     p.add_argument('--apply',action='store_true',help='Разрешить интерактивное подтверждение; иначе только чтение')
     try:
-        main(p.parse_args())
+        a=p.parse_args()
+        if a.apply:
+            p.error('Устаревший инструмент: --apply отключён. См. extras/probe/README.md.')
+        main(a)
     except (OSError,ValueError,KeyError,IndexError,TypeError,subprocess.SubprocessError,RuntimeError,EOFError) as e:
         sys.exit(f'СТОП: {e}. Не перезагружать при неполной записи, проверить исходный слот и архив.')

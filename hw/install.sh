@@ -22,3 +22,5 @@ u="$root/usr/share/alsa/ucm2/conf.d/sm8250"
 install -d "$u"
 ln -sfn ../../Nothing/spacewar/NP1.conf "$u/NP1.conf"
 use spacewar-late-dsp multi-user.target
+install -d "$root/etc/systemd/system/timers.target.wants"
+ln -sfn /usr/lib/systemd/system/spacewar-audio-reprobe.timer "$root/etc/systemd/system/timers.target.wants/spacewar-audio-reprobe.timer"

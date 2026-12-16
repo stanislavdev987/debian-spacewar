@@ -33,15 +33,16 @@ def select(state, hz=None, scale=None, rotation=None, first=False):
     valid = [m for m in modes if m[1:3] == current[1:3] and
              not m[6].get('is-interlaced') and m[6].get('refresh-rate-mode', 'fixed') == 'fixed']
     choice = current
-    if first:
-        high = [m for m in valid if abs(m[3] - 120) < .5]
-        if high:
-            choice = high[0]
-    elif hz is not None:
+    # Настройка масштаба не должна принудительно менять развёртку.
+    if first and any(arg is not None for arg in (hz, scale, rotation)):
+        raise ValueError('Первичная настройка исключает ручные параметры.')
+    if hz is not None:
         candidates = [m for m in valid if abs(m[3] - hz) < .5]
         if not candidates:
             raise ValueError(f'Частота {hz} Гц не обнаружена в режиме 1080×2400.')
         choice = min(candidates, key=lambda m: abs(m[3] - hz))
+    if choice not in valid:
+        raise ValueError('Нужен подтверждённый фиксированный прогрессивный режим.')
     options = choice[5]
     if not options:
         raise ValueError('Нет данных о масштабе.')
@@ -68,6 +69,100 @@ def call(bus, method, args=None):
                          Gio.DBusCallFlags.NONE, 6000, None).unpack()
 
 
+PPD = 'org.freedesktop.UPower.PowerProfiles'
+PP_PATH = '/org/freedesktop/UPower/PowerProfiles'
+
+
+def fingerprint(state, mode_id=None):
+    _, _, _, current, scale, rot, props = parse(state)
+    return state[1][0][0], mode_id or current[0], scale, rot, props.get('color-mode')
+
+
+class ProfileFollower:
+    # Offer a mode change, never emulate VRR or bypass GNOME's confirmation.
+    def __init__(self, read, apply):
+        self.read = read
+        self.apply = apply
+        self.last = None
+        self.saved = None
+
+    def display_changed(self):
+        if self.saved and fingerprint(self.read()) != self.saved[0]:
+            self.saved = None
+
+    def profile_changed(self, profile):
+        if profile == self.last:
+            return
+        self.last = profile
+        saved, self.saved = self.saved, None
+        if profile == 'power-saver':
+            state = self.read()
+            _, _, _, current, _, _, _ = parse(state)
+            hz = next((h for h in (90, 120) if abs(current[3] - h) < .5), None)
+            if hz is None or current[6].get('is-interlaced') or current[6].get('refresh-rate-mode', 'fixed') != 'fixed':
+                return
+            serial, layout, changed = select(state, hz=60)
+            if changed:
+                expected = fingerprint(state, layout[0][5][0][1])
+                self.apply(serial, layout)
+                self.saved = (expected, hz, current[0])
+        elif profile in ('balanced', 'performance') and saved:
+            state = self.read()
+            if fingerprint(state) == saved[0]:
+                serial, layout, changed = select(state, hz=saved[1])
+                if changed and layout[0][5][0][1] == saved[2]:
+                    self.apply(serial, layout)
+
+
+def follow_power(bus):
+    pp = Gio.DBusProxy.new_for_bus_sync(Gio.BusType.SYSTEM, Gio.DBusProxyFlags.DO_NOT_AUTO_START,
+                                        None, PPD, PP_PATH, PPD, None)
+    if not pp.get_name_owner() or not pp.get_cached_property('ActiveProfile'):
+        raise ValueError('Нужен запущенный поставщик профилей UPower. Частота не изменена.')
+
+    def read():
+        def get(name, path, interface, method, args=None):
+            return bus.call_sync(name, path, interface, method, args, None,
+                                 Gio.DBusCallFlags.NO_AUTO_START, 4000, None).unpack()[0]
+        if get('org.gnome.ScreenSaver', '/org/gnome/ScreenSaver',
+               'org.gnome.ScreenSaver', 'GetActive') or get(
+                DEST, PATH, 'org.freedesktop.DBus.Properties', 'Get',
+                GLib.Variant('(ss)', (DEST, 'PowerSaveMode'))) != 0:
+            raise ValueError('Экран заблокирован или выключен. Частота не изменена.')
+        return call(bus, 'GetCurrentState')
+
+    def apply(serial, layout):
+        for method in (0, 2):
+            call(bus, 'ApplyMonitorsConfig', GLib.Variant(SIG, (serial, method, layout, {})))
+        print('Подтвердите частоту в GNOME:', layout[0][5][0][1], flush=True)
+
+    policy = ProfileFollower(read, apply)
+    loop = GLib.MainLoop()
+
+    def update(display=False):
+        try:
+            if display:
+                policy.display_changed()
+            else:
+                value = pp.get_cached_property('ActiveProfile')
+                policy.profile_changed(value.unpack() if value is not None else None)
+        except (ValueError, GLib.Error, OSError) as exc:
+            policy.saved = None
+            print(f'Пропуск смены режима: {exc}', file=sys.stderr)
+
+    handle = bus.signal_subscribe(DEST, DEST, 'MonitorsChanged', PATH, None,
+                                  Gio.DBusSignalFlags.NONE, lambda *_: update(True))
+    pp.connect('g-properties-changed', lambda *_: update())
+    pp.connect('notify::g-name-owner', lambda *_: loop.quit())
+    try:
+        update()
+        loop.run()
+    except KeyboardInterrupt:
+        pass
+    finally:
+        bus.signal_unsubscribe(handle)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--first-login', action='store_true', help='первичная настройка один раз')
@@ -75,7 +170,12 @@ def main():
     parser.add_argument('--scale', type=float, help='коэффициент, например 1.5')
     parser.add_argument('--rotate', choices=['normal', '90', '180', '270', 'toggle'])
     parser.add_argument('--verify', action='store_true', help='проверка без изменений')
+    parser.add_argument('--follow-power', action='store_true', help='предлагать 60 Гц при переходе в энергосбережение')
     args = parser.parse_args()
+    if args.follow_power and (args.first_login or args.verify or args.hz or args.rotate or args.scale is not None):
+        parser.error('--follow-power запускается отдельно')
+    if args.first_login and any(arg is not None for arg in (args.hz, args.scale, args.rotate)):
+        parser.error('Первичная настройка исключает ручные параметры.')
     if os.environ.get('XDG_SESSION_TYPE') != 'wayland' or os.geteuid() == 0:
         raise ValueError('Запускайте от обычного пользователя внутри GNOME Wayland.')
     cfg = Path(GLib.get_user_config_dir())
@@ -83,6 +183,8 @@ def main():
     if args.first_login and (marker.exists() or (cfg / 'monitors.xml').exists()):
         return
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    if args.follow_power:
+        return follow_power(bus)
     for i in range(6 if args.first_login else 1):
         try:
             state = call(bus, 'GetCurrentState')

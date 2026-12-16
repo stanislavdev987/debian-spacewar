@@ -19,7 +19,9 @@ ADB_PROPS = (
 )
 FB_KEYS = ('is-userspace', 'product', 'unlocked', 'current-slot', 'slot-count',
            'has-slot:boot', 'has-slot:vendor_boot', 'has-slot:dtbo',
-           'has-slot:vbmeta', 'has-slot:userdata')
+           'has-slot:vbmeta', 'has-slot:userdata',
+           'snapshot-update-status', 'slot-successful:a', 'slot-unbootable:a',
+           'slot-successful:b', 'slot-unbootable:b')
 FB_SIZES = ('boot_a', 'boot_b', 'vendor_boot_a', 'vendor_boot_b',
             'dtbo_a', 'dtbo_b', 'vbmeta_a', 'vbmeta_b', 'userdata', 'super')
 
@@ -76,6 +78,10 @@ def fastboot_report(tools):
         'slot_count': enum(vals['slot-count'], ('2',)),
         'has_slot': {key.split(':')[1]: enum(vals[key], ('yes', 'no')) for key in FB_KEYS if key.startswith('has-slot:')},
         'partition_sizes_bytes': {},
+        # OEM bootloaders may not implement these getvars. Unknown is not a pass.
+        'snapshot_update_status': enum(vals['snapshot-update-status'], ('none','merging','snapshotted')),
+        'boot_slots': {s: {k:enum(vals[f'slot-{k}:{s}'],('yes','no'))
+                           for k in ('successful','unbootable')} for s in ('a','b')},
     }
     for part in FB_SIZES:
         n = get('partition-size:' + part)

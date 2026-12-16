@@ -30,7 +30,7 @@ def platform_mode(env=None, executable=None):
     executable = sys.executable if executable is None else executable
     # UID on the host is irrelevant: Android grants the USB handle to Termux:API.
     for prefix in (env.get('PREFIX',''), executable):
-        if prefix.startswith(('/data/data/com.termux/', '/data/user/0/com.termux/')):
+        if re.match(r'^/data/(?:data|user/[0-9]+)/com\.termux(?:/|$)', prefix):
             return 'termux'
     return 'termux' if env.get('TERMUX_VERSION') or env.get('TERMUX_APP_PID') else 'linux'
 

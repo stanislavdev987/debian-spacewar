@@ -1,0 +1,82 @@
+Subject: [PATCH] usb: typec: fsa4480: tolerate initial I2C faults on Spacewar
+SPDX-License-Identifier: GPL-2.0-only
+
+The ADSP Type-C port depends on this orientation switch. A transient
+I2C failure at startup otherwise leaves the mux unregistered. Retry
+only the ID read on the target board, propagate persistent failure as
+deferred probe, and do not touch the charging or UCSI protocol.
+
+Reference: https://github.com/woodyst/spacewar-pmos/blob/9664b0634f0cffa07f0f85ca7e91d5fe3941ef6d/README.md#L1723-L1754
+
+--- a/drivers/usb/typec/mux/fsa4480.c
++++ b/drivers/usb/typec/mux/fsa4480.c
+@@ -5,6 +5,8 @@
+  */
+ 
+ #include <linux/bits.h>
++#include <linux/delay.h>
++#include <linux/of.h>
+ #include <linux/i2c.h>
+ #include <linux/kernel.h>
+ #include <linux/module.h>
+@@ -250,13 +252,47 @@
+ 	return ret;
+ }
+ 
++/*
++ * Spacewar: the Type-C mux can NACK its first ID read at power-up.
++ * Keep the existing switch and PD setup; never assume a valid response.
++ * Wait only for bus errors, bounded to 20 reads per probe.
++ */
++static int fsa4480_read_id(struct fsa4480 *fsa, unsigned int *id)
++{
++	int ret, attempt;
++
++	if (fsa->client->addr != 0x42 ||
++	    !of_machine_is_compatible("nothing,spacewar"))
++		return regmap_read(fsa->regmap, FSA4480_DEVICE_ID, id) ?
++			-ENODEV : 0;
++
++	for (attempt = 0; attempt < 20; attempt++) {
++		if (attempt)
++			msleep(50);
++
++		ret = regmap_read(fsa->regmap, FSA4480_DEVICE_ID, id);
++		switch (ret) {
++		case -EIO:
++		case -EREMOTEIO:
++		case -ENXIO:
++		case -ETIMEDOUT:
++		case -EAGAIN:
++			continue;
++		default:
++			return ret;
++		}
++	}
++
++	return -EPROBE_DEFER;
++}
++
+ static int fsa4480_probe(struct i2c_client *client)
+ {
+ 	struct device *dev = &client->dev;
+ 	struct typec_switch_desc sw_desc = { };
+ 	struct typec_mux_desc mux_desc = { };
+ 	struct fsa4480 *fsa;
+-	int val = 0;
++	unsigned int val = 0;
+ 	int ret;
+ 
+ 	fsa = devm_kzalloc(dev, sizeof(*fsa), GFP_KERNEL);
+@@ -278,9 +314,9 @@
+ 	if (ret && ret != -ENODEV)
+ 		return dev_err_probe(dev, ret, "Failed to get regulator\n");
+ 
+-	ret = regmap_read(fsa->regmap, FSA4480_DEVICE_ID, &val);
++	ret = fsa4480_read_id(fsa, &val);
+ 	if (ret)
+-		return dev_err_probe(dev, -ENODEV, "FSA4480 not found\n");
++		return dev_err_probe(dev, ret, "FSA4480 not found\n");
+ 
+ 	dev_dbg(dev, "Found FSA4480 v%lu.%lu (Vendor ID = %lu)\n",
+ 		FIELD_GET(FSA4480_DEVICE_ID_VERSION_ID, val),

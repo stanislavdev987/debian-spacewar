@@ -10,7 +10,7 @@ import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
-import {MODS, MOD_KEYS, PAD, chord, physicalKeyboard, shortcutCharacters} from './logic.js';
+import {MODS, mergedKeys, PAD, chord, physicalKeyboard, shortcutCharacters} from './logic.js';
 
 const KBSETTING = 'screen-keyboard-enabled';
 const KEYBOARD = Clutter.InputDeviceType.KEYBOARD_DEVICE;
@@ -33,6 +33,7 @@ export default class SpacewarTouch extends Extension {
         this._manual = false;
         this._synthetic = false;
         this._overrideHardware = false;
+        this._physicalNodes = new Set();
 
         this._panel = new PanelMenu.Button(0.0, 'Клавиатура и окна Spacewar');
         const icons = new St.BoxLayout({style_class: 'spacewar-touch-indicator'});
@@ -72,7 +73,7 @@ export default class SpacewarTouch extends Extension {
         this._watch(global.stage, 'captured-event', (_stage, event) => {
             const type = event.type();
             if (type === Clutter.EventType.KEY_PRESS && !this._synthetic &&
-                this._isKeyboard(event.get_source_device())) {
+                this._physicalNodes.has(event.get_source_device()?.get_device_node())) {
                 this._manual = false;
                 this._clear();
                 Main.keyboard.close();
@@ -125,7 +126,10 @@ export default class SpacewarTouch extends Extension {
     }
 
     _deviceChanged() {
-        this._hardware = this._seat.list_devices().some(d => this._isKeyboard(d));
+        // Query GUdev on hotplug, not synchronously for every key event.
+        this._physicalNodes = new Set(this._seat.list_devices()
+            .filter(d => this._isKeyboard(d)).map(d => d.get_device_node()));
+        this._hardware = this._physicalNodes.size > 0;
         if (this._hardware && !this._overrideHardware && !this._manual) {
             this._clear();
             Main.keyboard.close();
@@ -144,6 +148,7 @@ export default class SpacewarTouch extends Extension {
     }
 
     _detach() {
+        this._releasedEarly = undefined;
         const old = this._actor;
         const controller = this._controller;
         if (this._destroyId) {
@@ -181,6 +186,7 @@ export default class SpacewarTouch extends Extension {
         this._actor = actor;
         this._controller = controller;
         this._destroyId = actor.connect('destroy', () => {
+            this._releasedEarly = undefined;
             this._destroyId = this._visibilityId = 0;
             this._actor = this._controller = this._root = this._rows = null;
             this._modButtons = [];
@@ -228,7 +234,7 @@ export default class SpacewarTouch extends Extension {
             const latched = new Set(this._mods);
             this._clear();
             for (const c of shortcutCharacters(str, latched))
-                this._chord(Clutter.unicode_to_keysym(c.codePointAt(0)), latched);
+                this._chord(Clutter.unicode_to_keysym(c.codePointAt(0)), latched, mods);
         };
         this._pressWrapper = value => {
             if (!this._mods.size)
@@ -297,19 +303,23 @@ export default class SpacewarTouch extends Extension {
                 this._button(r, label, name, () => {
                     const set = new Set(this._mods);
                     this._clear();
-                    this._chord(Clutter[`KEY_${name}`], set);
+                    try {
+                        this._chord(Clutter[`KEY_${name}`], set, this._actor?._modifiers);
+                    } finally {
+                        this._actor?._disableAllModifiers?.();
+                    }
                 });
         }
         this._rows.show();
     }
 
-    _chord(key, names) {
+    _chord(key, names, native = []) {
         const ctr = this._controller;
         if (!key || !ctr)
             return;
         this._synthetic = true;
         try {
-            chord(MODS.filter(name => names.has(name)).map(name => Clutter[`KEY_${MOD_KEYS[name]}`]),
+            chord(mergedKeys(names, native, Clutter),
                 key, (k, down) => (down ? this._pressOrig : this._releaseOrig).call(ctr, k));
         } finally {
             this._synthetic = false;
@@ -400,6 +410,7 @@ export default class SpacewarTouch extends Extension {
             else
                 this._os.reset(KBSETTING);
         }
+        this._physicalNodes.clear();
         this._restore = this._os = this._udev = this._seat = null;
     }
 }

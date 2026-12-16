@@ -1,27 +1,97 @@
 #!/usr/bin/python3
-"""Выбор только обнаруженного USIM, без изменения действующей сессии и PIN."""
+# SPDX-License-Identifier: MIT
+"""Ровно одна попытка активации устойчиво обнаруженного USIM. Без PIN/сброса."""
 import os
 import re
 import subprocess
 import sys
 import time
 
+QMI = ('/usr/bin/qmicli', '--silent', '-p', '-d', 'qrtr://0')
+STATUS = '--uim-get-card-status'
+
+
+def primary(text):
+    found = re.findall(r"(?m)^[ \t]*Primary GW:[ \t]+([^\n]+)$", text)
+    if len(found) != 1:
+        return None
+    if found[0].strip() == "session doesn't exist":
+        return 'absent'
+    m = re.fullmatch(r"slot '([12])', application '\d+'", found[0].strip())
+    return m[1] if m else None
+
+
 def choose(text, preferred='auto'):
-    if not re.search(r"Primary GW:\s+session doesn't exist", text):
+    if primary(text) != 'absent' or preferred not in ('1', '2', 'auto'):
         return None
     candidates = []
-    for no, section in re.findall(r'(?ms)^Slot \[([12])\]:(.*?)(?=^Slot \[|\Z)', text):
-        if preferred not in ('auto', no) or "Card state: 'present'" not in section:
+    slots = set()
+    present = 0
+    for no, section in re.findall(r'(?ms)^Slot \[(\d+)\]:(.*?)(?=^Slot \[|\Z)', text):
+        if no not in ('1','2') or no in slots:
+            return None
+        slots.add(no)
+        if preferred not in ('auto', no):
             continue
+        states = re.findall(r"(?m)^[ \t]*Card state: '([^']+)'[ \t]*$", section)
+        if states == ['absent']:
+            continue
+        if states != ['present']:
+            return None
+        present += 1
+        if present > 1:
+            return None
         for app in re.split(r'Application \[\d+\]:', section)[1:]:
             if not re.search(r"Application type:\s+'usim \(2\)'", app):
                 continue
-            match = re.search(r'Application ID:\s*([0-9A-Fa-f:]+)\s*$', app, re.M)
-            if match:
-                aid = match[1].replace(':','')
-                if re.fullmatch(r'(?:[\da-fA-F]{2}){5,16}', aid):
-                    candidates.append((no,aid))
+            # qmicli 1.36 печатает по две hex-цифры на байт, разделитель ':'.
+            a = re.findall(r'(?m)^\s*Application ID:\s*([0-9A-Fa-f:]+)[ \t]*$', app)
+            if len(a) != 1 or not re.fullmatch(r'[0-9a-fA-F]{2}(?::[0-9a-fA-F]{2}){4,15}',a[0]):
+                return None
+            candidates.append((no,a[0].replace(':','')))
     return candidates[0] if len(candidates) == 1 else None
+
+
+def call(operation, timeout):
+    try:
+        # Не журналировать stderr, stdout или AID. Для нештатных завершений
+        # различаем ошибку чтения и возможное исполнение команды изменения.
+        p = subprocess.run([*QMI,operation], stdin=subprocess.DEVNULL,
+                           capture_output=True, text=True, errors='replace', timeout=timeout)
+        return p.stdout if p.returncode == 0 else None
+    except (OSError,subprocess.TimeoutExpired):
+        return None
+
+
+def select(slot, request=call, clock=time.monotonic, wait=time.sleep):
+    # TimeoutStartSec=45: общий предел на все QMI-запросы, а не только на один.
+    deadline = clock() + 38
+    previous = None
+    valid = 0
+    while clock() + 3 <= deadline:
+        status = request(STATUS, 3)
+        if status and primary(status):
+            valid += 1
+            if primary(status) != 'absent':
+                return 'Сессия уже существует. Без изменений.'
+            selected = choose(status,slot)
+            if selected and selected == previous and clock() + 9 <= deadline:
+                no,aid = selected
+                change = '--uim-change-provisioning-session=activate=yes,session-type=primary-gw-provisioning,slot='+no+',aid='+aid
+                # Даже после таймаута модем мог принять команду. Никогда не повторять.
+                request(change,5)
+                current = request(STATUS,3)
+                if current and primary(current) == no:
+                    return 'USIM: подтверждена сессия в слоте '+no
+                raise RuntimeError('Состояние USIM не подтверждено; активация не повторялась.')
+            if not selected and valid >= 6:
+                return 'Нет однозначного выбора SIM. Без изменений.'
+            previous = selected
+        else:
+            previous = None
+        wait(1)
+    raise RuntimeError('Нет устойчивого ответа UIM. Проверьте QMI, локальный комплект firmware и rmtfs.')
+
 
 def main():
     os.environ['LC_ALL'] = 'C'
@@ -30,25 +100,11 @@ def main():
         return
     if slot not in ('1','2','auto'):
         sys.exit('SPACEWAR_SIM: только auto/1/2/off')
-    qmi = ['/usr/bin/qmicli','--silent','-p','-d','qrtr://0']
-    for attempt in range(18):
-        try:
-            result = subprocess.run(qmi+['--uim-get-card-status'], capture_output=True, text=True, timeout=3)
-            if not result.returncode:
-                selected = choose(result.stdout,slot)
-                if selected:
-                    no, aid = selected
-                    proc = subprocess.run(qmi+['--uim-change-provisioning-session=activate=yes,session-type=primary-gw-provisioning,slot='+no+',aid='+aid],capture_output=True,timeout=5)
-                    if proc.returncode:
-                        sys.exit('Не удалось выбрать USIM; проверьте ModemManager')
-                    print('USIM: выбран слот '+no)
-                    return
-                if attempt >= 5 or re.search(r"Primary GW:\s+slot", result.stdout):
-                    print('Существующая сессия или нет однозначного выбора SIM. Без изменений.')
-                    return
-        except subprocess.TimeoutExpired:
-            pass
-        time.sleep(1)
-    sys.exit('Модем QMI не появился. Проверьте локальный комплект firmware и rmtfs.')
+    try:
+        print(select(slot))
+    except RuntimeError as err:
+        sys.exit(str(err))
+
+
 if __name__ == '__main__':
     main()

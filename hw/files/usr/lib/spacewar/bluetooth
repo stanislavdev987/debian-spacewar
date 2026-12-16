@@ -1,30 +1,42 @@
 #!/bin/bash
-# Назначить стабильный адрес только встроенному неинициализированному контроллеру.
+# SPDX-License-Identifier: MIT
+# Привязка только встроенного WCN6750, с проверкой перед записью.
 set -eu
-hci=/sys/class/bluetooth/hci0
-[ -d "$hci" ] || exit 0
-case "$(readlink -f "$hci")" in */usb*/*) exit 0;; esac
-for n in {1..15}; do
-    if [ -r "$hci/address" ]; then
-        original=$(cat "$hci/address")
-        case "$original" in
-            00:00:00:00:00:00|'') ;;
-            *) exit 0;;
-        esac
-    fi
-    if timeout 3 btmgmt -i 0 config 2>/dev/null | grep -Eiq 'missing.*public[- ](addr|address)'; then
-        break
-    fi
-    sleep 1
+export LC_ALL=C
+internal(){
+    local p
+    p=$(readlink -e -- "$1") || return 1
+    [[ "$p" == /sys/devices/* && "$p" != */usb[0-9]*/* ]] || return 1
+    while [[ "$p" == /sys/devices/* ]]; do
+        if [[ -r "$p/of_node/compatible" ]] && grep -Fzxq qcom,wcn6750-bt "$p/of_node/compatible"; then
+            return 0
+        fi
+        p=${p%/*}
+    done
+    return 1
+}
+configure(){
+    local hci=$1 index=$2 state n id hash mac
+    for n in {1..12}; do
+        internal "$hci" || return 0
+        if state=$(timeout 3 btmgmt -i "$index" config 2>/dev/null) &&
+            grep -q 'missing options:' <<<"$state"; then
+            grep -Eq 'missing options:[[:space:]]*public-address[[:space:]]*$' <<<"$state" || return 0
+            break
+        fi
+        sleep 1
+    done
+    internal "$hci" || return 0
+    state=$(timeout 3 btmgmt -i "$index" config 2>/dev/null) || return 0
+    grep -Eq 'missing options:[[:space:]]*public-address[[:space:]]*$' <<<"$state" || return 0
+    read -r id < /etc/machine-id
+    [[ "$id" =~ ^[0-9a-f]{32}$ && "$id" != 00000000000000000000000000000000 ]] || return 1
+    hash=$(printf '%s' "spacewar-bluetooth:$id" | sha256sum)
+    mac="02:${hash:0:2}:${hash:2:2}:${hash:4:2}:${hash:6:2}:${hash:8:2}"
+    internal "$hci" || return 0
+    timeout 5 btmgmt -i "$index" public-addr "$mac" >/dev/null
+}
+for h in /sys/class/bluetooth/hci*; do
+    [[ ${h##*/} =~ ^hci([0-9]+)$ ]] || continue
+    configure "$h" "${BASH_REMATCH[1]}"
 done
-# При неизвестном статусе не менять уже назначенный адрес.
-if ! timeout 3 btmgmt -i 0 config 2>/dev/null | grep -Eiq 'missing.*public[- ](addr|address)'; then
-    echo "Настройка адреса не требуется или статус контроллера неизвестен." >&2
-    exit 0
-fi
-read -r id < /etc/machine-id
-[[ "$id" =~ ^[0-9a-f]{32}$ ]] || exit 1
-hash=$(printf '%s' "spacewar-bluetooth:$id" | sha256sum)
-mac="02:${hash:0:2}:${hash:2:2}:${hash:4:2}:${hash:6:2}:${hash:8:2}"
-# Не снимать пользовательскую блокировку rfkill.
-timeout 5 btmgmt -i 0 public-addr "$mac" >/dev/null

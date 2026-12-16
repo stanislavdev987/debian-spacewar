@@ -32,6 +32,8 @@ build=data['ci/build-root'].replace('cleanup(){','cleanup() (').replace('}\ntrap
 build=build.split('e2fsck -fn "$out/rootfs.img"')[0]+'bash extras/ci/finish-image "$out"\n'
 code='cp extras/test-desktop.sh "$t/job/"\nchroot "$root" /bin/bash /run/image/test-desktop.sh'+('' if full else ' --base')
 code+='''
+cp extras/ci/test-system.sh "$t/job/"
+chroot "$root" /bin/bash -c 'cd /run/image && bash test-system.sh'
 install -d -m755 "$root/run/sshd" "$root/run/test-tmp"
 mkdir -p "$t/job/build-server/libexec" "$t/job/build-server/tests"
 cp extras/build-server/libexec/ssh_config.py "$t/job/build-server/libexec/"
@@ -41,6 +43,14 @@ chroot "$root" /usr/bin/apt-get check
 chroot "$root" /bin/bash -c 'test -z "$(dpkg --audit)"'
 echo SPACEWAR_RETEST_OK'''
 data['ci/build-root']=build.replace('chroot "$root" /bin/bash /run/image/finalize','chroot "$root" /bin/bash /run/image/finalize\n'+code)
+# Debian defaults to the benh-signed db, while this kernel embeds upstream keys.
+# update-alternatives sets both the data and the detached signature.
+data['base/finalize']=data['base/finalize'].replace('dpkg --configure -a\n','''dpkg --configure -a
+update-alternatives --set regulatory.db /lib/firmware/regulatory.db-upstream
+for f in regulatory.db regulatory.db.p7s; do
+    test -s "/lib/firmware/$f" && test "/lib/firmware/$f" -ef "/lib/firmware/$f-upstream" || exit 1
+done
+''')
 if full:
     data['kernel/configure']+='\nbash "$p/../extras/network/merge-kernel.sh"\n'
     data['ci/overlay']+='\nbash extras/package.sh "$out"\n'
@@ -54,7 +64,7 @@ else:
 files=[s.split()[1].rsplit('/',1)[1] for s in data['base/packages.sha256'].splitlines()]
 if len(files)!=(879 if full else 824) or len(set(files))!=len(files):sys.exit('Нарушена целостность набора пакетов')
 data={k:v for k,v in data.items() if digest(v)!=original[k]}
-if len(data)!=(10 if full else 4):sys.exit('Не все изменения применимы')
+if len(data)!=(10 if full else 5):sys.exit('Не все изменения применимы')
 if args[0]=='--apply':
     for file,s in data.items():
         p=root/file

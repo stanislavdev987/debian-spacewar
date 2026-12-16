@@ -1,5 +1,5 @@
 [Unit]
-Description=Запуск отложенных CDSP и WPSS после подключения USB-корня
+Description=Запуск отложенного CDSP после подключения USB-корня
 ConditionFirmware=device-tree-compatible(nothing,spacewar)
 ConditionKernelCommandLine=spacewar.mode=usb
 ConditionPathIsDirectory=/usr/lib/firmware/qcom/sm7325/nothing/spacewar

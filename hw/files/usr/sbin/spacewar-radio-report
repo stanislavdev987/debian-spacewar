@@ -1,0 +1,103 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Разовый снимок без сканирования, включения служб, идентификаторов и записи."""
+import json
+import re
+import subprocess
+from pathlib import Path
+
+def read(p):
+    try:
+        return p.read_text(errors='replace').strip()
+    except OSError:
+        return ''
+
+def command(*args):
+    try:
+        p = subprocess.run(args, stdin=subprocess.DEVNULL, capture_output=True,
+                           timeout=3, text=True, errors='replace',
+                           env={'LC_ALL':'C', 'PATH':'/usr/bin:/usr/sbin'})
+        return p.stdout.strip() if p.returncode==0 else ''
+    except (OSError,subprocess.TimeoutExpired):
+        return ''
+
+def modem(call):
+    # Значения enum: ModemManager-enums.h, не имя абонента или сети.
+    service='org.freedesktop.ModemManager1'
+    options=('busctl','--system','--auto-start=no','--timeout=2s')
+    paths=call(*options,'--list','tree',service)
+    for path in paths.splitlines():
+        if not re.fullmatch(r'/org/freedesktop/ModemManager1/Modem/[0-9]+',path):
+            continue
+        def prop(key):
+            return call(*options,'get-property',service,path,service+'.Modem',key)
+        if prop('Plugin')!='s "qcom-soc"':
+            continue
+        def numeric(key,t='u'):
+            m=re.fullmatch(t+r' (-?[0-9]{1,10})',prop(key))
+            return int(m[1]) if m else None
+        states='failed unknown initializing locked disabled disabling enabling enabled searching registered disconnecting connecting connected'.split()
+        state=numeric('State','i')
+        power=numeric('PowerState')
+        tech=numeric('AccessTechnologies')
+        out={'state':dict(enumerate(states,-1)).get(state),
+             'power':{0:'unknown',1:'off',2:'low',3:'on'}.get(power)}
+        if state==-1:
+            out['failure']={2:'sim-missing',3:'sim-error'}.get(numeric('StateFailedReason'),'other')
+        if tech is not None and 0<tech<0xffffffff:
+            out['reported_lte']=bool(tech & (1<<14))
+            out['reported_nr']=bool(tech & (1<<15))
+        return out
+    return None
+
+def runtime(node):
+    p=node/'power'
+    values={}
+    for k in ('control','runtime_status','runtime_active_time','runtime_suspended_time'):
+        v=read(p/k)
+        if k.endswith('time'):
+            if re.fullmatch('[0-9]{1,20}',v):
+                values[k+'_ms']=int(v)
+        elif v in ('auto','on','active','suspended','suspending','resuming','unsupported','error'):
+            values[k]=v
+    return values or None
+
+def snapshot(root=Path('/'), call=command):
+    def devices(group,glob):
+        return sorted((root/'sys/class'/group).glob(glob))
+    out={'modem':modem(call),'remoteproc':{},'wifi':[],'bt':[],'alsa':{},'automatic_restarts':{}}
+    for dev in devices('remoteproc','remoteproc*'):
+        fw=read(dev/'firmware').split('/')[-1]
+        state=read(dev/'state')
+        if fw in ('adsp.mbn','cdsp.mbn','modem.mbn','wpss.mbn') and state in ('offline','running','crashed','suspended','attached','detached'):
+            out['remoteproc'][fw]=state
+    for phy in devices('ieee80211','phy*'):
+        if 'qcom,wcn6750-wifi' not in read(phy/'device/of_node/compatible').split('\0'):
+            continue
+        data={'pm':runtime(phy/'device'),'station_ps':[]}
+        for nic in devices('net','*'):
+            if (nic/'phy80211').resolve()!=phy.resolve() or not re.fullmatch('[a-zA-Z0-9_.-]{1,15}',nic.name):
+                continue
+            v=call('iw','dev',nic.name,'get','power_save')
+            data['station_ps'].append({'Power save: on':True,'Power save: off':False}.get(v))
+        out['wifi'].append(data)
+    for dev in devices('bluetooth','hci*'):
+        if re.fullmatch('hci[0-9]+',dev.name) and 'qcom,wcn6750-bt' in read(dev/'device/of_node/compatible').split('\0'):
+            out['bt'].append(runtime(dev/'device'))
+    for card in (root/'proc/asound').glob('card[0-9]*'):
+        if read(card/'id')!='NP1':
+            continue
+        for side in ('p','c'):
+            for status in card.glob('pcm[0-9]*'+side+'/sub[0-9]*/status'):
+                text=read(status)
+                m=re.search(r'^state:\s*([A-Z_]{1,24})$',text,re.M)
+                state=m[1] if m else ('closed' if text=='closed' else 'unknown')
+                key=('playback:' if side=='p' else 'capture:')+state
+                out['alsa'][key]=out['alsa'].get(key,0)+1
+    for svc in ('rmtfs','tqftpserv','ModemManager','NetworkManager','bluetooth'):
+        n=call('systemctl','show','--property=NRestarts','--value',svc+'.service')
+        out['automatic_restarts'][svc]=int(n) if re.fullmatch('[0-9]{1,10}',n) else None
+    return out
+
+if __name__=='__main__':
+    print(json.dumps(snapshot(),indent=2,sort_keys=True))

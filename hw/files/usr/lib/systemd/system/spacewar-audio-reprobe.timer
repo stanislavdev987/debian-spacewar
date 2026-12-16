@@ -1,0 +1,10 @@
+[Unit]
+Description=Отложенная проверка NP1 без ожидания графической оболочкой
+ConditionFirmware=device-tree-compatible(nothing,spacewar)
+
+[Timer]
+OnActiveSec=3s
+AccuracySec=1s
+
+[Install]
+WantedBy=timers.target

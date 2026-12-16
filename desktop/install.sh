@@ -4,7 +4,7 @@ set -euo pipefail
 root=$(realpath -e -- "${1:?нужен каталог ARM64 rootfs}")
 cd "$(dirname "$0")"
 [[ -d "$root" && "$root" != / ]] || exit 64
-for name in spacewar-panel spacewar-graphics; do
+for name in spacewar-panel spacewar-backlight spacewar-graphics; do
     install -Dm755 "$name" "$root/usr/bin/$name"
 done
 install -Dm755 optional-apps.sh "$root/usr/bin/spacewar-apps"

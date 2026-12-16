@@ -14,7 +14,17 @@ show-battery-percentage=true
 [org.gnome.settings-daemon.peripherals.touchscreen]
 orientation-lock=true
 
+[org.gnome.desktop.session]
+idle-delay=uint32 120
+
+[org.gnome.desktop.screensaver]
+lock-enabled=true
+lock-delay=uint32 0
+
 [org.gnome.settings-daemon.plugins.power]
+idle-dim=true
+idle-brightness=20
+ambient-enabled=false
 sleep-inactive-ac-type='nothing'
 sleep-inactive-battery-type='nothing'
 

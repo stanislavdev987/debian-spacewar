@@ -1,0 +1,69 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Один повтор probe свободного LPASS VA на A063, без выгрузки модулей."""
+import sys
+import time
+from pathlib import Path
+
+
+def read(path):
+    try:
+        return path.read_bytes().strip()
+    except OSError:
+        return b''
+
+
+def yes(path, name):
+    return name in read(path).split(b'\0')
+
+
+def run(root, pause=time.sleep):
+    bus = root/'sys/bus/platform'
+    dev = bus/'devices/3370000.codec'
+    adsp = b'qcom/sm7325/nothing/spacewar/adsp.mbn'
+    def running():
+        return any(read(p/'firmware') == adsp and read(p/'state') == b'running'
+                   for p in (root/'sys/class/remoteproc').glob('remoteproc*'))
+    def ready():
+        return (root/'proc/asound/NP1').exists() or any(
+            read(p)==b'NP1' for p in (root/'proc/asound').glob('card[0-9]*/id'))
+    def allowed():
+        return (yes(root/'proc/device-tree/compatible',b'nothing,spacewar')
+                and yes(dev/'of_node/compatible',b'qcom,sc7280-lpass-va-macro')
+                and not (dev/'driver').is_symlink()
+                and not (dev/'driver').exists()
+                and (bus/'drivers/va_macro').is_dir()
+                and (bus/'drivers_probe').is_file()
+                and (dev/'driver_override').read_bytes().strip() in (b'',b'(null)'))
+    for _ in range(30):
+        if ready():
+            return 'NP1 уже доступна.'
+        if running():
+            break
+        pause(1)
+    else:
+        raise RuntimeError('ADSP не запущен. Повтор probe отменён.')
+    for _ in range(10):
+        if ready():
+            return 'NP1 уже доступна.'
+        pause(1)
+    if ready():
+        return 'NP1 уже доступна.'
+    if not running() or not allowed():
+        raise RuntimeError('Нет безопасных условий для probe LPASS VA. Привязка драйверов не менялась.')
+    # Обычный sysfs drivers_probe игнорирует уже занятое устройство.
+    # Не использовать unbind, rmmod или переинициализацию аудио-DSP.
+    with (bus/'drivers_probe').open('w',encoding='ascii') as f:
+        f.write('3370000.codec\n')
+    for _ in range(10):
+        if ready():
+            return 'Карта NP1 появилась после одного probe LPASS VA.'
+        pause(1)
+    raise RuntimeError('После probe NP1 не появилась. Проверьте журнал ALSA.')
+
+
+if __name__=='__main__':
+    try:
+        print(run(Path('/')))
+    except (OSError,RuntimeError) as err:
+        sys.exit(str(err))

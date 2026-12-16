@@ -1,6 +1,6 @@
 #!/bin/bash
 # Модуль qcom_q6v5_pas мог быть загружен из initrd только с adsp.mbn.
-# Целенаправленно не касаться ADSP, USB/DWC3 и MPSS.
+# Целенаправленно не касаться ADSP, USB/DWC3, WPSS и MPSS. Жизненным циклом WPSS управляет ath11k.
 set -u
 base=qcom/sm7325/nothing/spacewar
 failed=0
@@ -8,7 +8,7 @@ for node in /sys/class/remoteproc/remoteproc*; do
     [[ -r "$node/firmware" && -r "$node/state" ]] || continue
     fw=$(cat "$node/firmware")
     case "$fw" in
-      "$base"/cdsp.mbn|"$base"/wpss.mbn) ;;
+      "$base"/cdsp.mbn) ;;
       *) continue;;
     esac
     [[ $(cat "$node/state") == offline && -s /usr/lib/firmware/"$fw" ]] || continue

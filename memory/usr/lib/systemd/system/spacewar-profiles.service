@@ -1,0 +1,32 @@
+# SPDX-License-Identifier: GPL-2.0-only
+[Unit]
+Description=Профили нагрузки Spacewar (по выбору владельца)
+After=dbus.service systemd-sysusers.service
+Requires=dbus.service
+IgnoreOnIsolate=yes
+ConditionPathExists=/etc/spacewar-release
+ConditionPathExists=!/usr/lib/systemd/system/power-profiles-daemon.service
+ConditionPathExists=!/usr/lib/systemd/system/tuned.service
+ConditionPathExists=!/usr/lib/systemd/system/tlp.service
+
+[Service]
+Type=dbus
+BusName=org.freedesktop.UPower.PowerProfiles
+User=swprofile
+Group=swprofile
+ExecStart=/usr/bin/python3 -I -B /usr/share/spacewar/profiles.py --service
+NoNewPrivileges=yes
+CapabilityBoundingSet=
+RestrictAddressFamilies=AF_UNIX
+RestrictSUIDSGID=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectHome=yes
+ProtectSystem=strict
+ProtectClock=yes
+PrivateDevices=yes
+PrivateTmp=yes
+LockPersonality=yes
+UMask=0077

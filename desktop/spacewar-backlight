@@ -1,0 +1,71 @@
+#!/usr/bin/python3
+"""Чтение Visionox и режима питания Mutter. Не записывает ни sysfs, ни настройки."""
+import argparse
+import sys
+from pathlib import Path
+from gi.repository import Gio, GLib
+
+DEST = 'org.gnome.Mutter.DisplayConfig'
+
+
+def read_panel(root):
+    panels = []
+    for node in root.iterdir():
+        compatible = node / 'device/of_node/compatible'
+        if compatible.is_file() and b'visionox,rm692e5' in compatible.read_bytes().split(b'\0'):
+            panels.append(node)
+    if len(panels) != 1:
+        raise ValueError(f'Число распознанных панелей Visionox RM692E5: {len(panels)}, нужна одна.')
+    panel, = panels
+    if (panel / 'type').read_text().strip() != 'raw':
+        raise ValueError('Ожидался raw backlight.')
+    def read(name):
+        return int((panel / name).read_text().strip())
+    maximum = read('max_brightness')
+    if maximum != 4095:
+        raise ValueError(f'Неожиданный предел яркости {maximum} вместо 4095.')
+    power, target, actual = read('bl_power'), read('brightness'), read('actual_brightness')
+    if not (0 <= target <= maximum and 0 <= actual <= maximum):
+        raise ValueError(f'Яркость вне диапазона 0…{maximum}: запрос {target}, ответ {actual}.')
+    if (power, target) != (read('bl_power'), read('brightness')):
+        raise ValueError('Во время чтения изменился режим экрана. Повторите проверку.')
+    return panel.name, power, target, actual
+
+
+def validate(values, mode, off):
+    _, power, target, actual = values
+    if off:
+        if mode != 3 or power != 4 or actual != 0:
+            raise ValueError('Нужны одновременно Mutter OFF, BACKLIGHT_POWER_OFF и нулевой уровень драйвера.')
+    elif mode != 0 or power != 0 or actual == 0 or actual != target:
+        raise ValueError('Нужен включённый дисплей и совпадение запрошенной и прочитанной яркости. Повторите после перехода.')
+
+
+def power_mode(bus):
+    result = bus.call_sync(DEST, '/org/gnome/Mutter/DisplayConfig',
+                           'org.freedesktop.DBus.Properties', 'Get',
+                           GLib.Variant('(ss)', (DEST, 'PowerSaveMode')),
+                           GLib.VariantType.new('(v)'), Gio.DBusCallFlags.NO_AUTO_START,
+                           4000, None)
+    return result.unpack()[0]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--expect-off', action='store_true', help='проверка после блокировки из того же сеанса')
+    args = parser.parse_args()
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    mode = power_mode(bus)
+    values = read_panel(Path('/sys/class/backlight'))
+    name, power, target, actual = values
+    print(f'{name}: PowerSaveMode={mode}, bl_power={power}, запрос={target}, драйвер={actual}, предел=4095')
+    if power_mode(bus) != mode:
+        raise ValueError('Режим Mutter изменился. Повторите проверку.')
+    validate(values, mode, args.expect_off)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, GLib.Error, OSError) as exc:
+        sys.exit(f'Экран Spacewar: {exc}')

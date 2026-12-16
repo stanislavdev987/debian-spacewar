@@ -3,11 +3,24 @@
 set -euo pipefail
 export PYTHONDONTWRITEBYTECODE=1
 cd "$(dirname "$0")"/../..
+profiles_args=()
+if [[ $# == 1 && $1 == --peer-profiles && ${CI:-} != true && ${GITHUB_ACTIONS:-} != true ]]; then
+    profiles_args=(--peer)
+elif [[ $# != 0 ]]; then
+    echo 'Only non-CI local runs may use --peer-profiles.' >&2
+    exit 64
+fi
 python3 -B extras/ci/test-guards.py
+python3 -B extras/ci/test-package-probe.py
 python3 -B extras/network/test.py
 python3 -B extras/probe/test.py
+python3 -B tests/test-power.py
+python3 -B tests/test-stock-power.py
+/usr/bin/python3 -B tests/test-profiles.py "${profiles_args[@]}"
 node extras/touch/test.mjs
-for path in extras/{test-desktop.sh,package.sh,finalize,ci/{test-extras,release,finish-image,sources.sh},touch/*.sh,network/*.sh,build-server/{*.sh,bin/*}}; do bash -n "$path"; done
+/usr/bin/python3 -B desktop/test-backlight.py
+bash -n desktop/spacewar-graphics
+for path in extras/{test-desktop.sh,package.sh,finalize,ci/{test-extras,release,finish-image,sources.sh,test-system.sh,package-probe.sh},touch/*.sh,network/*.sh,build-server/{*.sh,bin/*}}; do bash -n "$path"; done
 python3 -B extras/ci/source-pack.py --check
 python3 -B extras/personal/test_personal.py
 python3 -B extras/personal/prepare.py probe --work "${RUNNER_TEMP:-/tmp}"

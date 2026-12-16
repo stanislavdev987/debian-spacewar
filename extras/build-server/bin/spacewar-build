@@ -25,9 +25,29 @@ case $1 in
         work=$(/bin/pwd -P)
         [[ "$work" != / ]] || { echo 'Перейдите в каталог проекта.' >&2; exit 64; }
         [[ "$work" != *"%"* && "$work" != *$'\n'* ]] || { echo "Недопустимый путь проекта." >&2; exit 64; }
+        # Учитывать только активный локальный менеджер и известные значения.
+        # Никакие строки D-Bus не передаются как опции или команды.
+        priority=()
+        if systemctl is-active --quiet spacewar-profiles.service; then
+            profile=$(busctl --address=unix:path=/run/dbus/system_bus_socket \
+                --auto-start=no --timeout=2s get-property org.freedesktop.UPower.PowerProfiles \
+                /org/freedesktop/UPower/PowerProfiles org.freedesktop.UPower.PowerProfiles ActiveProfile || :)
+            case "$profile" in
+                's "power-saver"') priority=(--property=CPUWeight=25 --property=IOWeight=25 --property=Nice=5) ;;
+                's "performance"')
+                    # Пока не подтверждены границы охлаждения зарядника, не повышать
+                    # приоритет на питании от USB/беспроводной зарядки и при предупреждениях.
+                    if /usr/bin/spacewar-power-report --check-performance >/dev/null; then
+                        priority=(--property=CPUWeight=200 --property=IOWeight=200)
+                    else
+                        echo 'Проверка нагрузки не пройдена. Сборка не начата. Проверьте spacewar-power-report --check-performance.' >&2
+                        exit 69
+                    fi ;;
+            esac
+        fi
         # The inhibitor holds a logind lease as root. The command always runs
         # with full privilege drop and a clean environment. Never source project files as root.
-        systemd-run --unit="$unit" --description="Spacewar build $uid/$name" \
+        systemd-run --unit="$unit" "${priority[@]}" --description="Spacewar build $uid/$name" \
             --service-type=exec --expand-environment=no \
             --property=IgnoreOnIsolate=yes --property=KillMode=control-group \
             --property="WorkingDirectory=$work" --property=UMask=0077 \
