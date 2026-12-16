@@ -39,7 +39,7 @@ jobs:
       - name: Проверки и инструменты
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential patch bc flex bison libelf-dev libssl-dev kmod cpio perl python3-gi device-tree-compiler ccache zstd e2fsprogs openssh-client
+          sudo apt-get install -y --no-install-recommends build-essential patch bc flex bison libelf-dev libssl-dev kmod cpio perl python3-gi device-tree-compiler ccache zstd e2fsprogs openssh-client dbus-daemon dbus-bin
           test "$(uname -m)" = aarch64
           gcc --version
           ld --version
@@ -105,12 +105,18 @@ jobs:
           tar -C kernel-out --zstd -xf kernel.tar.zst
           rm kernel.tar.zst
           python3 ci/fetch.py "$HOME/trixie-debs"
+          source kernel/source.lock
+          tar -xOzf "kernel-out/linux-$KERNEL_ID.tar.gz" linux/net/wireless/certs/wens.hex > "$RUNNER_TEMP/spacewar-wens.hex"
+          regdb=$(awk '/\/wireless-regdb_[^/]+_all\.deb$/ {sub(/^.*\//,"",$2); print $2}' base/packages.sha256)
+          test -n "$regdb"
+          bash hw/test-regdb.sh "$HOME/trixie-debs/$regdb" "$RUNNER_TEMP/spacewar-wens.hex"
           df -h .
           sudo losetup -f
           bash extras/ci/mkbootimg-ref "$RUNNER_TEMP/ref"
           sudo env CI=true "PATH=$RUNNER_TEMP/ref/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin" unshare --mount --propagation private bash ci/build-root "$PWD/out" "$HOME/trixie-debs" "$PWD/kernel-out" 2>&1 | tee system.log
           sudo chown -R "$(id -u):$(id -g)" out
           grep -Fx 'True' system.log
+          grep -F 'SPACEWAR_BASE_SYSTEM_OK' system.log
           grep -F 'DESKTOP_OFFLINE_OK' system.log
           grep -F 'SPACEWAR_RETEST_OK' system.log
           python3 -B extras/probe/qemu-probe.py "$PWD/kernel-out" "$PWD/out" "$RUNNER_TEMP/spacewar-qemu-probe"
@@ -120,6 +126,15 @@ jobs:
           bash boot/sources.sh "$PWD/release"
           bash ci/release out release
           (cd release;sha256sum --quiet -c SHA256SUMS)
+      - name: Отдельный малый RAM-комплект (не установка)
+        run: |
+          bash extras/ci/package-probe.sh out kernel-out "$RUNNER_TEMP/spacewar-qemu-probe/result.json" "$RUNNER_TEMP/spacewar-probe-release"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: spacewar-ram-probe-${{ github.run_number }}
+          path: ${{ runner.temp }}/spacewar-probe-release/
+          retention-days: 7
+          compression-level: 0
       - name: Исходники Debian из подписанного индекса для публикуемого тега
         if: github.event_name == 'workflow_dispatch' && inputs.prerelease && startsWith(github.ref, 'refs/tags/v') && github.repository == 'stanislavdev987/debian-spacewar'
         run: |
