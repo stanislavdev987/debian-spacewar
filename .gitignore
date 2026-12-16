@@ -1,0 +1,16 @@
+__pycache__/
+*.pyc
+*.img
+*.mbn
+*.bin
+*.pem
+*.key
+*.deb
+*.hash
+*.local
+*.tar.gz
+*.zip
+/private/
+/out/
+/build/
+/cache/

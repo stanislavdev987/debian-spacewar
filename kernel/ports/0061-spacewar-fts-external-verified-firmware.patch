@@ -1,0 +1,272 @@
+diff --git a/drivers/input/touchscreen/focaltech_touch/focaltech_flash.c b/drivers/input/touchscreen/focaltech_touch/focaltech_flash.c
+index 643b8e270..5f4a5dfc2 100644
+--- a/drivers/input/touchscreen/focaltech_touch/focaltech_flash.c
++++ b/drivers/input/touchscreen/focaltech_touch/focaltech_flash.c
+@@ -32,23 +32,12 @@
+ /*****************************************************************************
+ * Global variable or extern global variabls/functions
+ *****************************************************************************/
+-u8 fw_file[] = {
+-#include FTS_UPGRADE_FW_FILE
+-};
+-
+-u8 fw_file2[] = {
+-#include FTS_UPGRADE_FW2_FILE
+-};
+-
+-u8 fw_file3[] = {
+-#include FTS_UPGRADE_FW3_FILE
+-};
+-
+-struct upgrade_module module_list[] = {
+-	{ FTS_MODULE_ID, FTS_MODULE_NAME, fw_file, sizeof(fw_file) },
+-	{ FTS_MODULE2_ID, FTS_MODULE2_NAME, fw_file2, sizeof(fw_file2) },
+-	{ FTS_MODULE3_ID, FTS_MODULE3_NAME, fw_file3, sizeof(fw_file3) },
+-};
++/* Spacewar: keep the panel controller data outside the signed module.
++ * Use only the exact RAM image matched to this driver. */
++#include <crypto/sha2.h>
++#include <linux/module.h>
++#define SPACEWAR_TOUCH_FW "qcom/sm7325/nothing/spacewar/focaltech_ts_novatek.bin"
++MODULE_FIRMWARE(SPACEWAR_TOUCH_FW);
+ 
+ struct upgrade_setting_nf upgrade_setting_list[] = {
+ 	{ 0x87, 0x19, 0, (64 * 1024), (128 * 1024), 0x00, 0x02, 8, 1, 1, 1, 0,
+@@ -922,62 +911,13 @@ int fts_enter_test_environment(bool test_state)
+ 
+ int fts_fw_resume(bool need_reset)
+ {
+-	int ret = 0;
+ 	struct fts_upgrade *upg = fwupgrade;
+-	const struct firmware *fw = NULL;
+-	char fwname[FILE_NAME_LENGTH] = { 0 };
+-	bool get_fw_i_flag = true;
+-	const u8 *fw_buf = NULL;
+-	u32 fwlen = 0;
+-
+-	dev_info(fts_data->dev, "fw upgrade resume function");
+-	if (!upg || !upg->fw) {
+-		dev_err(fts_data->dev, "upg/fw is null");
+-		return -EINVAL;
+-	}
+ 
+-	if (upg->ts_data->fw_loading) {
+-		dev_info(fts_data->dev, "fw is loading, not download again");
++	if (!upg || !upg->fw || !upg->ts_data)
+ 		return -EINVAL;
+-	}
+-
+-	if (FTS_FW_REQUEST_SUPPORT) {
+-		snprintf(fwname, FILE_NAME_LENGTH, "%s%s.bin",
+-			 FTS_FW_NAME_PREX_WITH_REQUEST,
+-			 upg->module_info->vendor_name);
+-		ret = request_firmware(&fw, fwname, upg->ts_data->dev);
+-		if (ret == 0) {
+-			dev_info(fts_data->dev,
+-				 "firmware(%s) request successfully", fwname);
+-			fw_buf = fw->data;
+-			fwlen = fw->size;
+-			get_fw_i_flag = false;
+-		} else {
+-			dev_err(fts_data->dev,
+-				"%s:firmware(%s) request fail,ret=%d\n",
+-				__func__, fwname, ret);
+-		}
+-	}
+-
+-	if (get_fw_i_flag) {
+-		dev_info(fts_data->dev, "download fw from bootimage");
+-		fw_buf = upg->fw;
+-		fwlen = upg->fw_length;
+-	}
+-
+-	ret = fts_fw_download(fw_buf, fwlen, need_reset);
+-	if (ret < 0) {
+-		dev_err(fts_data->dev, "fw resume download failed");
+-	}
+-
+-	if (FTS_FW_REQUEST_SUPPORT) {
+-		if (fw != NULL) {
+-			release_firmware(fw);
+-			fw = NULL;
+-		}
+-	}
+-
+-	return ret;
++	if (upg->ts_data->fw_loading)
++		return -EBUSY;
++	return fts_fw_download(upg->fw, upg->fw_length, need_reset);
+ }
+ 
+ int fts_fw_recovery(void)
+@@ -1036,138 +976,42 @@ int fts_fw_recovery(void)
+ 	return ret;
+ }
+ 
+-static int fts_fwupg_get_module_info(struct fts_upgrade *upg)
+-{
+-	int i = 0;
+-	struct upgrade_module *info = &module_list[0];
+-
+-	if (!upg || !upg->ts_data) {
+-		dev_err(fts_data->dev, "upg/ts_data is null");
+-		return -EINVAL;
+-	}
+-
+-	if (FTS_GET_MODULE_NUM > 1) {
+-		dev_info(fts_data->dev, "module id:%04x", upg->module_id);
+-		for (i = 0; i < FTS_GET_MODULE_NUM; i++) {
+-			info = &module_list[i];
+-			if (upg->module_id == info->id) {
+-				dev_info(
+-					fts_data->dev,
+-					"module id match, get fw file successfully");
+-				break;
+-			}
+-		}
+-		if (i >= FTS_GET_MODULE_NUM) {
+-			dev_err(fts_data->dev,
+-				"no module id match, don't get file");
+-			return -ENODATA;
+-		}
+-	}
+-
+-	upg->module_info = info;
+-	return 0;
+-}
+-
+-static int fts_get_fw_file_via_request_firmware(struct fts_upgrade *upg)
+-{
+-	int ret = 0;
+-	const struct firmware *fw = NULL;
+-	u8 *tmpbuf = NULL;
+-	char fwname[FILE_NAME_LENGTH] = { 0 };
+-
+-	snprintf(fwname, FILE_NAME_LENGTH, "%s%s.bin",
+-		 FTS_FW_NAME_PREX_WITH_REQUEST, upg->module_info->vendor_name);
+-
+-	ret = request_firmware(&fw, fwname, upg->ts_data->dev);
+-	if (0 == ret) {
+-		dev_info(fts_data->dev, "firmware(%s) request successfully",
+-			 fwname);
+-		tmpbuf = vmalloc(fw->size);
+-		if (NULL == tmpbuf) {
+-			dev_err(fts_data->dev, "fw buffer vmalloc fail");
+-			ret = -ENOMEM;
+-		} else {
+-			memcpy(tmpbuf, fw->data, fw->size);
+-			upg->fw = tmpbuf;
+-			upg->fw_length = fw->size;
+-			upg->fw_from_request = 1;
+-		}
+-	} else {
+-		dev_info(fts_data->dev, "firmware(%s) request fail,ret=%d",
+-			 fwname, ret);
+-	}
+-
+-	if (fw != NULL) {
+-		release_firmware(fw);
+-		fw = NULL;
+-	}
+-
+-	return ret;
+-}
+-
+-static int fts_get_fw_file_via_i(struct fts_upgrade *upg)
+-{
+-	upg->fw = upg->module_info->fw_file;
+-	upg->fw_length = upg->module_info->fw_len;
+-	upg->fw_from_request = 0;
+-
+-	return 0;
+-}
+-
+-/*****************************************************************************
+- *  Name: fts_fwupg_get_fw_file
+- *  Brief: get fw image/file,
+- *         If support muitl modules, please set FTS_GET_MODULE_NUM, and FTS_-
+- *         MODULE_ID/FTS_MODULE_NAME;
+- *         If get fw via .i file, please set FTS_FW_REQUEST_SUPPORT=0, and F-
+- *         TS_MODULE_ID; will use module id to distingwish different modules;
+- *         If get fw via reques_firmware(), please set FTS_FW_REQUEST_SUPPORT
+- *         =1, and FTS_MODULE_NAME; fw file name will be composed of "focalt-
+- *         ech_ts_fw_" & FTS_VENDOR_NAME;
+- *
+- *         If have flash, module_id=vendor_id, If non-flash,module_id need
+- *         transfer from LCD driver(gpio or lcm_id or ...);
+- *  Input:
+- *  Output:
+- *  Return: return 0 if success, otherwise return error code
+- *****************************************************************************/
+ static int fts_fwupg_get_fw_file(struct fts_upgrade *upg)
+ {
+-	int ret = 0;
+-	bool get_fw_i_flag = false;
+-
+-	dev_dbg(fts_data->dev, "get upgrade fw file");
+-	if (!upg || !upg->ts_data) {
+-		dev_err(fts_data->dev, "upg/ts_data is null");
++	static const u8 expected[SHA256_DIGEST_SIZE] = {
++		0x04, 0x20, 0x54, 0x03, 0xdd, 0x3f, 0xab, 0x89,
++		0xed, 0xc9, 0xe3, 0x61, 0xe3, 0xb9, 0xcd, 0x8a,
++		0xbb, 0xda, 0xc5, 0x74, 0xe2, 0xb9, 0xe7, 0xca,
++		0xfc, 0x9c, 0xab, 0x31, 0x0c, 0x51, 0x47, 0x26,
++	};
++	const struct firmware *fw;
++	u8 digest[SHA256_DIGEST_SIZE];
++	int ret;
++
++	if (!upg || !upg->ts_data)
+ 		return -EINVAL;
+-	}
+-
+-	ret = fts_fwupg_get_module_info(upg);
+-	if ((ret < 0) || (!upg->module_info)) {
+-		dev_err(fts_data->dev, "get module info fail");
++	ret = request_firmware(&fw, SPACEWAR_TOUCH_FW, upg->ts_data->dev);
++	if (ret)
+ 		return ret;
+-	}
+-
+-	if (FTS_FW_REQUEST_SUPPORT) {
+-		msleep(500);
+-		ret = fts_get_fw_file_via_request_firmware(upg);
+-		if (ret != 0) {
+-			get_fw_i_flag = true;
+-		}
+-	} else {
+-		get_fw_i_flag = true;
+-	}
+-
+-	if (get_fw_i_flag) {
+-		ret = fts_get_fw_file_via_i(upg);
+-	}
+-
+-	dev_info(fts_data->dev, "upgrade fw file len:%d", upg->fw_length);
+-	if (upg->fw_length < FTS_MIN_LEN) {
+-		dev_err(fts_data->dev, "fw file len(%d) fail", upg->fw_length);
+-		return -ENODATA;
+-	}
+-
++	ret = -EBADMSG;
++	if (fw->size != 119284)
++		goto out;
++	sha256(fw->data, fw->size, digest);
++	if (memcmp(digest, expected, sizeof(expected)))
++		goto out;
++
++	/* fts_fw_resume() needs this private copy until fts_fwupg_exit(). */
++	upg->fw = vmalloc(fw->size);
++	if (!upg->fw) {
++		ret = -ENOMEM;
++		goto out;
++	}
++	memcpy(upg->fw, fw->data, fw->size);
++	upg->fw_length = fw->size;
++	upg->fw_from_request = 1;
++	ret = 0;
++out:
++	release_firmware(fw);
+ 	return ret;
+ }
+ 

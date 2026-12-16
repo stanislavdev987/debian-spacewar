@@ -1,0 +1,14 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive DEBCONF_NONINTERACTIVE_SEEN=true LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+cd /run/image
+test "$(cat /etc/spacewar-release)" = SPACEDEB13
+test "$(dpkg --print-architecture)" = arm64
+umask 022
+declare -A skip=(); while read -r p; do skip["$p"]=1; done < minbase; remaining=(); for f in /run/image/debs/*.deb;do p=${f##*/}; if [[ -z ${skip[${p%%_*}]:-} ]];then remaining+=("$f");fi;done
+apt-get -o Acquire::Languages=none -o Dpkg::Use-Pty=0 -o Dpkg::Options::=--force-unsafe-io -o Dpkg::Options::=--force-confold -y --no-install-recommends install "${remaining[@]}"
+dpkg --configure -a
+apt-get check
+test -z "$(dpkg --audit)"
+echo SPACEWAR_GNOME_INSTALLED

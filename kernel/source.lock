@@ -1,0 +1,6 @@
+# Источники программы и набора правок. См. также ports/SHA256SUMS.
+KERNEL_URL=https://github.com/sc7280-mainline/linux
+KERNEL_TAG=v7.2.9-sc7280
+KERNEL_ID=0ccea71930dbc8e32344a41be96944db4215c3c3
+PATCH_URL=https://github.com/woodyst/spacewar-pmos
+PATCH_ID=9664b0634f0cffa07f0f85ca7e91d5fe3941ef6d

@@ -1,0 +1,10 @@
+#!/bin/bash
+set -euo pipefail
+src=$(realpath "$1"); dest=$(realpath -m "$2")
+cd "$(dirname "$0")"/..
+mkdir -p "$dest"
+(cd "$src";sha256sum --quiet -c SHA256SUMS.raw;sha256sum --quiet -c SHA256SUMS.boot)
+cp "$src"/{*.deb,boot.img,probe.img,usb.img,initrd-*.gz,SHA256SUMS.raw,SHA256SUMS.boot,spacewar-packages.tsv} "$dest/"
+zstd -q -T2 -8 -c "$src/rootfs.img" | split -b 1500M --numeric-suffixes=0 - "$dest/rootfs.img.zst."
+git archive --prefix=debian-spacewar/ HEAD|gzip -n >"$dest/port.tar.gz"
+(cd "$dest";sha256sum * > ../sums.tmp;mv ../sums.tmp SHA256SUMS)

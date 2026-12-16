@@ -1,0 +1,10 @@
+#!/bin/sh
+set -eu
+[ "$(id -u)" = 0 ] || { echo 'Требуется sudo'; exit 2; }
+case "${1:-}" in
+  server)
+    [ "${2:-}" = --stop-gnome ] || { echo 'Сохраните работу. GNOME и окна закроются. Запустите по SSH/TTY: sudo spacewar-mode server --stop-gnome';exit 2; }
+    systemctl isolate multi-user.target ;;
+  desktop) systemctl isolate graphical.target ;;
+  *) echo 'spacewar-mode server --stop-gnome | desktop';exit 2;;
+esac

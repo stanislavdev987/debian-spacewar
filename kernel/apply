@@ -1,0 +1,11 @@
+#!/bin/bash
+set -euo pipefail
+p=$(dirname "$(realpath "$0")")
+(cd "$p/ports"; sha256sum --quiet -c SHA256SUMS)
+for i in "$p"/ports/*.patch; do
+ case "${i##*/}" in 000[2-6]-*|004[4-8]-*) continue;; esac
+ echo "${i##*/}"
+ patch --batch -Np1 --no-backup-if-mismatch < "$i"
+done
+# Патчи upstream подготовлены для разных ревизий; проверяем точный результат.
+sha256sum --quiet -c "$p/postimage.sha256"

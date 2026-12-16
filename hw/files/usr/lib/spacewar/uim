@@ -1,0 +1,54 @@
+#!/usr/bin/python3
+"""Выбор только обнаруженного USIM, без изменения действующей сессии и PIN."""
+import os
+import re
+import subprocess
+import sys
+import time
+
+def choose(text, preferred='auto'):
+    if not re.search(r"Primary GW:\s+session doesn't exist", text):
+        return None
+    candidates = []
+    for no, section in re.findall(r'(?ms)^Slot \[([12])\]:(.*?)(?=^Slot \[|\Z)', text):
+        if preferred not in ('auto', no) or "Card state: 'present'" not in section:
+            continue
+        for app in re.split(r'Application \[\d+\]:', section)[1:]:
+            if not re.search(r"Application type:\s+'usim \(2\)'", app):
+                continue
+            match = re.search(r'Application ID:\s*([0-9A-Fa-f:]+)\s*$', app, re.M)
+            if match:
+                aid = match[1].replace(':','')
+                if re.fullmatch(r'(?:[\da-fA-F]{2}){5,16}', aid):
+                    candidates.append((no,aid))
+    return candidates[0] if len(candidates) == 1 else None
+
+def main():
+    os.environ['LC_ALL'] = 'C'
+    slot = os.environ.get('SPACEWAR_SIM','auto')
+    if slot == 'off':
+        return
+    if slot not in ('1','2','auto'):
+        sys.exit('SPACEWAR_SIM: только auto/1/2/off')
+    qmi = ['/usr/bin/qmicli','--silent','-p','-d','qrtr://0']
+    for attempt in range(18):
+        try:
+            result = subprocess.run(qmi+['--uim-get-card-status'], capture_output=True, text=True, timeout=3)
+            if not result.returncode:
+                selected = choose(result.stdout,slot)
+                if selected:
+                    no, aid = selected
+                    proc = subprocess.run(qmi+['--uim-change-provisioning-session=activate=yes,session-type=primary-gw-provisioning,slot='+no+',aid='+aid],capture_output=True,timeout=5)
+                    if proc.returncode:
+                        sys.exit('Не удалось выбрать USIM; проверьте ModemManager')
+                    print('USIM: выбран слот '+no)
+                    return
+                if attempt >= 5 or re.search(r"Primary GW:\s+slot", result.stdout):
+                    print('Существующая сессия или нет однозначного выбора SIM. Без изменений.')
+                    return
+        except subprocess.TimeoutExpired:
+            pass
+        time.sleep(1)
+    sys.exit('Модем QMI не появился. Проверьте локальный комплект firmware и rmtfs.')
+if __name__ == '__main__':
+    main()

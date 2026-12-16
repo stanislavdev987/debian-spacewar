@@ -1,0 +1,38 @@
+name: "ARM64: пробная сборка Android"
+on:
+  workflow_dispatch:
+    inputs:
+      licenses:
+        type: boolean
+        description: "Я принимаю условия Google SDK и Preview для этой сборки"
+        required: true
+        default: false
+permissions:
+  contents: read
+jobs:
+  release:
+    if: inputs.licenses
+    runs-on: ubuntu-24.04-arm
+    container: debian:trixie
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - name: Подготовить минимальный контейнер Debian
+        run: |
+          test "$(uname -m)" = aarch64
+          apt-get update
+          apt-get install -y --no-install-recommends git ca-certificates passwd util-linux
+          useradd --create-home --shell /bin/bash nativebuilder
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          persist-credentials: false
+          sparse-checkout: android
+      - name: Автономный профиль ARM64 без ключей и публикации
+        run: |
+          export DEBIAN_FRONTEND=noninteractive
+          xargs -a android/packages.txt apt-get install -y --no-install-recommends
+          cp -a android /home/nativebuilder/
+          cd /home/nativebuilder
+          runuser -u nativebuilder -- bash android/install.sh --accept-android-sdk-and-preview-licenses
+          runuser -u nativebuilder -- bash android/release.sh --probe /home/nativebuilder/test-build

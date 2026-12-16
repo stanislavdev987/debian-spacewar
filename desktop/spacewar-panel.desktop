@@ -1,0 +1,31 @@
+[Desktop Entry]
+Type=Application
+Name=Rotate display
+Name[ru]=Повернуть экран
+Exec=/usr/bin/spacewar-panel --rotate toggle
+Icon=preferences-desktop-display
+Terminal=false
+StartupNotify=false
+OnlyShowIn=GNOME;
+Categories=Settings;HardwareSettings;
+Actions=Portrait;Landscape;Reverse;Settings;
+
+[Desktop Action Portrait]
+Name=Portrait
+Name[ru]=Книжная
+Exec=/usr/bin/spacewar-panel --rotate normal
+
+[Desktop Action Landscape]
+Name=Landscape
+Name[ru]=Альбомная
+Exec=/usr/bin/spacewar-panel --rotate 90
+
+[Desktop Action Reverse]
+Name=Reverse landscape
+Name[ru]=Альбомная наоборот
+Exec=/usr/bin/spacewar-panel --rotate 270
+
+[Desktop Action Settings]
+Name=Display settings
+Name[ru]=Настройки экрана
+Exec=gnome-control-center display

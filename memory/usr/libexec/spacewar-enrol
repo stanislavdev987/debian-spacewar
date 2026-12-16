@@ -1,0 +1,8 @@
+#!/bin/bash
+set -euo pipefail
+f=/root/spacewar-login.hash
+[[ ! -L "$f" && -f "$f" && "$(stat -c '%u:%a' "$f")" == 0:600 ]]
+hash=$(cat "$f")
+[[ $hash =~ ^\$6\$[a-zA-Z0-9./]{1,16}\$[a-zA-Z0-9./]{86}$ ]]
+printf 'spacewar:%s\n' "$hash" | chpasswd -e
+rm -f -- "$f"

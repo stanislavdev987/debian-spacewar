@@ -1,0 +1,10 @@
+[Unit]
+Description=Первичная установка локального пароля Spacewar
+After=local-fs.target
+Before=display-manager.service ssh.service
+ConditionPathExists=/root/spacewar-login.hash
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/spacewar-enrol
+[Install]
+WantedBy=multi-user.target

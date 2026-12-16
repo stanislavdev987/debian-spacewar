@@ -1,0 +1,5 @@
+ALSA UCM2 NP1 / HiFi / VoiceCall: upstream ALSA + sc7280 + woodyst, BSD-3-Clause.
+Берутся без изменений из https://github.com/woodyst/spacewar-pmos/tree/9664b0634f0cffa07f0f85ca7e91d5fe3941ef6d/device/ucm/Nothing/spacewar
+См. NOTICE.md того же коммита и приложенные ALSA-BSD-3, alsa-copyright.
+Проверка S16LE и имени карточки: https://github.com/SergeiAug/omarchy-nothing-phone/tree/bcc87581076bbdcf2a04db4a7b639f6bd5472db9/pkgs/nothing-spacewar-ucm
+Исправления UFS: наблюдения woodyst, docs/stability.es.md и device/cuelgues.

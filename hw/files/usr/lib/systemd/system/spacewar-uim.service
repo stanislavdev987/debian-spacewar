@@ -1,0 +1,20 @@
+[Unit]
+Description=Подготовка USIM Nothing Phone (1)
+ConditionFirmware=device-tree-compatible(nothing,spacewar)
+ConditionPathExists=/usr/lib/firmware/qcom/sm7325/nothing/spacewar/modem.mbn
+Before=ModemManager.service
+Wants=rmtfs.service
+After=rmtfs.service
+
+[Service]
+Type=oneshot
+TimeoutStartSec=45
+ExecStart=/usr/lib/spacewar/uim
+EnvironmentFile=-/etc/default/spacewar-sim
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+
+[Install]
+WantedBy=ModemManager.service

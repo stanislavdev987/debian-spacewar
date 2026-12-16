@@ -1,0 +1,11 @@
+# shellcheck shell=bash
+export SPACEWAR_HOME="${SPACEWAR_HOME:-$HOME/.local/opt/spacewar-sdk-v1}"
+export ANDROID_HOME="$SPACEWAR_HOME/sdk"
+export ANDROID_SDK_ROOT="$ANDROID_HOME"
+export SPACEWAR_NDK=31.0.16996043
+export ANDROID_NDK_HOME="$ANDROID_HOME/ndk/$SPACEWAR_NDK"
+export ANDROID_NDK_ROOT="$ANDROID_NDK_HOME"
+export JAVA_HOME=/usr/lib/jvm/java-21-openjdk-arm64
+export JAVA_17_HOME="$SPACEWAR_HOME/jdk17"
+export GRADLE_USER_HOME="${SPACEWAR_GRADLE_CACHE:-$HOME/.cache/spacewar-gradle}"
+export PATH="$JAVA_HOME/bin:$SPACEWAR_HOME/gradle-9.1.0/bin:$ANDROID_HOME/build-tools/36.1.0:$ANDROID_HOME/platform-tools:$PATH"

@@ -1,0 +1,117 @@
+#!/usr/bin/python3
+"""Выбор только опубликованных Mutter режимов одного дисплея DSI."""
+import argparse
+import os
+import sys
+import time
+from pathlib import Path
+from gi.repository import Gio, GLib
+
+DEST = 'org.gnome.Mutter.DisplayConfig'
+PATH = '/org/gnome/Mutter/DisplayConfig'
+SIG = '(uua(iiduba(ssa{sv}))a{sv})'
+
+
+def parse(state):
+    serial, monitors, logical, config = state
+    if len(monitors) != 1 or len(logical) != 1:
+        raise ValueError('Ожидался один активный дисплей. Для нескольких используйте Параметры GNOME.')
+    spec, modes, props = monitors[0]
+    x, y, scale, transform, primary, connected, _ = logical[0]
+    if not spec[0].startswith('DSI-') or connected != [spec] or not primary or (x, y) != (0, 0):
+        raise ValueError('Внутренняя панель DSI не распознана; настройки сохранены.')
+    current = [m for m in modes if m[6].get('is-current')]
+    if len(current) != 1 or current[0][1:3] != (1080, 2400):
+        raise ValueError('Текущий режим не соответствует панели Spacewar.')
+    if config.get('layout-mode', 1) != 1:
+        raise ValueError('Нужен логический режим Wayland.')
+    return serial, spec[0], modes, current[0], scale, transform, props
+
+
+def select(state, hz=None, scale=None, rotation=None, first=False):
+    serial, conn, modes, current, oldscale, oldrot, props = parse(state)
+    valid = [m for m in modes if m[1:3] == current[1:3] and
+             not m[6].get('is-interlaced') and m[6].get('refresh-rate-mode', 'fixed') == 'fixed']
+    choice = current
+    if first:
+        high = [m for m in valid if abs(m[3] - 120) < .5]
+        if high:
+            choice = high[0]
+    elif hz is not None:
+        candidates = [m for m in valid if abs(m[3] - hz) < .5]
+        if not candidates:
+            raise ValueError(f'Частота {hz} Гц не обнаружена в режиме 1080×2400.')
+        choice = min(candidates, key=lambda m: abs(m[3] - hz))
+    options = choice[5]
+    if not options:
+        raise ValueError('Нет данных о масштабе.')
+    wanted = 1.5 if first else (oldscale if scale is None else scale)
+    # При отсутствии дробного масштаба предпочитаем 2x, затем 1x.
+    preferred = min(options, key=lambda s: (abs(s - wanted), -s))
+    if not first and not abs(preferred - wanted) < .01:
+        raise ValueError(f'Запрошенный масштаб недоступен. Допустимы: {options}.')
+    rot = oldrot
+    if rotation == 'toggle':
+        rot = 0 if oldrot in (1, 3) else 1
+    elif rotation is not None:
+        rot = ('normal', '90', '180', '270').index(rotation)
+    meta = {}
+    if 'color-mode' in props:
+        meta['color-mode'] = GLib.Variant('u', props['color-mode'])
+    layout = [(0, 0, preferred, rot, True, [(conn, choice[0], meta)])]
+    changed = (choice[0] != current[0] or preferred != oldscale or rot != oldrot)
+    return serial, layout, changed
+
+
+def call(bus, method, args=None):
+    return bus.call_sync(DEST, PATH, DEST, method, args, None,
+                         Gio.DBusCallFlags.NONE, 6000, None).unpack()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--first-login', action='store_true', help='первичная настройка один раз')
+    parser.add_argument('--hz', type=int, choices=[60, 90, 120])
+    parser.add_argument('--scale', type=float, help='коэффициент, например 1.5')
+    parser.add_argument('--rotate', choices=['normal', '90', '180', '270', 'toggle'])
+    parser.add_argument('--verify', action='store_true', help='проверка без изменений')
+    args = parser.parse_args()
+    if os.environ.get('XDG_SESSION_TYPE') != 'wayland' or os.geteuid() == 0:
+        raise ValueError('Запускайте от обычного пользователя внутри GNOME Wayland.')
+    cfg = Path(GLib.get_user_config_dir())
+    marker = cfg / 'spacewar' / 'display-v1'
+    if args.first_login and (marker.exists() or (cfg / 'monitors.xml').exists()):
+        return
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
+    for i in range(6 if args.first_login else 1):
+        try:
+            state = call(bus, 'GetCurrentState')
+            break
+        except GLib.Error:
+            if i == 5 or not args.first_login:
+                raise
+            time.sleep(1)
+    if not any((args.first_login, args.rotate, args.hz, args.scale is not None)):
+        _, conn, modes, current, scale, rot, _ = parse(state)
+        print(f'{conn} {current[0]}, масштаб ×{scale:g}, поворот {rot*90}°')
+        for mode in modes:
+            print(mode[0], mode[3], 'Гц, масштабы:', mode[5])
+        return
+    serial, layout, changed = select(state, args.hz, args.scale, args.rotate, args.first_login)
+    call(bus, 'ApplyMonitorsConfig', GLib.Variant(SIG, (serial, 0, layout, {})))
+    print('Проверено Mutter:', layout)
+    if args.verify:
+        return
+    if changed:
+        # Метод 2 даёт GNOME Shell показать подтверждение и откатить при тайм-ауте.
+        call(bus, 'ApplyMonitorsConfig', GLib.Variant(SIG, (serial, 2, layout, {})))
+    if args.first_login:
+        marker.parent.mkdir(parents=True, exist_ok=True)
+        marker.touch(mode=0o600, exist_ok=True)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (ValueError, GLib.Error, OSError) as exc:
+        sys.exit(f'Экран Spacewar: {exc}')

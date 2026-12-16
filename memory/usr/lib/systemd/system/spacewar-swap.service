@@ -1,0 +1,11 @@
+[Unit]
+Description=Подготовка дискового swap Spacewar
+After=local-fs.target
+ConditionPathExists=/etc/spacewar-release
+[Service]
+Type=oneshot
+ExecStart=/usr/libexec/spacewar-swap
+RemainAfterExit=yes
+TimeoutStartSec=10min
+[Install]
+WantedBy=multi-user.target

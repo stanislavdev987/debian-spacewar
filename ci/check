@@ -1,0 +1,20 @@
+#!/bin/bash
+set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1
+cd "$(dirname "$0")"/..
+(cd kernel/ports; sha256sum -c --quiet SHA256SUMS)
+for f in base/{configure-base,job,finalize,seed.sh} ci/{check,overlay,build-root,release} kernel/*.sh boot/*.sh desktop/*.sh hw/*.sh android/*.sh memory/usr/{bin,libexec}/*;do bash -n "$f";done
+python3 -B hw/test-hardware.py
+python3 -B hw/test-image.py
+python3 -B boot/test_phone.py
+python3 -B boot/test_root.py
+/usr/bin/python3 -B desktop/test-panel.py
+python3 -B android/test.py
+python3 - <<'PY'
+from pathlib import Path
+p=Path('base/packages.sha256').read_text().splitlines()
+names={s.rsplit('/',1)[1].split('_')[0] for s in p}
+for src in ['base/minbase','desktop/packages.txt','hw/packages.txt','base/packages.txt']:
+    absent=set(Path(src).read_text().split())-names
+    assert not absent,(src,absent)
+PY

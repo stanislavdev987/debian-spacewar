@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Spacewar display defaults
+Name[ru]=Начальная настройка экрана Spacewar
+Exec=/usr/bin/spacewar-panel --first-login
+OnlyShowIn=GNOME;
+NoDisplay=true
+Terminal=false

@@ -1,0 +1,43 @@
+#!/bin/bash
+set -euo pipefail
+export DEBIAN_FRONTEND=noninteractive LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
+test "$(cat /etc/spacewar-release)" = SPACEDEB13
+test "$(dpkg --print-architecture)" = arm64
+cd /run/image
+if [[ -f packages.sha256 ]];then sha256sum -c --quiet packages.sha256;fi
+dpkg --force-confold -i packages/*.deb
+dpkg --configure -a
+apt-get check
+test -z "$(dpkg --audit)"
+rm -f /etc/world-fixed
+cat > /etc/apt/sources.list <<'SOURCES'
+deb https://deb.debian.org/debian trixie main non-free-firmware
+deb https://deb.debian.org/debian trixie-updates main non-free-firmware
+deb https://security.debian.org/debian-security trixie-security main non-free-firmware
+SOURCES
+printf 'en_US.UTF-8 UTF-8\nru_RU.UTF-8 UTF-8\n' >/etc/locale.gen
+locale-gen
+echo LANG=ru_RU.UTF-8 >/etc/default/locale
+getent passwd spacewar >/dev/null || useradd -m -s /bin/bash -G sudo,video,audio,plugdev spacewar
+passwd -l spacewar
+passwd -l root
+# Не создавать общий для всех образов пароль и не включать удалённый вход автоматически.
+mkdir -p /etc/ssh/sshd_config.d
+printf 'PermitRootLogin no\nPasswordAuthentication no\nKbdInteractiveAuthentication no\n' > /etc/ssh/sshd_config.d/10-spacewar.conf
+systemctl --root=/ disable ssh.service ssh.socket
+rm -f /etc/ssh/ssh_host_* /usr/sbin/policy-rc.d
+systemctl --root=/ enable NetworkManager.service ModemManager.service bluetooth.service spacewar-enrol.service spacewar-swap.service systemd-timesyncd.service
+systemctl --root=/ set-default graphical.target
+printf '/usr/sbin/gdm3\n' >/etc/X11/default-display-manager
+ln -sfn /usr/lib/systemd/system/gdm3.service /etc/systemd/system/display-manager.service
+glib-compile-schemas /usr/share/glib-2.0/schemas
+dconf update
+for f in /usr/bin/gnome-shell /usr/sbin/gdm3 /usr/lib/systemd/systemd /usr/bin/gnome-software /usr/bin/spacewar-panel /usr/bin/spacewar-mode;do test -x "$f";done
+find /usr/lib/modules -name modules.dep |grep -q spacewar
+for p in /usr/lib/aarch64-linux-gnu/{dri/msm_dri.so,dri/zink_dri.so,libvulkan_freedreno.so};do test -f "$p";done
+dpkg-query -W >/etc/spacewar-packages.tsv
+rm -f /var/lib/dbus/machine-id /var/lib/systemd/random-seed /var/lib/NetworkManager/secret_key /etc/machine-id
+: >/etc/machine-id
+ln -s /etc/machine-id /var/lib/dbus/machine-id
+apt-get clean
+printf 'SPACEWAR_FINAL_OK\n'

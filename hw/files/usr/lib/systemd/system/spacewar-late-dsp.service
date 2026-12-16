@@ -1,0 +1,15 @@
+[Unit]
+Description=Запуск отложенных CDSP и WPSS после подключения USB-корня
+ConditionFirmware=device-tree-compatible(nothing,spacewar)
+ConditionKernelCommandLine=spacewar.mode=usb
+ConditionPathIsDirectory=/usr/lib/firmware/qcom/sm7325/nothing/spacewar
+After=systemd-modules-load.service
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/spacewar/late-dsp
+TimeoutStartSec=40s
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+[Install]
+WantedBy=multi-user.target

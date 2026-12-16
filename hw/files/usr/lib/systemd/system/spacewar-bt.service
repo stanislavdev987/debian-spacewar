@@ -1,0 +1,13 @@
+[Unit]
+Description=Первичная настройка адреса WCN6750
+ConditionFirmware=device-tree-compatible(nothing,spacewar)
+Before=bluetooth.service
+After=systemd-rfkill.service
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/spacewar/bluetooth
+TimeoutStartSec=75
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes

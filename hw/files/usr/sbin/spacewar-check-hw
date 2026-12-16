@@ -1,0 +1,58 @@
+#!/bin/bash
+# Только локальные показатели. Не выводить ICCID, адреса, номера, SSID или IMSI.
+set -u
+shopt -s nullglob
+result=0
+function check(){
+    local label=$1; shift
+    if "$@" >/dev/null 2>&1; then
+        printf '[+] %s\n' "$label"
+    else
+        printf '[?] %s\n' "$label"
+        result=1
+    fi
+}
+function compatible() { tr '\000' '\n' </proc/device-tree/compatible | grep -Fxq 'nothing,spacewar'; }
+function status(){ systemctl is-active --quiet "$1"; }
+function seen(){ local paths=( "$@" ); [[ ${#paths[@]} -gt 0 ]]; }
+function modem(){ LC_ALL=C timeout 8 mmcli -L |grep -Fq '/Modem/'; }
+function hci(){ timeout 6 bluetoothctl list|grep -q 'Controller '; }
+function touch(){ grep -Eiq 'fts_ts|fts_tp|focaltech' /proc/bus/input/devices; }
+function sound(){ grep -qw NP1 /proc/asound/cards; }
+function device(){
+  local t
+  for t in /sys/class/power_supply/*/type; do
+    if [[ $(cat "$t") == Battery ]]; then return 0; fi
+  done
+  return 1
+}
+check 'Плата A063 / Spacewar' compatible
+check 'Манифест локальной прошивки' test -s /usr/share/doc/spacewar-firmware-local/SHA256SUMS
+for fw in a660_zap.mbn adsp.mbn cdsp.mbn wpss.mbn modem.mbn ipa_fws.mbn vpu20_1v.mbn focaltech_ts_novatek.bin; do
+    check "$fw" test -s "/usr/lib/firmware/qcom/sm7325/nothing/spacewar/$fw"
+done
+for r in /sys/class/remoteproc/remoteproc*; do
+    printf '%s: %s %s\n' "${r##*/}" "$(cat "$r/firmware")" "$(cat "$r/state")"
+done
+check 'DRM render node' seen /dev/dri/renderD*
+check 'Тачскрин FocalTech' touch
+check 'Аудиокарта NP1' sound
+check 'Wi-Fi PHY' seen /sys/class/ieee80211/phy*
+check 'Bluetooth-контроллер' hci
+for s in NetworkManager ModemManager rmtfs tqftpserv bluetooth; do check "$s" status "$s"; done
+check 'Регистрация модема в ModemManager' modem
+check 'Аккумулятор виден ядру' device
+for p in /sys/class/power_supply/*; do
+    for f in status online capacity temp; do
+        [ ! -r "$p/$f" ] || printf '%s.%s: %s\n' "${p##*/}" "$f" "$(cat "$p/$f")"
+    done
+done
+check 'Ядро видит thermal zones' seen /sys/class/thermal/thermal_zone*
+for p in /sys/class/thermal/thermal_zone*; do
+    printf '%s: %s м°C\n' "$(cat "$p/type")" "$(cat "$p/temp" 2>/dev/null||echo '?')"
+done
+for f in /sys/bus/platform/devices/{1d84000.ufshc/clkscale_enable,1e40000.ipa/power/control} /sys/class/usb_role/*/role; do
+    [[ ! -r $f ]] || printf '%s: %s\n' "$f" "$(cat "$f")"
+done
+printf 'Это перечисление устройств, а не физическая проверка их работоспособности.\n'
+exit "$result"

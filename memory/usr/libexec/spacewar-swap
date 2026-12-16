@@ -1,0 +1,24 @@
+#!/bin/bash
+set -euo pipefail
+. /etc/spacewar-memory
+[[ $DISK_MIB =~ ^[0-9]{1,6}$ && $PRIORITY =~ ^[0-9]{1,3}$ ]] || exit 2
+((DISK_MIB)) || exit 0
+root=$(findmnt -rn -o SOURCE /)
+[[ $(findmnt -rn -o FSTYPE /) == ext4 && $(blkid -s LABEL -o value "$root") == SPACEDEB13 ]]
+# Не менять размер внешних дисков без явного согласия.
+if [[ $(lsblk -dnro PARTLABEL "$root") == userdata && -e /etc/spacewar-grow-userdata ]]; then
+    resize2fs "$root"
+    rm -f /etc/spacewar-grow-userdata
+fi
+umask 077
+file=/.spacewar.swap
+if [[ ! -e $file ]]; then
+    (( $(df -Pm /|awk 'END{print $4}') >= DISK_MIB+4096 )) || { echo "Для swap и 4 ГиБ запаса расширьте ext4";exit 1; }
+    tmp=$(mktemp /.spacewar-swap.XXXXXXXX)
+    trap 'rm -f -- "$tmp"' EXIT
+    fallocate -l "${DISK_MIB}M" "$tmp"
+    mkswap "$tmp"
+    mv -Tn "$tmp" "$file"
+fi
+[[ ! -L $file && -f $file && $(stat -c '%u:%a:%s' "$file") == "0:600:$((DISK_MIB*1048576))" ]]
+swapon -p "$PRIORITY" "$file"

@@ -1,0 +1,80 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Простая первая стадия: ни консоли root, ни сети, ни записи в чужие ФС.
+export PATH=/bin
+umask 022
+stop() {
+    echo "SPACEWAR: $*"
+    echo "Stopping in 45 s. No automatic repair. Do not retry flashing."
+    sleep 45
+    poweroff -f
+    while :; do sleep 60; done
+}
+mount -t proc -o nosuid,noexec,nodev proc /proc || stop proc
+mount -t sysfs -o nosuid,noexec,nodev sysfs /sys || stop sysfs
+mount -t devtmpfs -o nosuid devtmpfs /dev || stop devtmpfs
+exec </dev/console >/dev/console 2>&1
+tr '\000' '\n' </proc/device-tree/compatible | grep -Fxq 'nothing,spacewar' || stop wrong-dtb
+mode=$(cat /mode)
+echo "Spacewar Debian 13 / $(uname -r) / $mode"
+while read -r mod; do
+    [ -n "$mod" ] && insmod "$mod" || echo "Check $mod"
+done </modules
+case "$mode" in
+ probe)
+    sleep 8
+    echo "RAM PROBE / no filesystem mounted from storage"
+    for disk in /sys/class/block/*; do
+        if grep -Eq '^PARTNAME=(boot_[ab]|dtbo_[ab]|vendor_boot_[ab]|super|userdata|metadata)$' "$disk/uevent"; then
+            grep '^PARTNAME=' "$disk/uevent"
+            echo "    ${disk##*/} $(cat "$disk/size") x 512 bytes"
+        fi
+    done
+    echo "DRM:"
+    ls /sys/class/drm
+    echo "USB roles:"
+    for role in /sys/class/usb_role/*/role; do [ ! -r "$role" ] || cat "$role"; done
+    echo "Power:"
+    ls /sys/class/power_supply
+    stop "End of probe"
+    ;;
+ usb) echo "Connect trusted USB-OTG disk with Debian now." ;;
+ internal) ;;
+ *) stop invalid-mode ;;
+esac
+select_disk() {
+    unset node
+    for disk in /sys/class/block/sd*; do
+        [ -r "$disk/uevent" ] || continue
+        dev=/dev/${disk##*/}
+        [ -b "$dev" ] || continue
+        case "$(readlink -f "$disk")" in
+            */usb[0-9]*/*) [ "$mode" = usb ] || continue ;;
+            *) [ "$mode" = internal ] && grep -Fxq 'PARTNAME=userdata' "$disk/uevent" || continue ;;
+        esac
+        # Читаем ровно поле s_volume_name суперблока ext4.
+        label=$(dd if="$dev" bs=1 skip=1144 count=16 2>/dev/null | hexdump -ve '1/1 "%02x"')
+        [ "$label" = 53504143454445423133000000000000 ] || continue
+        [ -z "${node:-}" ] || stop ambiguous-root
+        node=$dev
+    done
+    [ -n "${node:-}" ]
+}
+t=0
+while ! select_disk; do
+    [ "$t" -lt 100 ] || stop root-not-found
+    t=$((t+1))
+    sleep 1
+done
+sleep 1
+select_disk || stop missing-root
+echo "Checking $node"
+mount -t ext4 -o ro,noload,nodev,nosuid,noexec "$node" /root || stop check-mount
+[ -f /root/etc/spacewar-release ] && [ ! -L /root/etc/spacewar-release ] &&
+    grep -Fxq SPACEDEB13 /root/etc/spacewar-release || stop wrong-root
+[ -x /root/usr/lib/systemd/systemd ] || stop missing-init
+[ -d "/root/usr/lib/modules/$(uname -r)" ] || stop modules-version
+umount /root || stop umount
+mount -t ext4 -o rw,noatime,errors=remount-ro "$node" /root || stop mount
+for n in sys proc dev; do mount -o move "/$n" "/root/$n" || stop move; done
+exec switch_root /root /sbin/init

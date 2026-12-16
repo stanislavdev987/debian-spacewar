@@ -1,0 +1,28 @@
+#!/bin/bash
+set -euo pipefail
+out=$(realpath -m "$1");mkdir -p "$out"
+cd "$(dirname "$0")"/..
+root=$(mktemp -d)
+trap 'rm -rf -- "$root"' EXIT
+pkg() {
+  local name=$1 text=$2
+  mkdir -p "$root/DEBIAN"
+  cat >"$root/DEBIAN/control" <<CONTROL
+Package: spacewar-$name
+Version: 0.1.0-1
+Architecture: arm64
+Maintainer: Spacewar Debian builders <root@localhost>
+Description: $text
+CONTROL
+  if [[ -d "$root/etc" ]];then (cd "$root";find etc -type f -printf '/%p\n'|sort) >"$root/DEBIAN/conffiles";fi
+  install -Dm644 LICENSE "$root/usr/share/doc/spacewar-$name/copyright"
+  dpkg-deb --root-owner-group -Zxz -z6 -b "$root" "$out/spacewar-${name}_0.1.0-1_arm64.deb"
+  rm -rf -- "$root";root=$(mktemp -d)
+}
+bash hw/install.sh "$root"
+install -Dm755 boot/check-live.sh "$root/usr/sbin/spacewar-check-live"
+pkg hardware 'Nothing Phone (1) UCM and hardware services (without firmware)'
+bash desktop/install.sh "$root"
+pkg desktop 'Spacewar GNOME desktop defaults'
+cp -a memory/. "$root/"
+pkg system 'Spacewar system policy and memory'

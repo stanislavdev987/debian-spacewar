@@ -1,0 +1,22 @@
+#!/bin/bash
+set -euo pipefail
+p=$(dirname "$(realpath "$0")")
+cp "$p"/ports/config-*.aarch64 .config
+scripts/config --disable LOCALVERSION_AUTO --set-str LOCALVERSION "-spacewar1" \
+ --enable MODULE_SIG --enable MODULE_SIG_ALL --disable MODULE_COMPRESS --enable DEBUG_INFO_NONE \
+ --disable DEBUG_INFO --disable DEBUG_INFO_DWARF5 --disable DEBUG_INFO_BTF --disable DEBUG_INFO_BTF_MODULES \
+ --disable ZRAM_DEF_COMP_ZSTD --enable ZRAM_BACKEND_LZ4 --enable ZRAM_DEF_COMP_LZ4 \
+ --enable USB_STORAGE --enable USB_UAS --enable DEVTMPFS_MOUNT --enable FW_LOADER_COMPRESS_XZ \
+ --enable DRM_PANEL_VISIONOX_RM692E5 --enable DRM_PANEL_RAYDIUM_RM692E5 \
+ --enable OVERLAY_FS --enable FUSE_FS --enable SQUASHFS --enable SQUASHFS_ZSTD \
+ --enable POSIX_MQUEUE --enable USER_NS --enable NET_NS --enable PID_NS --enable IPC_NS --enable UTS_NS \
+ --enable MEMCG --enable CGROUP_BPF --enable BPF_SYSCALL --enable SECCOMP --enable SECCOMP_FILTER \
+ --enable NETFILTER --module NETFILTER_XT_TARGET_MARK --module NETFILTER_XT_MATCH_CGROUP \
+ --module NETFILTER_XT_MATCH_PHYSDEV --module NETFILTER_XT_MATCH_STATE --module NF_TABLES_BRIDGE \
+ --module VXLAN --module MACVLAN --module TUN --module VETH --module NF_CONNTRACK_NETLINK \
+ --module IP_VS --module IP_VS_RR --module BRIDGE_NETFILTER --module NF_NAT \
+ --enable SWAP --enable PSI --disable PSI_DEFAULT_DISABLED --enable IKCONFIG --enable IKCONFIG_PROC \
+ --enable TMPFS_POSIX_ACL --enable TMPFS_XATTR --enable FANOTIFY --enable SECURITY_APPARMOR \
+ --enable BLK_DEV_INITRD --enable RD_GZIP --enable RD_ZSTD --enable EXT4_FS --enable EFI_PARTITION \
+ --enable BLK_DEV_SD --enable SCSI_UFSHCD --enable SCSI_UFS_QCOM --enable PHY_QCOM_QMP_UFS
+make ARCH=arm64 olddefconfig

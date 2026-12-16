@@ -1,0 +1,49 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# ONLY on a disposable native ARM64 builder. Input only from the current checkout.
+set -euo pipefail
+export LC_ALL=C
+[[ $EUID -eq 0 && $(uname -m) == aarch64 ]] || exit 2
+out=$(realpath -m "$1"); deb=$(realpath "$2"); k=$(realpath "$3")
+cd "$(dirname "$0")"/..
+[[ ! -e "$out/rootfs.img" && -d "$deb" && -d "$k" ]]
+python3 ci/fetch.py "$deb"
+python3 kernel/verify.py "$k"
+t=$(mktemp -d)
+mkdir -p "$t"/{root,job,job/packages} "$out"
+root="$t/root"
+cleanup(){
+    set +e
+    for m in run/image/debs run/image sys proc dev/pts dev run; do umount "$root/$m" 2>/dev/null;done
+    if mountpoint -q "$root"; then umount "$root" || exit 2; fi
+    rm -rf -- "$t"
+}
+trap cleanup EXIT
+bash base/seed.sh "$t/seed" "$deb"
+mkfs.ext4 -b 4096 -m 1 -L SPACEDEB13 -d "$t/seed" "$out/rootfs.img" 8192M
+mount -o loop,noatime "$out/rootfs.img" "$root"
+mkdir -p "$root"/{dev,proc,sys,run}
+mount -t tmpfs tmpfs "$root/run"
+mount --bind /dev "$root/dev"
+mount -t proc proc "$root/proc"
+mount -t sysfs -o ro sysfs "$root/sys"
+chroot "$root" /bin/sh /job
+# Этап GNOME с зафиксированной версией каждого .deb.
+mkdir -p "$t/job/debs" "$root/run/image"
+cp base/{minbase,job,finalize} "$t/job/"
+mount --bind "$t/job" "$root/run/image"
+mount --bind "$deb" "$root/run/image/debs"
+chroot "$root" /bin/bash /run/image/job
+bash ci/overlay "$t/job/packages"
+bash kernel/package.sh "$k" "$t/job/packages"
+bash boot/build.sh "$k" "$root" "$out"
+python3 -B boot/test_boot.py "$k" "$root" "$out"
+bash boot/package.sh "$k" "$out" "$t/job/packages"
+(cd "$t/job";sha256sum packages/*.deb >packages.sha256)
+chroot "$root" /bin/bash /run/image/finalize
+cp "$root/etc/spacewar-packages.tsv" "$out/"
+cp "$t/job"/packages/*.deb "$out/"
+cleanup;trap - EXIT
+e2fsck -fn "$out/rootfs.img"
+python3 ci/verify-root.py "$out/rootfs.img"
+(cd "$out";sha256sum rootfs.img > SHA256SUMS.raw)

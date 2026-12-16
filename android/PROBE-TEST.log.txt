@@ -1,0 +1,21 @@
+Linux x86_64 -> arm64-v8a, Xmx4096m, Gradle 9.1.0, Kotlin 2.3.10, AGP 8.13.0, NDK r26d.
+
+> Task :app:configureCMakeRelWithDebInfo[arm64-v8a]
+> Task :app:buildCMakeRelWithDebInfo[arm64-v8a]
+> Task :app:compileReleaseKotlin
+> Task :app:minifyReleaseWithR8
+> Task :app:assembleRelease
+BUILD SUCCESSFUL in 1m 15s
+47 actionable tasks: 47 executed
+
+> Task :app:configureCMakeRelWithDebInfo[arm64-v8a]
+> Task :app:buildCMakeRelWithDebInfo[arm64-v8a]
+> Task :app:compileReleaseKotlin
+> Task :app:minifyReleaseWithR8
+> Task :app:assembleRelease
+BUILD SUCCESSFUL in 39s
+50 actionable tasks: 46 executed, 4 up-to-date
+
+# compiler: R8
+# compiler_version: 8.13.6
+de50d40ac014b66b4c4b2a9415ec1df2757113b4d10f6b2a990fb3b08a895125  app-release-unsigned.apk

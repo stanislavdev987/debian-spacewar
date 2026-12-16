@@ -1,0 +1,30 @@
+#!/bin/bash
+# Назначить стабильный адрес только встроенному неинициализированному контроллеру.
+set -eu
+hci=/sys/class/bluetooth/hci0
+[ -d "$hci" ] || exit 0
+case "$(readlink -f "$hci")" in */usb*/*) exit 0;; esac
+for n in {1..15}; do
+    if [ -r "$hci/address" ]; then
+        original=$(cat "$hci/address")
+        case "$original" in
+            00:00:00:00:00:00|'') ;;
+            *) exit 0;;
+        esac
+    fi
+    if timeout 3 btmgmt -i 0 config 2>/dev/null | grep -Eiq 'missing.*public[- ](addr|address)'; then
+        break
+    fi
+    sleep 1
+done
+# При неизвестном статусе не менять уже назначенный адрес.
+if ! timeout 3 btmgmt -i 0 config 2>/dev/null | grep -Eiq 'missing.*public[- ](addr|address)'; then
+    echo "Настройка адреса не требуется или статус контроллера неизвестен." >&2
+    exit 0
+fi
+read -r id < /etc/machine-id
+[[ "$id" =~ ^[0-9a-f]{32}$ ]] || exit 1
+hash=$(printf '%s' "spacewar-bluetooth:$id" | sha256sum)
+mac="02:${hash:0:2}:${hash:2:2}:${hash:4:2}:${hash:6:2}:${hash:8:2}"
+# Не снимать пользовательскую блокировку rfkill.
+timeout 5 btmgmt -i 0 public-addr "$mac" >/dev/null

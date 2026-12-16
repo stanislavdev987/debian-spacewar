@@ -1,0 +1,2923 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: =?UTF-8?q?Eduardo=20Garc=C3=ADa-M=C3=A1dico=20Portabella?= <woodyst@gmail.com>
+Date: Sat, 22 Nov 2026 12:00:00 +0100
+Subject: [PATCH 08/52] ASoC: qdsp6: q6voice: usar nuestra pila de voz (CS voice
+ call stack de surya) sobre la de 7.2.9
+
+El kernel 7.2.9 ya trae q6voice refactorizado, pero SIN lo que este telefono
+necesita: calibracion de voz del vendor, control de volumen de llamada, rutas de
+grabacion/reproduccion en llamada y los enganches de SLIMBUS_7. Sustituye esos
+ficheros por los nuestros (los que funcionaban en 7.2.2-r135).
+diff --git a/sound/soc/qcom/qdsp6/q6cvp.c b/sound/soc/qcom/qdsp6/q6cvp.c
+index d87849b..8a4b703 100644
+--- a/sound/soc/qcom/qdsp6/q6cvp.c
++++ b/sound/soc/qcom/qdsp6/q6cvp.c
+@@ -6,7 +6,6 @@
+ #include <linux/of.h>
+ #include <linux/soc/qcom/apr.h>
+ #include "q6cvp.h"
+-#include "q6dsp-common.h"
+ #include "q6voice-common.h"
+ 
+ #define VSS_IVOCPROC_DIRECTION_RX	0
+@@ -30,22 +29,34 @@
+ #define VSS_IVOCPROC_CMD_DISABLE			0x000110E1
+ 
+ #define VSS_IVOCPROC_CMD_CREATE_FULL_CONTROL_SESSION_V2	0x000112BF
++/* same payload as V2; what downstream sends from CVD 2.2 on */
+ #define VSS_IVOCPROC_CMD_CREATE_FULL_CONTROL_SESSION_V3	0x00013169
+ 
+-#define VSS_IVOCPROC_CMD_TOPOLOGY_COMMIT		0x00013198
++#define VSS_ICOMMON_CMD_SET_PARAM_V2		0x0001133D
++#define VSS_ICOMMON_CMD_SET_PARAM_V3		0x00013245
++#define VSS_IVOCPROC_CMD_TOPOLOGY_COMMIT	0x00013198
++#define VSS_IVOCPROC_CMD_REGISTER_DEVICE_CONFIG	0x00011371
++#define VSS_MODULE_CVD_GENERIC			0x0001316E
++#define Q6CVP_NUM_CHANNELS_MAX			32
++#define Q6CVP_MAX_COL_INFO_SIZE			324
+ 
+-#define VSS_ICOMMON_CMD_SET_PARAM_V2			0x0001133D
++/* The Bluetooth headset path always uses the standard topologies */
++#define AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_RX	0x400e
++#define AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_TX	0x400f
+ 
+-#define VSS_MODULE_CVD_GENERIC				0x0001316E
++#define VSS_IVOLUME_CMD_SET_STEP		0x000112C2
++#define VSS_IVOLUME_DIRECTION_RX		1
+ 
+-#define VSS_PARAM_VOCPROC_RX_CHANNEL_INFO		0x0001328F
+-#define VSS_PARAM_VOCPROC_TX_CHANNEL_INFO		0x0001328E
+-#define VSS_PARAM_RX_PORT_ENDPOINT_MEDIA_INFO		0x00013254
+-#define VSS_PARAM_TX_PORT_ENDPOINT_MEDIA_INFO		0x00013253
+-
+-#define VOC_SET_MEDIA_FORMAT_PARAM_TOKEN		2
++struct vss_ivolume_cmd_set_step_t {
++	u16 direction;
++	u32 value;
++	u16 ramp_duration_ms;
++} __packed;
+ 
+-#define VSS_NUM_CHANNELS_MAX 8
++struct cvp_set_rx_volume_step_cmd {
++	struct apr_hdr hdr;
++	struct vss_ivolume_cmd_set_step_t vol_step;
++} __packed;
+ 
+ struct vss_ivocproc_cmd_create_full_control_session_v2_cmd {
+ 	struct apr_hdr hdr;
+@@ -108,73 +119,56 @@ struct vss_ivocproc_cmd_create_full_control_session_v2_cmd {
+ 	char name[20];
+ } __packed;
+ 
+-struct vss_param_endpoint_media_format_info {
+-	u32 port_id;
+-	u16 num_channels;
+-	u16 bits_per_sample;
+-	u32 sample_rate;
+-	u8 channel_mapping[VSS_NUM_CHANNELS_MAX];
+-} __packed;
+-
+-struct vss_param_vocproc_dev_channel_info {
+-	u32 num_channels;
+-	u32 bits_per_sample;
+-	u8 channel_mapping[VSS_NUM_CHANNELS_MAX];
+-} __packed;
+-
+-struct vss_icommon_param_data {
+-	u32 module_id;
+-	u32 param_id;
+-	u16 param_size;
+-	u16 reserved;
+-
+-	union {
+-		struct vss_param_endpoint_media_format_info media_format_info;
+-		struct vss_param_vocproc_dev_channel_info channel_info;
+-	};
+-} __packed;
+-
+-struct vss_icommon_cmd_set_param_v2_cmd {
+-	struct apr_hdr hdr;
+-
+-	/*
+-	 * Pointer to the unique identifier for an address. What type of
+-	 * address? DMA? Device-specific memory? Please direct inquiries of
+-	 * this type to the SoC manufacturer.
+-	 *
+-	 * Anyway, the most important information for this parameter is that
+-	 * this field is set to zero if the data is in-band, i.e. in the same
+-	 * packet.
+-	 */
+-	u32 mem_handle;
+-
+-	/*
+-	 * This field is ignored if you are only paying attention to this
+-	 * documentation of the fields. Otherwise, refer to your own
+-	 * documentation. I did not ask for this, and will not fully document
+-	 * it if its accuracy cannot be measured.
+-	 */
+-	u64 mem_address;
+-
+-	/*
+-	 * Just set this to the size of the parameter data.
+-	 */
+-	u32 mem_size;
+-
+-	struct vss_icommon_param_data param_data;
+-} __packed;
++/*
++ * Vocproc topologies, runtime-tunable for A/B testing between calls
++ * (/sys/module/q6cvp/parameters/{tx,rx}_topology, read at session create,
++ * i.e. at call setup).
++ *
++ * Tx defaults to VSS_IVOCPROC_TOPOLOGY_ID_NONE (passthrough), NOT the
++ * vendor's TX_SM_ECNS: the echo-canceller running WITHOUT its ACDB
++ * calibration outputs pure silence, while the sidetone (tapped before Tx
++ * processing) stays audible locally - a perfectly ACKed call whose uplink
++ * is dead. Verified on a real call: with ECNS the far end hears nothing,
++ * with NONE the mic reaches it fine. The earlier "topology makes no
++ * difference" conclusion predated the CVD session-name fix, when every
++ * call was silent for that unrelated reason - it was invalid. Switch Tx
++ * back to 0x10F71 only once real vocproc calibration loading works.
++ */
++static uint tx_topology = VSS_IVOCPROC_TOPOLOGY_ID_NONE;
++module_param(tx_topology, uint, 0644);
++MODULE_PARM_DESC(tx_topology, "Vocproc Tx topology ID (0x10F70=none/passthrough)");
++
++static uint rx_topology = VSS_IVOCPROC_TOPOLOGY_ID_RX_DEFAULT;
++module_param(rx_topology, uint, 0644);
++MODULE_PARM_DESC(rx_topology, "Vocproc Rx topology ID (0x10F70=none/passthrough)");
++
++/*
++ * The vendor's own topologies (registered through q6core custom_topologies)
++ * are refused by CREATE_FULL_CONTROL_SESSION_V2 with a plain ADSP_EFAILED;
++ * downstream creates with V3 and then sends channel info and a topology
++ * commit (q6voice vendor_steps). Off by default.
++ */
++static bool create_v3;
++module_param(create_v3, bool, 0644);
++MODULE_PARM_DESC(create_v3, "create the vocproc with CREATE_FULL_CONTROL_SESSION_V3");
+ 
+ struct q6voice_session *q6cvp_session_create(enum q6voice_path_type path,
+-					     u16 tx_port, u16 rx_port,
+-					     u32 tx_topo, u32 rx_topo)
++					     u16 tx_port, u16 rx_port)
+ {
+ 	struct vss_ivocproc_cmd_create_full_control_session_v2_cmd cmd;
++	bool bt = tx_port == AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_TX ||
++		  rx_port == AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_RX;
++	u32 tx = bt ? VSS_IVOCPROC_TOPOLOGY_ID_NONE : tx_topology;
++	u32 rx = bt ? VSS_IVOCPROC_TOPOLOGY_ID_RX_DEFAULT : rx_topology;
+ 
++	memset(&cmd, 0, sizeof(cmd));
+ 	cmd.hdr.pkt_size = sizeof(cmd);
+-	cmd.hdr.opcode = VSS_IVOCPROC_CMD_CREATE_FULL_CONTROL_SESSION_V2;
++	cmd.hdr.opcode = create_v3 && !bt ?
++			 VSS_IVOCPROC_CMD_CREATE_FULL_CONTROL_SESSION_V3 :
++			 VSS_IVOCPROC_CMD_CREATE_FULL_CONTROL_SESSION_V2;
+ 
+-	cmd.tx_topology_id = tx_topo;
+-	cmd.rx_topology_id = rx_topo;
++	cmd.tx_topology_id = tx;
++	cmd.rx_topology_id = rx;
+ 
+ 	cmd.direction = VSS_IVOCPROC_DIRECTION_RX_TX;
+ 	cmd.tx_port_id = tx_port;
+@@ -183,125 +177,211 @@ struct q6voice_session *q6cvp_session_create(enum q6voice_path_type path,
+ 	cmd.vocproc_mode = VSS_IVOCPROC_VOCPROC_MODE_EC_INT_MIXING;
+ 	cmd.ec_ref_port_id = VSS_IVOCPROC_PORT_ID_NONE;
+ 
+-	return q6voice_session_create(Q6VOICE_SERVICE_CVP, path, &cmd.hdr);
++	{
++		struct q6voice_session *s;
++
++		s = q6voice_session_create(Q6VOICE_SERVICE_CVP, path, &cmd.hdr);
++		if (!IS_ERR(s))
++			dev_info(s->dev, "vocproc topologies tx=0x%x rx=0x%x (%s)\n",
++				 tx, rx, cmd.hdr.opcode ==
++				 VSS_IVOCPROC_CMD_CREATE_FULL_CONTROL_SESSION_V3 ?
++				 "v3" : "v2");
++		return s;
++	}
+ }
+ EXPORT_SYMBOL_GPL(q6cvp_session_create);
+ 
+-struct q6voice_session *q6cvp_session_create_v3(enum q6voice_path_type path,
+-						u16 tx_port, u16 rx_port,
+-						u32 tx_topo, u32 rx_topo)
++int q6cvp_enable(struct q6voice_session *cvp, bool state)
+ {
+-	/*
+-	 * According to downstream, the v3 parameters are the exact same, with
+-	 * the only difference being the opcode.
+-	 */
+-	struct vss_ivocproc_cmd_create_full_control_session_v2_cmd cmd;
+-
+-	cmd.hdr.pkt_size = sizeof(cmd);
+-	cmd.hdr.opcode = VSS_IVOCPROC_CMD_CREATE_FULL_CONTROL_SESSION_V3;
+-
+-	cmd.tx_topology_id = tx_topo;
+-	cmd.rx_topology_id = rx_topo;
++	struct apr_pkt cmd;
+ 
+-	cmd.direction = VSS_IVOCPROC_DIRECTION_RX_TX;
+-	cmd.tx_port_id = tx_port;
+-	cmd.rx_port_id = rx_port;
+-	cmd.profile_id = VSS_ICOMMON_CAL_NETWORK_ID_NONE;
+-	cmd.vocproc_mode = VSS_IVOCPROC_VOCPROC_MODE_EC_INT_MIXING;
+-	cmd.ec_ref_port_id = VSS_IVOCPROC_PORT_ID_NONE;
++	cmd.hdr.pkt_size = APR_HDR_SIZE;
++	cmd.hdr.opcode = state ? VSS_IVOCPROC_CMD_ENABLE : VSS_IVOCPROC_CMD_DISABLE;
+ 
+-	return q6voice_session_create(Q6VOICE_SERVICE_CVP, path, &cmd.hdr);
++	return q6voice_common_send(cvp, &cmd.hdr);
+ }
+-EXPORT_SYMBOL_GPL(q6cvp_session_create_v3);
++EXPORT_SYMBOL_GPL(q6cvp_enable);
+ 
+-int q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx)
++/* VSS_PARAM_VOCPROC_{RX,TX,EC_REF}_CHANNEL_INFO, sent in-band with SET_PARAM_V2 */
++struct cvp_set_channel_info_cmd {
++	struct apr_hdr hdr;
++	u32 mem_handle;
++	u64 mem_address;
++	u32 mem_size;
++	u32 module_id;
++	u32 param_id;
++	u16 param_size;
++	u16 reserved;
++	u32 num_channels;
++	u32 bits_per_sample;
++	u8 channel_mapping[Q6CVP_NUM_CHANNELS_MAX];
++} __packed;
++
++int q6cvp_set_channel_info(struct q6voice_session *cvp, u32 param_id,
++			   u32 num_channels, u32 bits_per_sample, const u8 *map)
+ {
+-	struct vss_icommon_cmd_set_param_v2_cmd cmd;
++	struct cvp_set_channel_info_cmd cmd;
+ 
+-	cmd.hdr.pkt_size = offsetof(struct vss_icommon_cmd_set_param_v2_cmd, param_data.channel_info)
+-			 + sizeof(struct vss_param_vocproc_dev_channel_info);
++	memset(&cmd, 0, sizeof(cmd));
++	cmd.hdr.pkt_size = sizeof(cmd);
+ 	cmd.hdr.opcode = VSS_ICOMMON_CMD_SET_PARAM_V2;
++	cmd.mem_size = sizeof(cmd) - offsetof(struct cvp_set_channel_info_cmd,
++					      module_id);
++	cmd.module_id = VSS_MODULE_CVD_GENERIC;
++	cmd.param_id = param_id;
++	cmd.param_size = sizeof(cmd) - offsetof(struct cvp_set_channel_info_cmd,
++						num_channels);
++	cmd.num_channels = num_channels;
++	cmd.bits_per_sample = bits_per_sample;
++	memcpy(cmd.channel_mapping, map,
++	       min_t(u32, num_channels, Q6CVP_NUM_CHANNELS_MAX));
+ 
+-	cmd.mem_handle = 0;
+-	cmd.mem_size = offsetof(struct vss_icommon_param_data, channel_info)
+-		     + sizeof(struct vss_param_vocproc_dev_channel_info);
+-
+-	cmd.param_data.module_id = VSS_MODULE_CVD_GENERIC;
+-	cmd.param_data.param_id = is_tx ? VSS_PARAM_VOCPROC_TX_CHANNEL_INFO
+-					: VSS_PARAM_VOCPROC_RX_CHANNEL_INFO;
+-	cmd.param_data.param_size = sizeof(struct vss_param_vocproc_dev_channel_info);
+-	cmd.param_data.reserved = 0;
+-
+-	if (is_tx)
+-		cmd.param_data.channel_info.num_channels = 1;
+-	else
+-		cmd.param_data.channel_info.num_channels = 2;
++	return q6voice_common_send(cvp, &cmd.hdr);
++}
++EXPORT_SYMBOL_GPL(q6cvp_set_channel_info);
+ 
+-	cmd.param_data.channel_info.bits_per_sample = 16;
++int q6cvp_topology_commit(struct q6voice_session *cvp)
++{
++	struct apr_pkt cmd;
+ 
+-	q6dsp_map_channels(cmd.param_data.channel_info.channel_mapping,
+-			   cmd.param_data.channel_info.num_channels);
++	cmd.hdr.pkt_size = APR_HDR_SIZE;
++	cmd.hdr.opcode = VSS_IVOCPROC_CMD_TOPOLOGY_COMMIT;
+ 
+ 	return q6voice_common_send(cvp, &cmd.hdr);
+ }
+-EXPORT_SYMBOL_GPL(q6cvp_send_channel_info);
++EXPORT_SYMBOL_GPL(q6cvp_topology_commit);
++
++/* VSS_PARAM_{RX,TX}_PORT_ENDPOINT_MEDIA_INFO, in-band with SET_PARAM_V3 */
++struct cvp_set_media_format_cmd {
++	struct apr_hdr hdr;
++	u32 mem_handle;
++	u64 mem_address;
++	u32 payload_size;
++	u32 module_id;
++	u16 instance_id;
++	u16 reserved;
++	u32 param_id;
++	u32 param_size;
++	u32 port_id;
++	u16 num_channels;
++	u16 bits_per_sample;
++	u32 sample_rate;
++	u8 channel_mapping[Q6CVP_NUM_CHANNELS_MAX];
++} __packed;
+ 
+-int q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, bool is_tx)
++int q6cvp_set_endpoint_media_format(struct q6voice_session *cvp, u32 param_id,
++				    u32 port_id, u16 num_channels,
++				    u16 bits_per_sample, u32 sample_rate,
++				    const u8 *map)
+ {
+-	struct vss_icommon_cmd_set_param_v2_cmd cmd;
++	struct cvp_set_media_format_cmd cmd;
+ 
+-	cmd.hdr.pkt_size = offsetof(struct vss_icommon_cmd_set_param_v2_cmd, param_data.media_format_info)
+-			 + sizeof(struct vss_param_endpoint_media_format_info);
+-	cmd.hdr.opcode = VSS_ICOMMON_CMD_SET_PARAM_V2;
++	memset(&cmd, 0, sizeof(cmd));
++	cmd.hdr.pkt_size = sizeof(cmd);
++	cmd.hdr.opcode = VSS_ICOMMON_CMD_SET_PARAM_V3;
++	cmd.payload_size = sizeof(cmd) - offsetof(struct cvp_set_media_format_cmd,
++						  module_id);
++	cmd.module_id = VSS_MODULE_CVD_GENERIC;
++	cmd.param_id = param_id;
++	cmd.param_size = sizeof(cmd) - offsetof(struct cvp_set_media_format_cmd,
++						port_id);
++	cmd.port_id = port_id;
++	cmd.num_channels = num_channels;
++	cmd.bits_per_sample = bits_per_sample;
++	cmd.sample_rate = sample_rate;
++	memcpy(cmd.channel_mapping, map,
++	       min_t(u32, num_channels, Q6CVP_NUM_CHANNELS_MAX));
+ 
+-	cmd.mem_handle = 0;
+-	cmd.mem_size = offsetof(struct vss_icommon_param_data, media_format_info)
+-		     + sizeof(struct vss_param_endpoint_media_format_info);
++	return q6voice_common_send(cvp, &cmd.hdr);
++}
++EXPORT_SYMBOL_GPL(q6cvp_set_endpoint_media_format);
+ 
+-	cmd.param_data.module_id = VSS_MODULE_CVD_GENERIC;
+-	cmd.param_data.param_id = is_tx ? VSS_PARAM_TX_PORT_ENDPOINT_MEDIA_INFO
+-					: VSS_PARAM_RX_PORT_ENDPOINT_MEDIA_INFO;
+-	cmd.param_data.param_size = sizeof(struct vss_param_endpoint_media_format_info);
+-	cmd.param_data.reserved = 0;
++struct cvp_register_dev_cfg_cmd {
++	struct apr_hdr hdr;
++	u32 mem_handle;
++	u32 mem_address_lsw;
++	u32 mem_address_msw;
++	u32 mem_size;
++} __packed;
+ 
+-	cmd.param_data.media_format_info.port_id = port_id;
++int q6cvp_register_dev_cfg(struct q6voice_session *cvp, u32 mem_handle,
++			   u64 addr, u32 size)
++{
++	struct cvp_register_dev_cfg_cmd cmd;
+ 
+-	if (is_tx)
+-		cmd.param_data.media_format_info.num_channels = 1;
+-	else
+-		cmd.param_data.media_format_info.num_channels = 2;
++	cmd.hdr.pkt_size = sizeof(cmd);
++	cmd.hdr.opcode = VSS_IVOCPROC_CMD_REGISTER_DEVICE_CONFIG;
++	cmd.mem_handle = mem_handle;
++	cmd.mem_address_lsw = lower_32_bits(addr);
++	cmd.mem_address_msw = upper_32_bits(addr);
++	cmd.mem_size = size;
+ 
+-	cmd.param_data.media_format_info.bits_per_sample = 16;
+-	cmd.param_data.media_format_info.sample_rate = 48000;
++	return q6voice_common_send(cvp, &cmd.hdr);
++}
++EXPORT_SYMBOL_GPL(q6cvp_register_dev_cfg);
+ 
+-	q6dsp_map_channels(cmd.param_data.channel_info.channel_mapping,
+-			   cmd.param_data.channel_info.num_channels);
++/*
++ * Static (vocproc) and dynamic (volume) calibration share one payload; the
++ * caller picks V2 or the per-vocoder STATIC/DYNAMIC opcode.
++ */
++struct cvp_register_cal_cmd {
++	struct apr_hdr hdr;
++	u32 cal_mem_handle;
++	u32 cal_mem_address_lsw;
++	u32 cal_mem_address_msw;
++	u32 cal_mem_size;
++	u8 column_info[Q6CVP_MAX_COL_INFO_SIZE];
++} __packed;
++
++int q6cvp_register_cal(struct q6voice_session *cvp, u32 opcode, u32 mem_handle,
++		       u64 addr, u32 size, const u8 *col, size_t col_len)
++{
++	struct cvp_register_cal_cmd cmd;
++
++	memset(&cmd, 0, sizeof(cmd));
++	cmd.hdr.pkt_size = sizeof(cmd);
++	cmd.hdr.opcode = opcode;
++	cmd.cal_mem_handle = mem_handle;
++	cmd.cal_mem_address_lsw = lower_32_bits(addr);
++	cmd.cal_mem_address_msw = upper_32_bits(addr);
++	cmd.cal_mem_size = size;
++	memcpy(cmd.column_info, col, min_t(size_t, col_len, sizeof(cmd.column_info)));
+ 
+ 	return q6voice_common_send(cvp, &cmd.hdr);
+ }
+-EXPORT_SYMBOL_GPL(q6cvp_send_media_format);
++EXPORT_SYMBOL_GPL(q6cvp_register_cal);
+ 
+-int q6cvp_topology_commit(struct q6voice_session *cvp)
++int q6cvp_deregister(struct q6voice_session *cvp, u32 opcode)
+ {
+ 	struct apr_pkt cmd;
+ 
+ 	cmd.hdr.pkt_size = APR_HDR_SIZE;
+-	cmd.hdr.opcode = VSS_IVOCPROC_CMD_TOPOLOGY_COMMIT;
++	cmd.hdr.opcode = opcode;
+ 
+ 	return q6voice_common_send(cvp, &cmd.hdr);
+ }
+-EXPORT_SYMBOL_GPL(q6cvp_topology_commit);
+-
+-int q6cvp_enable(struct q6voice_session *cvp, bool state)
++EXPORT_SYMBOL_GPL(q6cvp_deregister);
++
++/*
++ * Without calibration data loaded the DSP has no volume table to resolve a
++ * step against, so there is no way to know from the source alone what step
++ * value lands on an audible level. Sweepable via a module param instead of
++ * guessing.
++ */
++int q6cvp_set_rx_volume(struct q6voice_session *cvp, u32 step)
+ {
+-	struct apr_pkt cmd;
++	struct cvp_set_rx_volume_step_cmd cmd;
+ 
+-	cmd.hdr.pkt_size = APR_HDR_SIZE;
+-	cmd.hdr.opcode = state ? VSS_IVOCPROC_CMD_ENABLE : VSS_IVOCPROC_CMD_DISABLE;
++	cmd.hdr.pkt_size = sizeof(cmd);
++	cmd.hdr.opcode = VSS_IVOLUME_CMD_SET_STEP;
++
++	cmd.vol_step.direction = VSS_IVOLUME_DIRECTION_RX;
++	cmd.vol_step.value = step;
++	cmd.vol_step.ramp_duration_ms = 20;
+ 
+ 	return q6voice_common_send(cvp, &cmd.hdr);
+ }
+-EXPORT_SYMBOL_GPL(q6cvp_enable);
++EXPORT_SYMBOL_GPL(q6cvp_set_rx_volume);
+ 
+ static int q6cvp_probe(struct apr_device *adev)
+ {
+diff --git a/sound/soc/qcom/qdsp6/q6cvp.h b/sound/soc/qcom/qdsp6/q6cvp.h
+index aad99eb..99892a8 100644
+--- a/sound/soc/qcom/qdsp6/q6cvp.h
++++ b/sound/soc/qcom/qdsp6/q6cvp.h
+@@ -7,14 +7,22 @@
+ struct q6voice_session;
+ 
+ struct q6voice_session *q6cvp_session_create(enum q6voice_path_type path,
+-					     u16 tx_port, u16 rx_port,
+-					     u32 tx_topo, u32 rx_topo);
+-struct q6voice_session *q6cvp_session_create_v3(enum q6voice_path_type path,
+-						u16 tx_port, u16 rx_port,
+-						u32 tx_topo, u32 rx_topo);
+-int q6cvp_send_channel_info(struct q6voice_session *cvp, bool is_tx);
+-int q6cvp_send_media_format(struct q6voice_session *cvp, int port_id, bool is_tx);
+-int q6cvp_topology_commit(struct q6voice_session *cvp);
++					     u16 tx_port, u16 rx_port);
+ int q6cvp_enable(struct q6voice_session *cvp, bool enable);
++int q6cvp_set_rx_volume(struct q6voice_session *cvp, u32 step);
++
++/* Vendor vocproc setup: channel info, topology commit, media format, calibration */
++int q6cvp_set_channel_info(struct q6voice_session *cvp, u32 param_id,
++			   u32 num_channels, u32 bits_per_sample, const u8 *map);
++int q6cvp_topology_commit(struct q6voice_session *cvp);
++int q6cvp_set_endpoint_media_format(struct q6voice_session *cvp, u32 param_id,
++				    u32 port_id, u16 num_channels,
++				    u16 bits_per_sample, u32 sample_rate,
++				    const u8 *map);
++int q6cvp_register_dev_cfg(struct q6voice_session *cvp, u32 mem_handle,
++			   u64 addr, u32 size);
++int q6cvp_register_cal(struct q6voice_session *cvp, u32 opcode, u32 mem_handle,
++		       u64 addr, u32 size, const u8 *col, size_t col_len);
++int q6cvp_deregister(struct q6voice_session *cvp, u32 opcode);
+ 
+ #endif /*_Q6_CVP_H */
+diff --git a/sound/soc/qcom/qdsp6/q6cvs.c b/sound/soc/qcom/qdsp6/q6cvs.c
+index 4407158..b5336e1 100644
+--- a/sound/soc/qcom/qdsp6/q6cvs.c
++++ b/sound/soc/qcom/qdsp6/q6cvs.c
+@@ -8,6 +8,122 @@
+ #include "q6cvs.h"
+ #include "q6voice-common.h"
+ 
++#define VSS_ISTREAM_CMD_CREATE_PASSIVE_CONTROL_SESSION	0x00011140
++
++struct vss_istream_cmd_create_passive_control_session_cmd {
++	struct apr_hdr hdr;
++
++	/* A variable-sized stream name. */
++	char name[20];
++} __packed;
++
++static inline const char *q6cvs_session_name(enum q6voice_path_type path)
++{
++	switch (path) {
++	case Q6VOICE_PATH_VOICE:
++		return q6voice_get_session_name();
++	default:
++		return NULL;
++	}
++}
++
++/*
++ * The stream carries the vocoder: without it the MVM session runs and the
++ * vocproc wires up the ports, but nothing bridges the modem, so the call is
++ * silent.
++ */
++struct q6voice_session *q6cvs_session_create(enum q6voice_path_type path)
++{
++	struct vss_istream_cmd_create_passive_control_session_cmd cmd;
++	const char *session_name;
++
++	memset(&cmd, 0, sizeof(cmd));
++	cmd.hdr.pkt_size = sizeof(cmd);
++	cmd.hdr.opcode = VSS_ISTREAM_CMD_CREATE_PASSIVE_CONTROL_SESSION;
++
++	session_name = q6cvs_session_name(path);
++	if (session_name)
++		strscpy(cmd.name, session_name, sizeof(cmd.name));
++
++	return q6voice_session_create(Q6VOICE_SERVICE_CVS, path, &cmd.hdr);
++}
++EXPORT_SYMBOL_GPL(q6cvs_session_create);
++
++#define VSS_IVOLUME_CMD_MUTE_V2		0x0001138B
++#define VSS_IVOLUME_DIRECTION_TX	0
++#define VSS_IVOLUME_DIRECTION_RX	1
++
++struct vss_ivolume_cmd_mute_v2_t {
++	u16 direction;
++	u16 mute_flag;
++	u16 ramp_duration_ms;
++} __packed;
++
++struct cvs_set_mute_cmd {
++	struct apr_hdr hdr;
++	struct vss_ivolume_cmd_mute_v2_t mute;
++} __packed;
++
++int q6cvs_mute(struct q6voice_session *cvs, u16 direction, bool mute)
++{
++	struct cvs_set_mute_cmd cmd;
++
++	cmd.hdr.pkt_size = sizeof(cmd);
++	cmd.hdr.opcode = VSS_IVOLUME_CMD_MUTE_V2;
++
++	cmd.mute.direction = direction;
++	cmd.mute.mute_flag = mute;
++	cmd.mute.ramp_duration_ms = 0;
++
++	return q6voice_common_send(cvs, &cmd.hdr);
++}
++EXPORT_SYMBOL_GPL(q6cvs_mute);
++
++#define Q6CVS_MAX_COL_INFO_SIZE		324
++
++/*
++ * VSS_ISTREAM_CMD_REGISTER_CALIBRATION_DATA_V2 and, with per-vocoder
++ * calibration, VSS_ISTREAM_CMD_REGISTER_STATIC_CALIBRATION_DATA: same payload,
++ * the caller picks the opcode.
++ */
++struct cvs_register_cal_cmd {
++	struct apr_hdr hdr;
++	u32 cal_mem_handle;
++	u32 cal_mem_address_lsw;
++	u32 cal_mem_address_msw;
++	u32 cal_mem_size;
++	u8 column_info[Q6CVS_MAX_COL_INFO_SIZE];
++} __packed;
++
++int q6cvs_register_cal(struct q6voice_session *cvs, u32 opcode, u32 mem_handle,
++		       u64 addr, u32 size, const u8 *col, size_t col_len)
++{
++	struct cvs_register_cal_cmd cmd;
++
++	memset(&cmd, 0, sizeof(cmd));
++	cmd.hdr.pkt_size = sizeof(cmd);
++	cmd.hdr.opcode = opcode;
++	cmd.cal_mem_handle = mem_handle;
++	cmd.cal_mem_address_lsw = lower_32_bits(addr);
++	cmd.cal_mem_address_msw = upper_32_bits(addr);
++	cmd.cal_mem_size = size;
++	memcpy(cmd.column_info, col, min_t(size_t, col_len, sizeof(cmd.column_info)));
++
++	return q6voice_common_send(cvs, &cmd.hdr);
++}
++EXPORT_SYMBOL_GPL(q6cvs_register_cal);
++
++int q6cvs_deregister_cal(struct q6voice_session *cvs, u32 opcode)
++{
++	struct apr_pkt cmd;
++
++	cmd.hdr.pkt_size = APR_HDR_SIZE;
++	cmd.hdr.opcode = opcode;
++
++	return q6voice_common_send(cvs, &cmd.hdr);
++}
++EXPORT_SYMBOL_GPL(q6cvs_deregister_cal);
++
+ static int q6cvs_probe(struct apr_device *adev)
+ {
+ 	return q6voice_common_probe(adev, Q6VOICE_SERVICE_CVS);
+@@ -34,3 +150,137 @@ module_apr_driver(qcom_q6cvs_driver);
+ MODULE_AUTHOR("Stephan Gerhold <stephan@gerhold.net>");
+ MODULE_DESCRIPTION("Q6 Core Voice Stream");
+ MODULE_LICENSE("GPL v2");
++
++/*
++ * In-call recording and playback.
++ *
++ * These are what make the call's audio reachable from the CPU at all. On this
++ * SoC the voice path never crosses the CPU - modem to DSP to the physical
++ * ports - so anything that needs the conversation as PCM (a recorder, or
++ * bridging the call to a Bluetooth headset over HCI) has nowhere to tap.
++ *
++ * The DSP can copy the stream to pseudo ports for exactly this: 0x8003 carries
++ * what the far end says, 0x8004 what the microphone picks up, and 0x8005 is an
++ * input mixed into what the far end hears. The vendor stack uses the same
++ * three for call recording and for "in-call music delivery".
++ */
++#define VSS_IRECORD_CMD_START			0x000112BE
++/* Not START+1: the stop opcodes sit in a different range entirely. */
++#define VSS_IRECORD_CMD_STOP			0x00011237
++#define VSS_IRECORD_PORT_ID_DEFAULT		0x0000FFFF
++#define VSS_IRECORD_TAP_POINT_NONE		0x00010F78
++#define VSS_IRECORD_TAP_POINT_STREAM_END	0x00010F79
++#define VSS_IRECORD_MODE_TX_RX_STEREO		0x00010F7A
++#define VSS_IRECORD_MODE_TX_RX_MIXING		0x00010F7B
++
++struct vss_irecord_cmd_start_t {
++	u32 rx_tap_point;
++	u32 tx_tap_point;
++	u16 port_id;
++	u32 mode;
++} __packed;
++
++struct cvs_start_record_cmd {
++	struct apr_hdr hdr;
++	struct vss_irecord_cmd_start_t rec;
++} __packed;
++
++/**
++ * q6cvs_start_record() - start copying the conversation to the record ports
++ * @cvs: the stream session
++ * @rx: tap the downlink (what the far end says) to pseudo port 0x8003
++ * @tx: tap the uplink (the microphone) to pseudo port 0x8004
++ */
++/*
++ * Tapping the uplink has been seen to take the microphone away from the modem
++ * instead of copying it, while the downlink copies cleanly. These let the
++ * port/mode fields be varied at runtime to find out which combination the DSP
++ * expects for a Tx tap; 0 keeps the documented default (per-direction pseudo
++ * ports, mode ignored).
++ */
++static u16 rec_port_id = VSS_IRECORD_PORT_ID_DEFAULT;
++module_param(rec_port_id, ushort, 0644);
++MODULE_PARM_DESC(rec_port_id, "AFE port for in-call record (0xFFFF = per-direction default)");
++
++static uint rec_mode;
++module_param(rec_mode, uint, 0644);
++MODULE_PARM_DESC(rec_mode, "in-call record mode (0 = default, 0x10F7A stereo, 0x10F7B mixing)");
++
++int q6cvs_start_record(struct q6voice_session *cvs, bool rx, bool tx)
++{
++	struct cvs_start_record_cmd cmd;
++
++	memset(&cmd, 0, sizeof(cmd));
++	cmd.hdr.pkt_size = sizeof(cmd);
++	cmd.hdr.opcode = VSS_IRECORD_CMD_START;
++
++	cmd.rec.rx_tap_point = rx ? VSS_IRECORD_TAP_POINT_STREAM_END
++				  : VSS_IRECORD_TAP_POINT_NONE;
++	cmd.rec.tx_tap_point = tx ? VSS_IRECORD_TAP_POINT_STREAM_END
++				  : VSS_IRECORD_TAP_POINT_NONE;
++	/*
++	 * The default keeps the two directions on their own pseudo ports;
++	 * naming a port here is only for mixing both into one stereo stream.
++	 */
++	cmd.rec.port_id = rec_port_id;
++	cmd.rec.mode = rec_mode;
++
++	return q6voice_common_send(cvs, &cmd.hdr);
++}
++EXPORT_SYMBOL_GPL(q6cvs_start_record);
++
++int q6cvs_stop_record(struct q6voice_session *cvs)
++{
++	struct apr_hdr hdr = {
++		.pkt_size = sizeof(hdr),
++		.opcode = VSS_IRECORD_CMD_STOP,
++	};
++
++	return q6voice_common_send(cvs, &hdr);
++}
++EXPORT_SYMBOL_GPL(q6cvs_stop_record);
++
++#define VSS_IPLAYBACK_CMD_START		0x000112BD
++#define VSS_IPLAYBACK_CMD_STOP		0x00011239
++#define VSS_IPLAYBACK_PORT_ID_VOICE	0x00008005
++
++struct vss_iplayback_cmd_start_t {
++	u16 port_id;
++} __packed;
++
++struct cvs_start_playback_cmd {
++	struct apr_hdr hdr;
++	struct vss_iplayback_cmd_start_t play;
++} __packed;
++
++/**
++ * q6cvs_start_playback() - mix audio from pseudo port 0x8005 into the uplink
++ * @cvs: the stream session
++ *
++ * Whatever is written to that port is heard by the far end, which is how a
++ * Bluetooth headset's microphone can reach the call without the DSP ever
++ * talking to the headset itself.
++ */
++int q6cvs_start_playback(struct q6voice_session *cvs)
++{
++	struct cvs_start_playback_cmd cmd;
++
++	memset(&cmd, 0, sizeof(cmd));
++	cmd.hdr.pkt_size = sizeof(cmd);
++	cmd.hdr.opcode = VSS_IPLAYBACK_CMD_START;
++	cmd.play.port_id = VSS_IPLAYBACK_PORT_ID_VOICE;
++
++	return q6voice_common_send(cvs, &cmd.hdr);
++}
++EXPORT_SYMBOL_GPL(q6cvs_start_playback);
++
++int q6cvs_stop_playback(struct q6voice_session *cvs)
++{
++	struct apr_hdr hdr = {
++		.pkt_size = sizeof(hdr),
++		.opcode = VSS_IPLAYBACK_CMD_STOP,
++	};
++
++	return q6voice_common_send(cvs, &hdr);
++}
++EXPORT_SYMBOL_GPL(q6cvs_stop_playback);
+diff --git a/sound/soc/qcom/qdsp6/q6cvs.h b/sound/soc/qcom/qdsp6/q6cvs.h
+index 5c20468..ef28357 100644
+--- a/sound/soc/qcom/qdsp6/q6cvs.h
++++ b/sound/soc/qcom/qdsp6/q6cvs.h
+@@ -6,4 +6,14 @@
+ 
+ struct q6voice_session;
+ 
++struct q6voice_session *q6cvs_session_create(enum q6voice_path_type path);
++int q6cvs_mute(struct q6voice_session *cvs, u16 direction, bool mute);
++int q6cvs_start_record(struct q6voice_session *cvs, bool rx, bool tx);
++int q6cvs_stop_record(struct q6voice_session *cvs);
++int q6cvs_start_playback(struct q6voice_session *cvs);
++int q6cvs_stop_playback(struct q6voice_session *cvs);
++int q6cvs_register_cal(struct q6voice_session *cvs, u32 opcode, u32 mem_handle,
++		       u64 addr, u32 size, const u8 *col, size_t col_len);
++int q6cvs_deregister_cal(struct q6voice_session *cvs, u32 opcode);
++
+ #endif /*_Q6_CVS_H */
+diff --git a/sound/soc/qcom/qdsp6/q6mvm.c b/sound/soc/qcom/qdsp6/q6mvm.c
+index ace0d9c..861db76 100644
+--- a/sound/soc/qcom/qdsp6/q6mvm.c
++++ b/sound/soc/qcom/qdsp6/q6mvm.c
+@@ -50,21 +50,7 @@ static inline const char *q6mvm_session_name(enum q6voice_path_type path)
+ {
+ 	switch (path) {
+ 	case Q6VOICE_PATH_VOICE:
+-		return "default modem voice";
+-	case Q6VOICE_PATH_VOIP:
+-		return "10004000";
+-	case Q6VOICE_PATH_VOLTE:
+-		return "10C02000";
+-	case Q6VOICE_PATH_VOICE2:
+-		return "10DC1000";
+-	case Q6VOICE_PATH_QCHAT:
+-		return "10803000";
+-	case Q6VOICE_PATH_VOWLAN:
+-		return "10002000";
+-	case Q6VOICE_PATH_VOICEMMODE1:
+-		return "11C05000";
+-	case Q6VOICE_PATH_VOICEMMODE2:
+-		return "11DC5000";
++		return q6voice_get_session_name();
+ 	default:
+ 		return NULL;
+ 	}
+@@ -100,6 +86,8 @@ struct q6voice_session *q6mvm_session_create(enum q6voice_path_type path)
+ 	if (IS_ERR(mvm))
+ 		return mvm;
+ 
++	dev_info(mvm->dev, "MVM passive session \"%s\"\n", cmd.name);
++
+ 	ret = q6mvm_set_dual_control(mvm);
+ 	if (ret) {
+ 		dev_err(mvm->dev, "failed to set dual control: %d\n", ret);
+@@ -136,6 +124,91 @@ int q6mvm_start(struct q6voice_session *mvm, bool state)
+ }
+ EXPORT_SYMBOL_GPL(q6mvm_start);
+ 
++#define VSS_IMEMORY_CMD_MAP_PHYSICAL	0x00011334
++#define VSS_IMEMORY_RSP_MAP		0x00011336
++#define VSS_IMEMORY_CMD_UNMAP		0x00011337
++
++struct vss_imemory_cmd_map_physical_cmd {
++	struct apr_hdr hdr;
++	/* where the vss_imemory_table_t describing the memory lives */
++	u32 table_addr_lsw;
++	u32 table_addr_msw;
++	u32 table_size;
++	u8 is_cached;
++	u16 cache_line_size;
++	u32 access_mask;
++	u32 page_align;
++	u8 min_data_width;
++	u8 max_data_width;
++} __packed;
++
++struct vss_imemory_cmd_unmap_cmd {
++	struct apr_hdr hdr;
++	u32 mem_handle;
++} __packed;
++
++/*
++ * is_cached: downstream sends 1, the only value the CVD header lists as
++ * supported. It crashed the ADSP when first tried on this phone, but that was
++ * with memory the DSP could not reach through its SMMU; 0 was accepted then.
++ * With the memory mapped through the q6asm SMMU context (stream ID in the
++ * upper bits) the DSP refuses 0 with ADSP_EBADPARAM. Writable and off by
++ * default, so that 1 can be tried between calls.
++ */
++static bool map_cached;
++module_param(map_cached, bool, 0644);
++MODULE_PARM_DESC(map_cached, "map voice calibration memory with is_cached = 1, as downstream");
++
++/*
++ * Map memory the voice services will read calibration from. The caller has
++ * already written the vss_imemory_table_t (next table descriptor, then one
++ * block) into DSP-visible memory at @table_addr. Every field but is_cached
++ * (see map_cached) is the downstream value.
++ */
++int q6mvm_map_memory(struct q6voice_session *mvm, u64 table_addr, u32 table_size,
++		     u32 *mem_handle)
++{
++	struct vss_imemory_cmd_map_physical_cmd cmd;
++	u32 resp[1] = {};
++	int ret;
++
++	memset(&cmd, 0, sizeof(cmd));
++	cmd.hdr.pkt_size = sizeof(cmd);
++	cmd.hdr.opcode = VSS_IMEMORY_CMD_MAP_PHYSICAL;
++	cmd.table_addr_lsw = lower_32_bits(table_addr);
++	cmd.table_addr_msw = upper_32_bits(table_addr);
++	cmd.table_size = table_size;
++	cmd.is_cached = map_cached;
++	cmd.cache_line_size = 128;
++	cmd.access_mask = 3;
++	cmd.page_align = 4096;
++	cmd.min_data_width = 8;
++	cmd.max_data_width = 64;
++
++	ret = q6voice_common_send_resp(mvm, &cmd.hdr, VSS_IMEMORY_RSP_MAP,
++				       resp, ARRAY_SIZE(resp));
++	if (ret)
++		return ret;
++	if (!resp[0])
++		return -EIO;
++
++	*mem_handle = resp[0];
++	return 0;
++}
++EXPORT_SYMBOL_GPL(q6mvm_map_memory);
++
++int q6mvm_unmap_memory(struct q6voice_session *mvm, u32 mem_handle)
++{
++	struct vss_imemory_cmd_unmap_cmd cmd;
++
++	cmd.hdr.pkt_size = sizeof(cmd);
++	cmd.hdr.opcode = VSS_IMEMORY_CMD_UNMAP;
++	cmd.mem_handle = mem_handle;
++
++	return q6voice_common_send(mvm, &cmd.hdr);
++}
++EXPORT_SYMBOL_GPL(q6mvm_unmap_memory);
++
+ static int q6mvm_probe(struct apr_device *adev)
+ {
+ 	int ret;
+diff --git a/sound/soc/qcom/qdsp6/q6mvm.h b/sound/soc/qcom/qdsp6/q6mvm.h
+index 51279ed..2512bea 100644
+--- a/sound/soc/qcom/qdsp6/q6mvm.h
++++ b/sound/soc/qcom/qdsp6/q6mvm.h
+@@ -11,5 +11,8 @@ struct q6voice_session *q6mvm_session_create(enum q6voice_path_type path);
+ int q6mvm_attach(struct q6voice_session *mvm, struct q6voice_session *cvp,
+ 		 bool state);
+ int q6mvm_start(struct q6voice_session *mvm, bool state);
++int q6mvm_map_memory(struct q6voice_session *mvm, u64 table_addr, u32 table_size,
++		     u32 *mem_handle);
++int q6mvm_unmap_memory(struct q6voice_session *mvm, u32 mem_handle);
+ 
+ #endif /*_Q6_MVM_H */
+diff --git a/sound/soc/qcom/qdsp6/q6voice-common.c b/sound/soc/qcom/qdsp6/q6voice-common.c
+index e0a5e4e..1b84990 100644
+--- a/sound/soc/qcom/qdsp6/q6voice-common.c
++++ b/sound/soc/qcom/qdsp6/q6voice-common.c
+@@ -24,6 +24,30 @@ struct q6voice_service {
+ static DEFINE_SPINLOCK(q6voice_services_lock);
+ static struct q6voice_service *q6voice_services[Q6VOICE_SERVICE_COUNT] = {0};
+ 
++/*
++ * CVD pairs the AP's passive MVM/CVS sessions with the modem's own session
++ * BY NAME, so this has to match whatever the modem-side stack uses for the
++ * call type in flight. "default modem voice" is the legacy CS name (msm8916
++ * era); surya's vendor audio HAL only ever uses the voicemmode1/2 usecases,
++ * whose downstream session name is the VSID in hex: "11C05000"
++ * (VOICEMMODE1_VSID_STR). A mismatched name is accepted without any error -
++ * the DSP just hosts an orphaned session that never bridges the modem's
++ * vocoder, i.e. a perfectly ACKed but completely silent call. Writable so
++ * different names can be tried between calls without reloading:
++ * /sys/module/q6voice_common/parameters/session_name
++ */
++static char q6voice_session_name[20] = "11C05000";
++module_param_string(session_name, q6voice_session_name,
++		    sizeof(q6voice_session_name), 0644);
++MODULE_PARM_DESC(session_name,
++		 "CVD session name used to pair with the modem's voice session");
++
++const char *q6voice_get_session_name(void)
++{
++	return q6voice_session_name;
++}
++EXPORT_SYMBOL_GPL(q6voice_get_session_name);
++
+ int q6voice_common_probe(struct apr_device *adev, enum q6voice_service_type type)
+ {
+ 	struct device *dev = &adev->dev;
+@@ -167,6 +191,19 @@ static void q6voice_session_callback(struct q6voice_session *s,
+ 	struct aprv2_ibasic_rsp_result_t *result = data->payload;
+ 	unsigned long flags;
+ 
++	spin_lock_irqsave(&s->lock, flags);
++	if (s->resp_opcode && data->hdr.opcode == s->resp_opcode) {
++		size_t n = min_t(size_t, data->payload_size, sizeof(s->resp_data));
++
++		memcpy(s->resp_data, data->payload, n);
++		s->resp_opcode = 0;
++		s->expected_opcode = 0;
++		spin_unlock_irqrestore(&s->lock, flags);
++		wake_up(&s->wait);
++		return;
++	}
++	spin_unlock_irqrestore(&s->lock, flags);
++
+ 	if (data->hdr.opcode != APR_BASIC_RSP_RESULT)
+ 		return; /* Not handled here */
+ 
+@@ -267,6 +304,54 @@ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr)
+ }
+ EXPORT_SYMBOL_GPL(q6voice_common_send);
+ 
++int q6voice_common_send_resp(struct q6voice_session *s, struct apr_hdr *hdr,
++			     u32 resp_opcode, u32 *resp_data, size_t resp_words)
++{
++	unsigned long flags;
++	int ret;
++
++	hdr->hdr_field = APR_HDR_FIELD(APR_MSG_TYPE_SEQ_CMD,
++				       APR_HDR_LEN(APR_HDR_SIZE), APR_PKT_VER);
++	hdr->src_port = s->port;
++	hdr->dest_port = s->handle;
++	hdr->token = 0;
++
++	spin_lock_irqsave(&s->lock, flags);
++	s->expected_opcode = hdr->opcode;
++	s->resp_opcode = resp_opcode;
++	s->result = 0;
++	memset(s->resp_data, 0, sizeof(s->resp_data));
++	spin_unlock_irqrestore(&s->lock, flags);
++
++	ret = apr_send_pkt(s->svc->adev, (struct apr_pkt *)hdr);
++	if (ret < 0) {
++		s->resp_opcode = 0;
++		return ret;
++	}
++
++	ret = wait_event_timeout(s->wait, (s->expected_opcode == 0),
++				 msecs_to_jiffies(TIMEOUT_MS));
++	if (!ret) {
++		s->expected_opcode = 0;
++		s->resp_opcode = 0;
++		return -ETIMEDOUT;
++	}
++
++	if (s->result > 0) {
++		dev_err(s->dev, "command %#x failed with error %d\n",
++			hdr->opcode, s->result);
++		return -EIO;
++	}
++
++	spin_lock_irqsave(&s->lock, flags);
++	memcpy(resp_data, s->resp_data,
++	       min_t(size_t, resp_words * sizeof(*resp_data), sizeof(s->resp_data)));
++	spin_unlock_irqrestore(&s->lock, flags);
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(q6voice_common_send_resp);
++
+ MODULE_AUTHOR("Stephan Gerhold <stephan@gerhold.net>");
+ MODULE_DESCRIPTION("Q6Voice common session management");
+ MODULE_LICENSE("GPL v2");
+diff --git a/sound/soc/qcom/qdsp6/q6voice-common.h b/sound/soc/qcom/qdsp6/q6voice-common.h
+index 48735a9..a666aea 100644
+--- a/sound/soc/qcom/qdsp6/q6voice-common.h
++++ b/sound/soc/qcom/qdsp6/q6voice-common.h
+@@ -24,10 +24,19 @@ struct q6voice_session {
+ 
+ 	wait_queue_head_t wait;
+ 
+-	/* Protect expected_opcode and result */
++	/* Protect expected_opcode, resp_opcode, resp_data and result */
+ 	spinlock_t lock;
+ 	u32 expected_opcode;
+ 	u32 result;
++
++	/*
++	 * Some commands (VSS_IMEMORY_CMD_MAP_PHYSICAL) are not acked with the
++	 * generic APR_BASIC_RSP_RESULT: the DSP replies with its own opcode
++	 * carrying data (a memory handle). q6voice_common_send_resp() waits
++	 * for resp_opcode and hands the payload back.
++	 */
++	u32 resp_opcode;
++	u32 resp_data[4];
+ };
+ 
+ int q6voice_common_probe(struct apr_device *adev, enum q6voice_service_type type);
+@@ -35,10 +44,19 @@ void q6voice_common_remove(struct apr_device *adev);
+ 
+ int q6voice_common_callback(struct apr_device *adev, const struct apr_resp_pkt *data);
+ int q6voice_common_send(struct q6voice_session *s, struct apr_hdr *hdr);
++int q6voice_common_send_resp(struct q6voice_session *s, struct apr_hdr *hdr,
++			     u32 resp_opcode, u32 *resp_data, size_t resp_words);
+ 
+ struct q6voice_session *q6voice_session_create(enum q6voice_service_type type,
+ 					       enum q6voice_path_type path,
+ 					       struct apr_hdr *hdr);
+ void q6voice_session_release(struct q6voice_session *s);
+ 
++/*
++ * Name used for the passive MVM/CVS sessions - CVD pairs them with the
++ * modem's session by this name. Runtime-writable module parameter of
++ * q6voice_common (see the definition for the full story).
++ */
++const char *q6voice_get_session_name(void);
++
+ #endif /*_Q6_VOICE_COMMON_H */
+diff --git a/sound/soc/qcom/qdsp6/q6voice-dai.c b/sound/soc/qcom/qdsp6/q6voice-dai.c
+index 16af108..be1a9a1 100644
+--- a/sound/soc/qcom/qdsp6/q6voice-dai.c
++++ b/sound/soc/qcom/qdsp6/q6voice-dai.c
+@@ -2,7 +2,6 @@
+ // Copyright (c) 2012-2017, The Linux Foundation. All rights reserved.
+ // Copyright (c) 2020, Stephan Gerhold
+ 
+-#include <linux/limits.h>
+ #include <linux/module.h>
+ #include <linux/platform_device.h>
+ #include <sound/soc.h>
+@@ -12,48 +11,61 @@
+ 
+ #define DRV_NAME	"q6voice-dai"
+ 
+-static enum q6voice_path_type q6voice_get_path(unsigned int dai_id)
++/*
++ * When the call's voice path starts. Downstream starts it from the front end's
++ * prepare (msm_pcm_prepare()), which DPCM runs after the back ends' prepare,
++ * so the AFE ports are already running when the vocproc is created and its
++ * topology committed. This driver starts it from startup, before the back
++ * ends are even configured. The old single-mic echo canceller does not mind,
++ * but the DSP fails the topology commit of the SMECNS V2 topologies (the
++ * built-in 0x10F89 and the vendor's 0x10000003) on a POCO X3 NFC.
++ * Writable and off by default; read when a call opens its streams.
++ */
++static bool start_at_prepare;
++module_param(start_at_prepare, bool, 0644);
++MODULE_PARM_DESC(start_at_prepare,
++		 "start the voice path at prepare, with the AFE ports running, instead of at startup");
++
++/* Whether each direction's start was left for prepare when it was opened. */
++static bool q6voice_dai_deferred[2];
++
++static int q6voice_dai_startup(struct snd_pcm_substream *substream,
++			       struct snd_soc_dai *dai)
+ {
+-	switch (dai_id) {
+-	case CS_VOICE:
+-		return Q6VOICE_PATH_VOICE;
+-	case VOICEMMODE1:
+-		return Q6VOICE_PATH_VOICEMMODE1;
+-	}
+-
+-	return Q6VOICE_PATH_COUNT;
++	struct q6voice *v = snd_soc_dai_get_drvdata(dai);
++
++	q6voice_dai_deferred[substream->stream] = start_at_prepare;
++	if (start_at_prepare)
++		return 0;
++
++	return q6voice_start(v, Q6VOICE_PATH_VOICE, substream->stream);
+ }
+ 
+-static int q6voice_dai_startup(struct snd_pcm_substream *substream,
++static int q6voice_dai_prepare(struct snd_pcm_substream *substream,
+ 			       struct snd_soc_dai *dai)
+ {
+ 	struct q6voice *v = snd_soc_dai_get_drvdata(dai);
+-	enum q6voice_path_type path = q6voice_get_path(dai->driver->id);
++	int ret;
+ 
+-	if (path == Q6VOICE_PATH_COUNT) {
+-		dev_err(dai->dev, "Invalid DAI ID %u\n", dai->driver->id);
+-		return -EINVAL;
+-	}
++	if (!q6voice_dai_deferred[substream->stream])
++		return 0;
+ 
+-	return q6voice_start(v, path, substream->stream);
++	/* prepare runs again after an xrun: the path is already up then */
++	ret = q6voice_start(v, Q6VOICE_PATH_VOICE, substream->stream);
++	return ret == -EALREADY ? 0 : ret;
+ }
+ 
+ static void q6voice_dai_shutdown(struct snd_pcm_substream *substream,
+ 				 struct snd_soc_dai *dai)
+ {
+ 	struct q6voice *v = snd_soc_dai_get_drvdata(dai);
+-	enum q6voice_path_type path = q6voice_get_path(dai->driver->id);
+-
+-	if (path == Q6VOICE_PATH_COUNT) {
+-		dev_err(dai->dev, "Invalid DAI ID %u\n", dai->driver->id);
+-		return;
+-	}
+ 
+-	q6voice_stop(v, path, substream->stream);
++	q6voice_stop(v, Q6VOICE_PATH_VOICE, substream->stream);
+ }
+ 
+ static struct snd_soc_dai_ops q6voice_dai_ops = {
+ 	.startup = q6voice_dai_startup,
++	.prepare = q6voice_dai_prepare,
+ 	.shutdown = q6voice_dai_shutdown,
+ };
+ 
+@@ -82,29 +94,6 @@ static struct snd_soc_dai_driver q6voice_dais[] = {
+ 		},
+ 		.ops = &q6voice_dai_ops,
+ 	},
+-	{
+-		.id = VOICEMMODE1,
+-		.name = "VOICEMMODE1",
+-		.playback = {
+-			.stream_name =	"VOICEMMODE1 Playback",
+-			.formats =	SNDRV_PCM_FMTBIT_S16_LE,
+-			.rates =	SNDRV_PCM_RATE_8000,
+-			.rate_min =	8000,
+-			.rate_max =	8000,
+-			.channels_min =	1,
+-			.channels_max =	1,
+-		},
+-		.capture = {
+-			.stream_name =	"VOICEMMODE1 Capture",
+-			.formats =	SNDRV_PCM_FMTBIT_S16_LE,
+-			.rates =	SNDRV_PCM_RATE_8000,
+-			.rate_min =	8000,
+-			.rate_max =	8000,
+-			.channels_min =	1,
+-			.channels_max =	1,
+-		},
+-		.ops = &q6voice_dai_ops,
+-	},
+ };
+ 
+ /* FIXME: Use codec2codec instead */
+@@ -125,26 +114,21 @@ static int q6voice_dai_open(struct snd_soc_component *component,
+ 	return 0;
+ }
+ 
+-static int q6voice_get_mixer(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol, bool capture)
++static int q6voice_get_mixer(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
+ {
+ 	struct snd_soc_dapm_context *dapm = snd_soc_dapm_kcontrol_to_dapm(kcontrol);
+ 	struct snd_soc_component *c = snd_soc_dapm_to_component(dapm);
+ 	struct soc_mixer_control *mc =
+ 		(struct soc_mixer_control *)kcontrol->private_value;
+ 	struct q6voice *v = snd_soc_component_get_drvdata(c);
+-	enum q6voice_path_type path = q6voice_get_path(mc->shift);
+-
+-	if (path == Q6VOICE_PATH_COUNT) {
+-		dev_err(c->dev, "Invalid DAI ID %u\n", mc->shift);
+-		return -EINVAL;
+-	}
++	bool capture = !!mc->shift;
+ 
+ 	ucontrol->value.integer.value[0] =
+-		q6voice_get_port(v, path, capture) == mc->reg;
++		q6voice_get_port(v, Q6VOICE_PATH_VOICE, capture) == mc->reg;
+ 	return 0;
+ }
+ 
+-static int q6voice_put_mixer(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol, bool capture)
++static int q6voice_put_mixer(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
+ {
+ 	struct snd_soc_dapm_context *dapm = snd_soc_dapm_kcontrol_to_dapm(kcontrol);
+ 	struct snd_soc_component *c = snd_soc_dapm_to_component(dapm);
+@@ -152,180 +136,87 @@ static int q6voice_put_mixer(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_
+ 		(struct soc_mixer_control *)kcontrol->private_value;
+ 	struct q6voice *v = snd_soc_component_get_drvdata(c);
+ 	bool val = !!ucontrol->value.integer.value[0];
+-	enum q6voice_path_type path = q6voice_get_path(mc->shift);
+-
+-	if (path == Q6VOICE_PATH_COUNT) {
+-		dev_err(c->dev, "Invalid DAI ID %u\n", mc->shift);
+-		return -EINVAL;
+-	}
++	bool capture = !!mc->shift;
+ 
+ 	if (val)
+-		q6voice_set_port(v, path, capture, mc->reg);
+-	else if (q6voice_get_port(v, path, capture) == mc->reg)
+-		q6voice_set_port(v, path, capture, 0);
++		q6voice_set_port(v, Q6VOICE_PATH_VOICE, capture, mc->reg);
++	else if (q6voice_get_port(v, Q6VOICE_PATH_VOICE, capture) == mc->reg)
++		q6voice_set_port(v, Q6VOICE_PATH_VOICE, capture, 0);
+ 
+ 	snd_soc_dapm_mixer_update_power(dapm, kcontrol, val, NULL);
+ 	return 1;
+ }
+ 
+-static int q6voice_get_mixer_capture(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
+-{
+-	return q6voice_get_mixer(kcontrol, ucontrol, true);
+-}
+-
+-static int q6voice_get_mixer_playback(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
+-{
+-	return q6voice_get_mixer(kcontrol, ucontrol, false);
+-}
+-
+-static int q6voice_put_mixer_capture(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
+-{
+-	return q6voice_put_mixer(kcontrol, ucontrol, true);
+-}
+-
+-static int q6voice_put_mixer_playback(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
+-{
+-	return q6voice_put_mixer(kcontrol, ucontrol, false);
+-}
+-
+-static int q6voice_get_topology_kctrl(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
+-{
+-	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+-	struct soc_mixer_control *mc =
+-		(struct soc_mixer_control *)kcontrol->private_value;
+-	struct q6voice *v = snd_soc_component_get_drvdata(c);
+-	enum q6voice_path_type path = q6voice_get_path(mc->reg);
+-	bool capture = !!mc->shift;
+-
+-	if (path >= Q6VOICE_PATH_COUNT) {
+-		dev_err(c->dev, "Invalid DAI ID %u\n", mc->reg);
+-		return -EINVAL;
+-	}
+-
+-	ucontrol->value.integer.value[0] =
+-		q6voice_get_topology(v, path, capture);
+-
+-	return 0;
+-}
+-
+-static int q6voice_put_topology_kctrl(struct snd_kcontrol *kcontrol, struct snd_ctl_elem_value *ucontrol)
+-{
+-	struct snd_soc_component *c = snd_kcontrol_chip(kcontrol);
+-	struct soc_mixer_control *mc =
+-		(struct soc_mixer_control *)kcontrol->private_value;
+-	struct q6voice *v = snd_soc_component_get_drvdata(c);
+-	u32 val = ucontrol->value.integer.value[0];
+-	enum q6voice_path_type path = q6voice_get_path(mc->reg);
+-	bool capture = !!mc->shift;
+-
+-	if (path >= Q6VOICE_PATH_COUNT) {
+-		dev_err(c->dev, "Invalid DAI ID %u\n", mc->reg);
+-		return -EINVAL;
+-	}
+-
+-	q6voice_set_topology(v, path, capture, val);
+-
+-	return 1;
+-}
+-
+-static const struct snd_kcontrol_new q6voice_kcontrols[] = {
+-	SOC_SINGLE_EXT("VoiceMMode1 TX Topology", VOICEMMODE1, 1, S32_MAX, 0,
+-		       q6voice_get_topology_kctrl, q6voice_put_topology_kctrl),
+-	SOC_SINGLE_EXT("VoiceMMode1 RX Topology", VOICEMMODE1, 0, S32_MAX, 0,
+-		       q6voice_get_topology_kctrl, q6voice_put_topology_kctrl),
+-};
+-
+-static const struct snd_kcontrol_new cs_voice_tx_mixer_controls[] = {
+-	SOC_SINGLE_EXT("PRI_MI2S_TX", PRIMARY_MI2S_TX, CS_VOICE, 1, 0,
+-		       q6voice_get_mixer_capture, q6voice_put_mixer_capture),
+-	SOC_SINGLE_EXT("SEC_MI2S_TX", SECONDARY_MI2S_TX, CS_VOICE, 1, 0,
+-		       q6voice_get_mixer_capture, q6voice_put_mixer_capture),
+-	SOC_SINGLE_EXT("TERT_MI2S_TX", TERTIARY_MI2S_TX, CS_VOICE, 1, 0,
+-		       q6voice_get_mixer_capture, q6voice_put_mixer_capture),
+-	SOC_SINGLE_EXT("QUAT_MI2S_TX", QUATERNARY_MI2S_TX, CS_VOICE, 1, 0,
+-		       q6voice_get_mixer_capture, q6voice_put_mixer_capture),
+-	SOC_SINGLE_EXT("QUIN_MI2S_TX", QUINARY_MI2S_TX, CS_VOICE, 1, 0,
+-		       q6voice_get_mixer_capture, q6voice_put_mixer_capture),
+-	SOC_SINGLE_EXT("SEN_MI2S_TX", SENARY_MI2S_TX, CS_VOICE, 1, 0,
+-		       q6voice_get_mixer_capture, q6voice_put_mixer_capture),
+-};
+-
+-static const struct snd_kcontrol_new voicemmode1_tx_mixer_controls[] = {
+-	SOC_SINGLE_EXT("PRI_MI2S_TX", PRIMARY_MI2S_TX, VOICEMMODE1, 1, 0,
+-		       q6voice_get_mixer_capture, q6voice_put_mixer_capture),
+-	SOC_SINGLE_EXT("SEC_MI2S_TX", SECONDARY_MI2S_TX, VOICEMMODE1, 1, 0,
+-		       q6voice_get_mixer_capture, q6voice_put_mixer_capture),
+-	SOC_SINGLE_EXT("TERT_MI2S_TX", TERTIARY_MI2S_TX, VOICEMMODE1, 1, 0,
+-		       q6voice_get_mixer_capture, q6voice_put_mixer_capture),
+-	SOC_SINGLE_EXT("QUAT_MI2S_TX", QUATERNARY_MI2S_TX, VOICEMMODE1, 1, 0,
+-		       q6voice_get_mixer_capture, q6voice_put_mixer_capture),
+-	SOC_SINGLE_EXT("QUIN_MI2S_TX", QUINARY_MI2S_TX, VOICEMMODE1, 1, 0,
+-		       q6voice_get_mixer_capture, q6voice_put_mixer_capture),
+-	SOC_SINGLE_EXT("TX_CODEC_DMA_TX_1", TX_CODEC_DMA_TX_1, VOICEMMODE1, 1, 0,
+-		       q6voice_get_mixer_capture, q6voice_put_mixer_capture),
+-	SOC_SINGLE_EXT("TX_CODEC_DMA_TX_2", TX_CODEC_DMA_TX_2, VOICEMMODE1, 1, 0,
+-		       q6voice_get_mixer_capture, q6voice_put_mixer_capture),
+-	SOC_SINGLE_EXT("TX_CODEC_DMA_TX_3", TX_CODEC_DMA_TX_3, VOICEMMODE1, 1, 0,
+-		       q6voice_get_mixer_capture, q6voice_put_mixer_capture),
+-	SOC_SINGLE_EXT("TX_CODEC_DMA_TX_4", TX_CODEC_DMA_TX_4, VOICEMMODE1, 1, 0,
+-		       q6voice_get_mixer_capture, q6voice_put_mixer_capture),
+-	SOC_SINGLE_EXT("SEN_MI2S_TX", SENARY_MI2S_TX, VOICEMMODE1, 1, 0,
+-		       q6voice_get_mixer_capture, q6voice_put_mixer_capture),
++static const struct snd_kcontrol_new voice_tx_mixer_controls[] = {
++	SOC_SINGLE_EXT("PRI_MI2S_TX", PRIMARY_MI2S_TX, 1, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer),
++	SOC_SINGLE_EXT("SEC_MI2S_TX", SECONDARY_MI2S_TX, 1, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer),
++	SOC_SINGLE_EXT("TERT_MI2S_TX", TERTIARY_MI2S_TX, 1, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer),
++	SOC_SINGLE_EXT("QUAT_MI2S_TX", QUATERNARY_MI2S_TX, 1, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer),
++	SOC_SINGLE_EXT("QUIN_MI2S_TX", QUINARY_MI2S_TX, 1, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer),
++	/*
++	 * Boards that hang their microphone off the LPASS codec rather than an
++	 * I2S port take the uplink from one of the TX codec DMA ports.
++	 */
++	SOC_SINGLE_EXT("TX_CODEC_DMA_TX_0", TX_CODEC_DMA_TX_0, 1, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer),
++	SOC_SINGLE_EXT("TX_CODEC_DMA_TX_1", TX_CODEC_DMA_TX_1, 1, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer),
++	SOC_SINGLE_EXT("TX_CODEC_DMA_TX_2", TX_CODEC_DMA_TX_2, 1, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer),
++	SOC_SINGLE_EXT("TX_CODEC_DMA_TX_3", TX_CODEC_DMA_TX_3, 1, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer),
++	/*
++	 * A Bluetooth headset's microphone. The chip's SCO ports hang off
++	 * SLIMBus, and the factory audio HAL routes a call to a headset
++	 * exactly this way: "voicemmode1-call bt-sco" wires
++	 * VoiceMMode1_Tx Mixer to SLIM_7_TX.
++	 */
++	SOC_SINGLE_EXT("SLIMBUS_7_TX", SLIMBUS_7_TX, 1, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer),
+ };
+ 
+ static const struct snd_kcontrol_new primary_mi2s_rx_mixer_controls[] = {
+-	SOC_SINGLE_EXT("CS-Voice", PRIMARY_MI2S_RX, CS_VOICE, 1, 0,
+-		       q6voice_get_mixer_playback, q6voice_put_mixer_playback),
+-	SOC_SINGLE_EXT("VoiceMMode1", PRIMARY_MI2S_RX, VOICEMMODE1, 1, 0,
+-		       q6voice_get_mixer_playback, q6voice_put_mixer_playback),
++	SOC_SINGLE_EXT("CS-Voice", PRIMARY_MI2S_RX, 0, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer)
+ };
+ 
+ static const struct snd_kcontrol_new secondary_mi2s_rx_mixer_controls[] = {
+-	SOC_SINGLE_EXT("CS-Voice", SECONDARY_MI2S_RX, CS_VOICE, 1, 0,
+-		       q6voice_get_mixer_playback, q6voice_put_mixer_playback),
+-	SOC_SINGLE_EXT("VoiceMMode1", SECONDARY_MI2S_RX, VOICEMMODE1, 1, 0,
+-		       q6voice_get_mixer_playback, q6voice_put_mixer_playback),
++	SOC_SINGLE_EXT("CS-Voice", SECONDARY_MI2S_RX, 0, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer)
+ };
+ 
+ static const struct snd_kcontrol_new tertiary_mi2s_rx_mixer_controls[] = {
+-	SOC_SINGLE_EXT("CS-Voice", TERTIARY_MI2S_RX, CS_VOICE, 1, 0,
+-		       q6voice_get_mixer_playback, q6voice_put_mixer_playback),
+-	SOC_SINGLE_EXT("VoiceMMode1", TERTIARY_MI2S_RX, VOICEMMODE1, 1, 0,
+-		       q6voice_get_mixer_playback, q6voice_put_mixer_playback),
++	SOC_SINGLE_EXT("CS-Voice", TERTIARY_MI2S_RX, 0, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer)
+ };
+ 
+ static const struct snd_kcontrol_new quaternary_mi2s_rx_mixer_controls[] = {
+-	SOC_SINGLE_EXT("CS-Voice", QUATERNARY_MI2S_RX, CS_VOICE, 1, 0,
+-		       q6voice_get_mixer_playback, q6voice_put_mixer_playback),
+-	SOC_SINGLE_EXT("VoiceMMode1", QUATERNARY_MI2S_RX, VOICEMMODE1, 1, 0,
+-		       q6voice_get_mixer_playback, q6voice_put_mixer_playback),
++	SOC_SINGLE_EXT("CS-Voice", QUATERNARY_MI2S_RX, 0, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer)
+ };
+ 
+ static const struct snd_kcontrol_new quinary_mi2s_rx_mixer_controls[] = {
+-	SOC_SINGLE_EXT("CS-Voice", QUINARY_MI2S_RX, CS_VOICE, 1, 0,
+-		       q6voice_get_mixer_playback, q6voice_put_mixer_playback),
+-	SOC_SINGLE_EXT("VoiceMMode1", QUINARY_MI2S_RX, VOICEMMODE1, 1, 0,
+-		       q6voice_get_mixer_playback, q6voice_put_mixer_playback),
++	SOC_SINGLE_EXT("CS-Voice", QUINARY_MI2S_RX, 0, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer)
+ };
+ 
+-static const struct snd_kcontrol_new senary_mi2s_rx_mixer_controls[] = {
+-	SOC_SINGLE_EXT("CS-Voice", SENARY_MI2S_RX, CS_VOICE, 1, 0,
+-		       q6voice_get_mixer_playback, q6voice_put_mixer_playback),
+-	SOC_SINGLE_EXT("VoiceMMode1", SENARY_MI2S_RX, VOICEMMODE1, 1, 0,
+-		       q6voice_get_mixer_playback, q6voice_put_mixer_playback),
++/* Downlink to a Bluetooth headset, over the chip's SCO ports. */
++static const struct snd_kcontrol_new slimbus_7_rx_mixer_controls[] = {
++	SOC_SINGLE_EXT("CS-Voice", SLIMBUS_7_RX, 0, 1, 0,
++		       q6voice_get_mixer, q6voice_put_mixer)
+ };
+ 
+ static const struct snd_soc_dapm_widget q6voice_dapm_widgets[] = {
+ 	SND_SOC_DAPM_AIF_IN("CS-VOICE_DL1", "CS-VOICE Playback", 0, SND_SOC_NOPM, 0, 0),
+ 	SND_SOC_DAPM_AIF_OUT("CS-VOICE_UL1", "CS-VOICE Capture", 0, SND_SOC_NOPM, 0, 0),
+ 	SND_SOC_DAPM_MIXER("CS-Voice Capture Mixer", SND_SOC_NOPM, 0, 0,
+-			   cs_voice_tx_mixer_controls,
+-			   ARRAY_SIZE(cs_voice_tx_mixer_controls)),
+-	SND_SOC_DAPM_AIF_IN("VOICEMMODE1_DL1", "VOICEMMODE1 Playback", 0, SND_SOC_NOPM, 0, 0),
+-	SND_SOC_DAPM_AIF_OUT("VOICEMMODE1_UL1", "VOICEMMODE1 Capture", 0, SND_SOC_NOPM, 0, 0),
+-	SND_SOC_DAPM_MIXER("VoiceMMode1 Capture Mixer", SND_SOC_NOPM, 0, 0,
+-			   voicemmode1_tx_mixer_controls,
+-			   ARRAY_SIZE(voicemmode1_tx_mixer_controls)),
++			   voice_tx_mixer_controls,
++			   ARRAY_SIZE(voice_tx_mixer_controls)),
+ 	SND_SOC_DAPM_MIXER("PRI_MI2S_RX Voice Mixer", SND_SOC_NOPM, 0, 0,
+ 			   primary_mi2s_rx_mixer_controls,
+ 			   ARRAY_SIZE(primary_mi2s_rx_mixer_controls)),
+@@ -341,9 +232,9 @@ static const struct snd_soc_dapm_widget q6voice_dapm_widgets[] = {
+ 	SND_SOC_DAPM_MIXER("QUIN_MI2S_RX Voice Mixer", SND_SOC_NOPM, 0, 0,
+ 			   quinary_mi2s_rx_mixer_controls,
+ 			   ARRAY_SIZE(quinary_mi2s_rx_mixer_controls)),
+-	SND_SOC_DAPM_MIXER("SEN_MI2S_RX Voice Mixer", SND_SOC_NOPM, 0, 0,
+-			   senary_mi2s_rx_mixer_controls,
+-			   ARRAY_SIZE(senary_mi2s_rx_mixer_controls)),
++	SND_SOC_DAPM_MIXER("SLIMBUS_7_RX Voice Mixer", SND_SOC_NOPM, 0, 0,
++			   slimbus_7_rx_mixer_controls,
++			   ARRAY_SIZE(slimbus_7_rx_mixer_controls)),
+ };
+ 
+ static const struct snd_soc_dapm_route q6voice_dapm_routes[] = {
+@@ -352,39 +243,25 @@ static const struct snd_soc_dapm_route q6voice_dapm_routes[] = {
+ 	{ "CS-Voice Capture Mixer",	"TERT_MI2S_TX",	"TERT_MI2S_TX" },
+ 	{ "CS-Voice Capture Mixer",	"QUAT_MI2S_TX",	"QUAT_MI2S_TX" },
+ 	{ "CS-Voice Capture Mixer",	"QUIN_MI2S_TX",	"QUIN_MI2S_TX" },
+-	{ "CS-Voice Capture Mixer",	"SEN_MI2S_TX",	"SEN_MI2S_TX" },
++	{ "CS-Voice Capture Mixer",	"TX_CODEC_DMA_TX_0", "TX_CODEC_DMA_TX_0" },
++	{ "CS-Voice Capture Mixer",	"TX_CODEC_DMA_TX_1", "TX_CODEC_DMA_TX_1" },
++	{ "CS-Voice Capture Mixer",	"TX_CODEC_DMA_TX_2", "TX_CODEC_DMA_TX_2" },
++	{ "CS-Voice Capture Mixer",	"TX_CODEC_DMA_TX_3", "TX_CODEC_DMA_TX_3" },
++	{ "CS-Voice Capture Mixer",	"SLIMBUS_7_TX",	"SLIMBUS_7_TX" },
+ 	{ "CS-VOICE_UL1",		NULL,		"CS-Voice Capture Mixer" },
+-	{ "VoiceMMode1 Capture Mixer",	"PRI_MI2S_TX",	"PRI_MI2S_TX" },
+-	{ "VoiceMMode1 Capture Mixer",	"SEC_MI2S_TX",	"SEC_MI2S_TX" },
+-	{ "VoiceMMode1 Capture Mixer",	"TERT_MI2S_TX",	"TERT_MI2S_TX" },
+-	{ "VoiceMMode1 Capture Mixer",	"QUAT_MI2S_TX",	"QUAT_MI2S_TX" },
+-	{ "VoiceMMode1 Capture Mixer",	"QUIN_MI2S_TX",	"QUIN_MI2S_TX" },
+-	{ "VoiceMMode1 Capture Mixer",	"TX_CODEC_DMA_TX_1",	"TX_CODEC_DMA_TX_1" },
+-	{ "VoiceMMode1 Capture Mixer",	"TX_CODEC_DMA_TX_2",	"TX_CODEC_DMA_TX_2" },
+-	{ "VoiceMMode1 Capture Mixer",	"TX_CODEC_DMA_TX_3",	"TX_CODEC_DMA_TX_3" },
+-	{ "VoiceMMode1 Capture Mixer",	"TX_CODEC_DMA_TX_4",	"TX_CODEC_DMA_TX_4" },
+-	{ "VoiceMMode1 Capture Mixer",	"SEN_MI2S_TX",	"SEN_MI2S_TX" },
+-	{ "VOICEMMODE1_UL1",		NULL,		"VoiceMMode1 Capture Mixer" },
+ 
+ 	{ "PRI_MI2S_RX Voice Mixer",	"CS-Voice",	"CS-VOICE_DL1" },
+ 	{ "SEC_MI2S_RX Voice Mixer",	"CS-Voice",	"CS-VOICE_DL1" },
+ 	{ "TERT_MI2S_RX Voice Mixer",	"CS-Voice",	"CS-VOICE_DL1" },
+ 	{ "QUAT_MI2S_RX Voice Mixer",	"CS-Voice",	"CS-VOICE_DL1" },
+ 	{ "QUIN_MI2S_RX Voice Mixer",	"CS-Voice",	"CS-VOICE_DL1" },
+-	{ "SEN_MI2S_RX Voice Mixer",	"CS-Voice",	"CS-VOICE_DL1" },
+-	{ "PRI_MI2S_RX Voice Mixer",	"VoiceMMode1",	"VOICEMMODE1_DL1" },
+-	{ "SEC_MI2S_RX Voice Mixer",	"VoiceMMode1",	"VOICEMMODE1_DL1" },
+-	{ "TERT_MI2S_RX Voice Mixer",	"VoiceMMode1",	"VOICEMMODE1_DL1" },
+-	{ "QUAT_MI2S_RX Voice Mixer",	"VoiceMMode1",	"VOICEMMODE1_DL1" },
+-	{ "QUIN_MI2S_RX Voice Mixer",	"VoiceMMode1",	"VOICEMMODE1_DL1" },
+-	{ "SEN_MI2S_RX Voice Mixer",	"VoiceMMode1",	"VOICEMMODE1_DL1" },
+-
++	{ "SLIMBUS_7_RX Voice Mixer",	"CS-Voice",	"CS-VOICE_DL1" },
+ 	{ "PRI_MI2S_RX",		NULL,		"PRI_MI2S_RX Voice Mixer" },
+ 	{ "SEC_MI2S_RX",		NULL,		"SEC_MI2S_RX Voice Mixer" },
+ 	{ "TERT_MI2S_RX",		NULL,		"TERT_MI2S_RX Voice Mixer" },
+ 	{ "QUAT_MI2S_RX",		NULL,		"QUAT_MI2S_RX Voice Mixer" },
+ 	{ "QUIN_MI2S_RX",		NULL,		"QUIN_MI2S_RX Voice Mixer" },
+-	{ "SEN_MI2S_RX",		NULL,		"SEN_MI2S_RX Voice Mixer" },
++	{ "SLIMBUS_7_RX",		NULL,		"SLIMBUS_7_RX Voice Mixer" },
+ };
+ 
+ static unsigned int q6voice_reg_read(struct snd_soc_component *component,
+@@ -401,12 +278,85 @@ static int q6voice_reg_write(struct snd_soc_component *component,
+ 	return 0;
+ }
+ 
++/*
++ * "Voice Tx Capture Switch": off mutes the call's uplink in the DSP. A switch
++ * whose name ends in "Capture Switch", so that alsa-lib files it as a capture
++ * switch and a UCM profile can hand it to PipeWire as the capture mute
++ * (CaptureSwitch); any other name comes out as a playback switch and is
++ * ignored for capture.
++ */
++static int q6voice_tx_switch_get(struct snd_kcontrol *kcontrol,
++				 struct snd_ctl_elem_value *ucontrol)
++{
++	ucontrol->value.integer.value[0] = !q6voice_get_tx_mute();
++	return 0;
++}
++
++static int q6voice_tx_switch_put(struct snd_kcontrol *kcontrol,
++				 struct snd_ctl_elem_value *ucontrol)
++{
++	bool on = !!ucontrol->value.integer.value[0];
++
++	if (on == !q6voice_get_tx_mute())
++		return 0;
++
++	q6voice_set_tx_mute(!on);
++	return 1;
++}
++
++/*
++ * "Voice Calibration": which ACDB set the call's vocproc uses (q6voice cal_set).
++ * A UCM profile sets it from each device's EnableSequence, so that moving a
++ * call to the loudspeaker also moves it to the loudspeaker's calibration.
++ */
++static const char * const q6voice_cal_texts[] = {
++	"Handset", "Speaker", "Handset AEC", "Speaker AEC",
++};
++static const char * const q6voice_cal_sets[] = {
++	"handset", "speaker", "handset-aec", "speaker-aec",
++};
++static SOC_ENUM_SINGLE_EXT_DECL(q6voice_cal_enum, q6voice_cal_texts);
++
++static int q6voice_cal_get(struct snd_kcontrol *kcontrol,
++			   struct snd_ctl_elem_value *ucontrol)
++{
++	const char *set = q6voice_get_cal_set();
++	size_t len = strcspn(set, "\n");
++	unsigned int i;
++
++	ucontrol->value.enumerated.item[0] = 0;
++	for (i = 0; i < ARRAY_SIZE(q6voice_cal_sets); i++)
++		if (strlen(q6voice_cal_sets[i]) == len &&
++		    !strncmp(set, q6voice_cal_sets[i], len))
++			ucontrol->value.enumerated.item[0] = i;
++
++	return 0;
++}
++
++static int q6voice_cal_put(struct snd_kcontrol *kcontrol,
++			   struct snd_ctl_elem_value *ucontrol)
++{
++	unsigned int i = ucontrol->value.enumerated.item[0];
++
++	if (i >= ARRAY_SIZE(q6voice_cal_sets))
++		return -EINVAL;
++
++	return q6voice_set_cal_set(q6voice_cal_sets[i]);
++}
++
++static const struct snd_kcontrol_new q6voice_controls[] = {
++	SOC_SINGLE_BOOL_EXT("Voice Tx Capture Switch", 0,
++			    q6voice_tx_switch_get, q6voice_tx_switch_put),
++	SOC_ENUM_EXT("Voice Calibration", q6voice_cal_enum,
++		     q6voice_cal_get, q6voice_cal_put),
++};
++
+ static const struct snd_soc_component_driver q6voice_dai_component = {
+ 	.name = DRV_NAME,
+ 	.open = q6voice_dai_open,
++	.controls = q6voice_controls,
++	.num_controls = ARRAY_SIZE(q6voice_controls),
+ 
+-	.controls = q6voice_kcontrols,
+-	.num_controls = ARRAY_SIZE(q6voice_kcontrols),
+ 	.dapm_widgets = q6voice_dapm_widgets,
+ 	.num_dapm_widgets = ARRAY_SIZE(q6voice_dapm_widgets),
+ 	.dapm_routes = q6voice_dapm_routes,
+@@ -422,12 +372,8 @@ static int q6voice_dai_probe(struct platform_device *pdev)
+ {
+ 	struct device *dev = &pdev->dev;
+ 	struct q6voice *v;
+-	struct device_node *np = dev_of_node(dev);
+-	bool cvd_v2_3;
+-
+-	cvd_v2_3 = of_property_read_bool(np, "qcom,cvd-v2.3");
+ 
+-	v = q6voice_create(dev, cvd_v2_3);
++	v = q6voice_create(dev);
+ 	if (IS_ERR(v))
+ 		return PTR_ERR(v);
+ 
+diff --git a/sound/soc/qcom/qdsp6/q6voice.c b/sound/soc/qcom/qdsp6/q6voice.c
+index bb27cb7..5743acd 100644
+--- a/sound/soc/qcom/qdsp6/q6voice.c
++++ b/sound/soc/qcom/qdsp6/q6voice.c
+@@ -4,22 +4,63 @@
+ 
+ #include <linux/device.h>
+ #include <linux/module.h>
++#include <linux/moduleparam.h>
+ #include <linux/mutex.h>
+ #include <linux/slab.h>
+ #include <linux/spinlock.h>
++#include <linux/workqueue.h>
++#include <linux/dma-mapping.h>
++#include <linux/firmware.h>
++#include <linux/of.h>
++#include <linux/of_platform.h>
++#include <linux/platform_device.h>
+ #include "q6afe.h"
+ #include "q6cvp.h"
+ #include "q6cvs.h"
+ #include "q6mvm.h"
+ #include "q6voice-common.h"
+ 
+-#define VSS_IVOCPROC_TOPOLOGY_ID_NONE		0x00010F70
+-#define VSS_IVOCPROC_TOPOLOGY_ID_TX_SM_ECNS		0x00010F71
+-#define VSS_IVOCPROC_TOPOLOGY_ID_RX_DEFAULT		0x00010F77
++/*
++ * The RX volume step is looked up in an ACDB calibration table that nothing
++ * in this driver loads, so there is no way to know from source alone which
++ * value (if any) an uncalibrated profile accepts. Expose it as a module
++ * parameter rather than guessing a constant.
++ */
++static int rx_volume_step = 4;
++module_param(rx_volume_step, int, 0644);
++MODULE_PARM_DESC(rx_volume_step, "CVP RX volume step for voice calls");
++
++/*
++ * How a call that is already running moves to another device.
++ *
++ * Rebuilding only the vocproc (see q6voice_switch_device()) is what the vendor
++ * driver does, and on this phone it is not enough to go BACK to a Bluetooth
++ * headset: the first move onto the headset ports in a call carries audio, any
++ * later one comes back silent or with the uplink only, with every command
++ * acknowledged. That was measured on real calls, and it did not depend on
++ * what was done with the SCO link. The one thing a call start does that a
++ * move does not is create the whole passive session - MVM, CVS and vocproc -
++ * from scratch. With this set, a move tears the three sessions down and builds
++ * them again against the new ports. Writable, so that both ways can be
++ * compared between calls: /sys/module/q6voice/parameters/switch_full_session
++ */
++static bool switch_full_session = true;
++module_param(switch_full_session, bool, 0644);
++MODULE_PARM_DESC(switch_full_session,
++		 "rebuild MVM, CVS and vocproc (not only the vocproc) when a call changes device");
+ 
+ struct q6voice_path_runtime {
+ 	struct q6voice_session *sessions[Q6VOICE_SERVICE_COUNT];
+ 	unsigned int started;
++	/* The ports the live vocproc was built with, to spot a device change. */
++	int cvp_tx_port, cvp_rx_port;
++	/* One forced repeat of the rebuild is pending (see the rekick note). */
++	bool rekick;
++	/* Vendor calibration mapped into the DSP for this call, and what is registered */
++	struct q6voice_cal *cal;
++	bool cvs_cal, cvp_cal;
++	/* The calibration set changed during the call: rebuild with the new one. */
++	bool cal_change;
+ };
+ 
+ struct q6voice_path {
+@@ -27,44 +68,659 @@ struct q6voice_path {
+ 
+ 	enum q6voice_path_type type;
+ 	int tx_port, rx_port;
+-	u32 tx_topo, rx_topo;
+ 	/* Serialize access to voice path session */
+ 	struct mutex lock;
+ 	struct q6voice_path_runtime *runtime;
++	/* Rebuilds the vocproc when the call is moved to another device. */
++	struct delayed_work switch_work;
+ };
+ 
++/*
++ * The one live instance, so the record trigger below can reach the session.
++ * Only ever set from probe/remove.
++ */
++static struct q6voice *q6voice_live;
++
++/* Defined next to q6voice_set_port, which is what schedules it. */
++static void q6voice_switch_device(struct work_struct *work);
++
+ struct q6voice {
+ 	struct device *dev;
+-	bool cvd_v2_3;
+ 	struct q6voice_path paths[Q6VOICE_PATH_COUNT];
+ };
+ 
+-static inline struct q6voice_session *session_create(enum q6voice_path_type type,
+-						     int tx_port, int rx_port,
+-						     u32 tx_topo, u32 rx_topo)
++/*
++ * Whether to copy the call to the pseudo ports at setup. On by default: it
++ * costs nothing when nobody reads them, and it is what lets userspace record
++ * a call or bridge it to a Bluetooth headset.
++ */
++/*
++ * Off by default: arming the taps during a live call was seen to take the
++ * uplink away from the modem - the far end stopped hearing anything the
++ * moment the command went in - so this must not be on until the mechanism
++ * is understood.
++ */
++static bool incall_taps;
++module_param(incall_taps, bool, 0644);
++MODULE_PARM_DESC(incall_taps, "copy call audio to the record/playback pseudo ports");
++
++/*
++ * Trigger the record taps by hand, to test WHEN they have to be issued.
++ * The vendor stack does not arm them while setting the call up: its routing
++ * driver calls the equivalent when the capture front-end starts, which is a
++ * different moment entirely. Writing 1 here reproduces that order without
++ * wiring the whole path first.
++ */
++static int record_dirs = 1;	/* downlink only by default: the safe one */
++
++/*
++ * Vendor-faithful in-call record trigger, called from the routing driver
++ * when the mixer route to a record port is toggled. Which direction gets
++ * tapped follows from WHICH port is routed - downlink for VOICE_RECORD_RX,
++ * uplink for VOICE_RECORD_TX, both when both are - with the same flag
++ * machine the vendor stack keeps per session (voc_start_record()).
++ */
++static struct {
++	bool ul, dl;
++} q6voice_rec_state;
++
++int q6voice_incall_record_route(bool tx_port, bool set)
+ {
+-	return q6cvp_session_create(type, tx_port, rx_port, tx_topo, rx_topo);
++	struct q6voice *v = q6voice_live;
++	struct q6voice_path *p;
++	struct q6voice_session *cvs;
++	int ret = 0, i;
++
++	if (!v)
++		return 0;	/* no voice driver, nothing to do */
++
++	for (i = 0; i < Q6VOICE_PATH_COUNT; i++) {
++		p = &v->paths[i];
++		mutex_lock(&p->lock);
++		if (!p->runtime || !p->runtime->sessions[Q6VOICE_SERVICE_CVS]) {
++			mutex_unlock(&p->lock);
++			continue;
++		}
++		cvs = p->runtime->sessions[Q6VOICE_SERVICE_CVS];
++
++		if (set) {
++			if (q6voice_rec_state.ul && q6voice_rec_state.dl) {
++				mutex_unlock(&p->lock);
++				continue;	/* already recording both */
++			}
++			if (tx_port)
++				q6voice_rec_state.ul = true;
++			else
++				q6voice_rec_state.dl = true;
++			/* going from one direction to both needs a restart */
++			if (q6voice_rec_state.ul && q6voice_rec_state.dl)
++				q6cvs_stop_record(cvs);
++		} else {
++			if (!q6voice_rec_state.ul && !q6voice_rec_state.dl) {
++				mutex_unlock(&p->lock);
++				continue;	/* nothing running */
++			}
++			if (tx_port)
++				q6voice_rec_state.ul = false;
++			else
++				q6voice_rec_state.dl = false;
++			q6cvs_stop_record(cvs);
++		}
++
++		if (q6voice_rec_state.ul || q6voice_rec_state.dl)
++			ret = q6cvs_start_record(cvs, q6voice_rec_state.dl,
++						 q6voice_rec_state.ul);
++		dev_info(v->dev,
++			 "in-call record route %s %s -> taps dl=%d ul=%d: %d\n",
++			 tx_port ? "uplink" : "downlink", set ? "on" : "off",
++			 q6voice_rec_state.dl, q6voice_rec_state.ul, ret);
++		mutex_unlock(&p->lock);
++		return ret;
++	}
++
++	/* no active call: remember nothing, the route alone is harmless */
++	return 0;
+ }
++EXPORT_SYMBOL_GPL(q6voice_incall_record_route);
++
++/**
++ * q6voice_incall_playback_route() - feed the far end from a CPU stream
++ * @set: whether the injection port just got routed or unrouted
++ *
++ * The mirror image of the record taps: anything played to pseudo port 0x8005
++ * is mixed into the uplink, which is how a headset's microphone can reach the
++ * other party without the modem ever seeing the CPU.
++ */
++int q6voice_incall_playback_route(bool set)
++{
++	struct q6voice *v = q6voice_live;
++	struct q6voice_path *p;
++	struct q6voice_session *cvs;
++	int ret = 0, i;
++
++	if (!v)
++		return 0;
+ 
+-static struct q6voice_session *session_create_v3(enum q6voice_path_type type,
+-						 int tx_port, int rx_port,
+-						 u32 tx_topo, u32 rx_topo)
++	for (i = 0; i < Q6VOICE_PATH_COUNT; i++) {
++		p = &v->paths[i];
++		mutex_lock(&p->lock);
++		if (!p->runtime || !p->runtime->sessions[Q6VOICE_SERVICE_CVS]) {
++			mutex_unlock(&p->lock);
++			continue;
++		}
++		cvs = p->runtime->sessions[Q6VOICE_SERVICE_CVS];
++
++		ret = set ? q6cvs_start_playback(cvs) : q6cvs_stop_playback(cvs);
++		dev_info(v->dev, "in-call playback route %s: %d\n",
++			 set ? "on" : "off", ret);
++		mutex_unlock(&p->lock);
++		return ret;
++	}
++
++	return 0;
++}
++EXPORT_SYMBOL_GPL(q6voice_incall_playback_route);
++
++/*
++ * Uplink mute, the way the vendor stack does it: VSS_IVOLUME_CMD_MUTE_V2 on
++ * the voice stream. The microphone's analogue gain at its minimum, which is
++ * what the call profile used for mute, still let the room through at about
++ * -29 dB (measured on a POCO X3 NFC with a tone played into a call). Kept
++ * across calls and applied when a call is set up.
++ */
++static bool q6voice_tx_muted;
++
++int q6voice_set_tx_mute(bool mute)
+ {
+-	struct q6voice_session *cvp;
++	struct q6voice *v = q6voice_live;
++	struct q6voice_path *p;
++	int ret = 0, i;
+ 
+-	cvp = q6cvp_session_create_v3(type, tx_port, rx_port, tx_topo, rx_topo);
+-	if (cvp == NULL)
++	q6voice_tx_muted = mute;
++	if (!v)
++		return 0;
++
++	for (i = 0; i < Q6VOICE_PATH_COUNT; i++) {
++		p = &v->paths[i];
++		mutex_lock(&p->lock);
++		if (p->runtime && p->runtime->started == 3 &&
++		    p->runtime->sessions[Q6VOICE_SERVICE_CVS])
++			ret = q6cvs_mute(p->runtime->sessions[Q6VOICE_SERVICE_CVS],
++					 0 /* TX */, mute);
++		mutex_unlock(&p->lock);
++	}
++
++	return ret;
++}
++EXPORT_SYMBOL_GPL(q6voice_set_tx_mute);
++
++bool q6voice_get_tx_mute(void)
++{
++	return q6voice_tx_muted;
++}
++EXPORT_SYMBOL_GPL(q6voice_get_tx_mute);
++
++static int q6voice_record_now_set(const char *val, const struct kernel_param *kp)
++{
++	struct q6voice *v = q6voice_live;
++	struct q6voice_path *p;
++	int ret, i, want;
++
++	if (!v)
++		return -ENODEV;
++
++	if (!kstrtoint(val, 0, &want) && want > 0 && want <= 3)
++		record_dirs = want;
++
++	for (i = 0; i < Q6VOICE_PATH_COUNT; i++) {
++		p = &v->paths[i];
++		mutex_lock(&p->lock);
++		if (p->runtime && p->runtime->sessions[Q6VOICE_SERVICE_CVS]) {
++			/*
++			 * Which directions to tap comes from the value written:
++			 * 1 = downlink only, 2 = uplink only, 3 = both. Tapping
++			 * the uplink has been seen to take it away from the
++			 * modem, so being able to ask for just the downlink is
++			 * how that gets pinned down.
++			 */
++			bool rx = record_dirs & 1, tx = record_dirs & 2;
++
++			ret = q6cvs_start_record(p->runtime->sessions[Q6VOICE_SERVICE_CVS],
++						 rx, tx);
++			dev_info(v->dev, "record taps started by hand (rx=%d tx=%d): %d\n",
++				 rx, tx, ret);
++			mutex_unlock(&p->lock);
++			return 0;
++		}
++		mutex_unlock(&p->lock);
++	}
++
++	dev_info(v->dev, "no active voice session to record\n");
++	return -ENODEV;
++}
++
++static const struct kernel_param_ops q6voice_record_now_ops = {
++	.set = q6voice_record_now_set,
++};
++module_param_cb(record_now, &q6voice_record_now_ops, NULL, 0200);
++MODULE_PARM_DESC(record_now, "write 1 while a call is up to arm the record taps");
++module_param(record_dirs, int, 0644);
++MODULE_PARM_DESC(record_dirs, "which directions to tap: 1 downlink, 2 uplink, 3 both");
++
++/*
++ * Vendor vocproc setup, step by step (/sys/module/q6voice/parameters/vendor_steps,
++ * read when a vocproc is built). All off by default, which is what mainline did.
++ *
++ * The vendor's voice topologies (custom, registered with q6core custom_topologies;
++ * select them with q6cvp tx_topology/rx_topology and create_v3) need what the
++ * downstream voice_setup_vocproc() does between creating the vocproc and enabling
++ * it: channel info, a topology commit and the ACDB calibration. Media format goes
++ * after the attach. Each step logs what the DSP answered, and none of them stops
++ * the call. The Bluetooth headset path is left alone: its calibration was not
++ * captured and it uses the standard topologies.
++ */
++#define Q6VOICE_VENDOR_CHANNEL_INFO	BIT(0)
++#define Q6VOICE_VENDOR_TOPOLOGY_COMMIT	BIT(1)
++#define Q6VOICE_VENDOR_CALIBRATION	BIT(2)
++#define Q6VOICE_VENDOR_MEDIA_FORMAT	BIT(3)
++
++static uint vendor_steps;
++module_param(vendor_steps, uint, 0644);
++MODULE_PARM_DESC(vendor_steps,
++		 "vendor vocproc setup: 1 channel info, 2 topology commit, 4 calibration, 8 media format");
++
++/* Which calibration set: firmware qcom/sm7150/xiaomi/surya/voice-<cal_set>-*.bin */
++static char cal_set[32] = "handset";
++module_param_string(cal_set, cal_set, sizeof(cal_set), 0644);
++MODULE_PARM_DESC(cal_set, "voice calibration set (handset, speaker, handset-aec, speaker-aec)");
++
++/*
++ * The ACDB marks its tables per-vocoder (cal_hdr.version & 0x10000), and then
++ * downstream registers them with the STATIC/DYNAMIC opcodes instead of V2.
++ */
++static bool per_vocoder_cal = true;
++module_param(per_vocoder_cal, bool, 0644);
++MODULE_PARM_DESC(per_vocoder_cal, "register calibration with the per-vocoder STATIC/DYNAMIC opcodes");
++
++/* The vocproc sample rate the ACDB static tables were made for (48 kHz here) */
++static uint vendor_sample_rate = 48000;
++module_param(vendor_sample_rate, uint, 0644);
++MODULE_PARM_DESC(vendor_sample_rate, "sample rate sent with the endpoint media format");
++
++#define Q6VOICE_CAL_DIR				"qcom/sm7150/xiaomi/surya/"
++#define Q6VOICE_MAX_COL_INFO_SIZE		324
++#define Q6VOICE_PCM_CHANNEL_FC			3
++
++#define VSS_PARAM_VOCPROC_TX_CHANNEL_INFO	0x0001328E
++#define VSS_PARAM_VOCPROC_RX_CHANNEL_INFO	0x0001328F
++#define VSS_PARAM_VOCPROC_EC_REF_CHANNEL_INFO	0x00013290
++#define VSS_PARAM_TX_PORT_ENDPOINT_MEDIA_INFO	0x00013253
++#define VSS_PARAM_RX_PORT_ENDPOINT_MEDIA_INFO	0x00013254
++
++#define VSS_ISTREAM_CMD_REGISTER_CALIBRATION_DATA_V2		0x00011369
++#define VSS_ISTREAM_CMD_DEREGISTER_CALIBRATION_DATA		0x0001127A
++#define VSS_ISTREAM_CMD_REGISTER_STATIC_CALIBRATION_DATA	0x0001307D
++#define VSS_ISTREAM_CMD_DEREGISTER_STATIC_CALIBRATION_DATA	0x0001307E
++#define VSS_IVOCPROC_CMD_DEREGISTER_DEVICE_CONFIG		0x00011372
++#define VSS_IVOCPROC_CMD_REGISTER_CALIBRATION_DATA_V2		0x00011373
++#define VSS_IVOCPROC_CMD_DEREGISTER_CALIBRATION_DATA		0x00011276
++#define VSS_IVOCPROC_CMD_REGISTER_VOL_CALIBRATION_DATA		0x00011374
++#define VSS_IVOCPROC_CMD_DEREGISTER_VOL_CALIBRATION_DATA	0x00011375
++#define VSS_IVOCPROC_CMD_REGISTER_STATIC_CALIBRATION_DATA	0x00013079
++#define VSS_IVOCPROC_CMD_DEREGISTER_STATIC_CALIBRATION_DATA	0x0001307A
++#define VSS_IVOCPROC_CMD_REGISTER_DYNAMIC_CALIBRATION_DATA	0x0001307B
++#define VSS_IVOCPROC_CMD_DEREGISTER_DYNAMIC_CALIBRATION_DATA	0x0001307C
++
++#define AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_RX	0x400e
++#define AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_TX	0x400f
++
++enum { Q6VOICE_CAL_DEVCFG, Q6VOICE_CAL_STATIC, Q6VOICE_CAL_VOL,
++       Q6VOICE_CAL_STREAM, Q6VOICE_CAL_COUNT };
++static const char * const q6voice_cal_part[Q6VOICE_CAL_COUNT] = {
++	"devcfg", "static", "vol", "stream",
++};
++
++struct q6voice_cal_blob {
++	void *buf;
++	dma_addr_t dma;
++	size_t alloc, len;
++	u64 dsp;
++	u32 handle;
++	u8 col[Q6VOICE_MAX_COL_INFO_SIZE];
++	size_t col_len;
++};
++
++struct q6voice_cal {
++	struct device *dev;	/* the only audio node with an SMMU the DSP can reach */
++	int sid;
++	void *table;		/* vss_imemory_table_t, reused for every mapping */
++	dma_addr_t table_dma;
++	struct q6voice_cal_blob blob[Q6VOICE_CAL_COUNT];
++};
++
++static bool q6voice_path_is_bt(struct q6voice_path *p)
++{
++	return q6afe_get_port_id(p->tx_port) == AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_TX ||
++	       q6afe_get_port_id(p->rx_port) == AFE_PORT_ID_SLIMBUS_MULTI_CHAN_7_RX;
++}
++
++/*
++ * Same as q6asm-dai builds prtd->phys: the stream ID goes in the upper 32 bits.
++ * VSS_IMEMORY_CMD_MAP_PHYSICAL refused such an address (ADSP_EBADPARAM, with
++ * is_cached = 0) where it had taken a plain physical one; cal_sid=N leaves the
++ * stream ID out, to tell the two apart between calls.
++ */
++static bool cal_sid = true;
++module_param(cal_sid, bool, 0644);
++MODULE_PARM_DESC(cal_sid, "put the SMMU stream ID in the upper bits of voice calibration addresses");
++
++static u64 q6voice_dsp_addr(struct q6voice_cal *cal, dma_addr_t dma)
++{
++	return cal->sid < 0 || !cal_sid ? dma : dma | ((u64)cal->sid << 32);
++}
++
++static struct device *q6voice_find_dsp_dev(int *sid)
++{
++	struct of_phandle_args args;
++	struct platform_device *pdev;
++	struct device_node *np;
++
++	np = of_find_compatible_node(NULL, NULL, "qcom,q6asm-dais");
++	if (!np)
+ 		return NULL;
+ 
+-	q6cvp_send_channel_info(cvp, false);
+-	q6cvp_send_channel_info(cvp, true);
++	if (of_parse_phandle_with_fixed_args(np, "iommus", 1, 0, &args)) {
++		*sid = -1;
++	} else {
++		*sid = args.args[0] & 0xF;
++		of_node_put(args.np);
++	}
++
++	pdev = of_find_device_by_node(np);
++	of_node_put(np);
++
++	return pdev ? &pdev->dev : NULL;
++}
++
++/* Needs the MVM session still alive: the handles belong to it. */
++static void q6voice_cal_unload(struct q6voice_path *p)
++{
++	struct q6voice_session *mvm = p->runtime->sessions[Q6VOICE_SERVICE_MVM];
++	struct q6voice_cal *cal = p->runtime->cal;
++	int i, ret;
++
++	if (!cal)
++		return;
++
++	for (i = 0; i < Q6VOICE_CAL_COUNT; i++) {
++		struct q6voice_cal_blob *b = &cal->blob[i];
++
++		if (b->handle && mvm) {
++			ret = q6mvm_unmap_memory(mvm, b->handle);
++			if (ret)
++				dev_warn(p->v->dev, "unmap voice cal %s: %d\n",
++					 q6voice_cal_part[i], ret);
++		}
++		if (b->buf)
++			dma_free_coherent(cal->dev, b->alloc, b->buf, b->dma);
++	}
++	if (cal->table)
++		dma_free_coherent(cal->dev, PAGE_SIZE, cal->table, cal->table_dma);
++	if (cal->dev)
++		put_device(cal->dev);
++
++	kfree(cal);
++	p->runtime->cal = NULL;
++	p->runtime->cvs_cal = false;
++	p->runtime->cvp_cal = false;
++}
++
++static int q6voice_cal_load(struct q6voice_path *p)
++{
++	struct q6voice_session *mvm = p->runtime->sessions[Q6VOICE_SERVICE_MVM];
++	struct device *dev = p->v->dev;
++	const struct firmware *fw;
++	struct q6voice_cal *cal;
++	/* a sysfs write keeps its trailing newline in a string parameter */
++	int set_len = strcspn(cal_set, "\n");
++	char name[96];
++	int i, ret;
++
++	if (p->runtime->cal)
++		return 0;
++	if (!mvm)
++		return -ENODEV;
++
++	cal = kzalloc(sizeof(*cal), GFP_KERNEL);
++	if (!cal)
++		return -ENOMEM;
++	p->runtime->cal = cal;
++
++	cal->dev = q6voice_find_dsp_dev(&cal->sid);
++	if (!cal->dev) {
++		ret = -ENODEV;
++		goto err;
++	}
++
++	/* page-sized: MAP_PHYSICAL refuses a table that is not page aligned */
++	cal->table = dma_alloc_coherent(cal->dev, PAGE_SIZE, &cal->table_dma,
++					GFP_KERNEL);
++	if (!cal->table) {
++		ret = -ENOMEM;
++		goto err;
++	}
++
++	for (i = 0; i < Q6VOICE_CAL_COUNT; i++) {
++		struct q6voice_cal_blob *b = &cal->blob[i];
++		u32 *t = cal->table;
++
++		snprintf(name, sizeof(name), Q6VOICE_CAL_DIR "voice-%.*s-%s.bin",
++			 set_len, cal_set, q6voice_cal_part[i]);
++		ret = request_firmware(&fw, name, dev);
++		if (ret)
++			goto err;
++
++		b->len = fw->size;
++		b->alloc = PAGE_ALIGN(fw->size);
++		b->buf = dma_alloc_coherent(cal->dev, b->alloc, &b->dma, GFP_KERNEL);
++		if (!b->buf) {
++			release_firmware(fw);
++			ret = -ENOMEM;
++			goto err;
++		}
++		memcpy(b->buf, fw->data, fw->size);
++		release_firmware(fw);
++		b->dsp = q6voice_dsp_addr(cal, b->dma);
++
++		if (i != Q6VOICE_CAL_DEVCFG) {
++			snprintf(name, sizeof(name),
++				 Q6VOICE_CAL_DIR "voice-%.*s-%s-col.bin",
++				 set_len, cal_set, q6voice_cal_part[i]);
++			ret = request_firmware(&fw, name, dev);
++			if (ret)
++				goto err;
++			b->col_len = min_t(size_t, fw->size, sizeof(b->col));
++			memcpy(b->col, fw->data, b->col_len);
++			release_firmware(fw);
++		}
++
++		/* vss_imemory_table_t: no next table, one block */
++		memset(cal->table, 0, 6 * sizeof(u32));
++		t[3] = lower_32_bits(b->dsp);
++		t[4] = upper_32_bits(b->dsp);
++		t[5] = b->alloc;
++
++		ret = q6mvm_map_memory(mvm, q6voice_dsp_addr(cal, cal->table_dma),
++				       6 * sizeof(u32), &b->handle);
++		dev_info(dev, "voice cal %s-%s: %zu bytes at %#llx, handle %#x: %d\n",
++			 cal_set, q6voice_cal_part[i], b->len, b->dsp, b->handle, ret);
++		if (ret)
++			goto err;
++	}
++
++	return 0;
++
++err:
++	dev_err(dev, "voice calibration %s not loaded: %d\n", cal_set, ret);
++	q6voice_cal_unload(p);
++	return ret;
++}
++
++static void q6voice_cal_register(struct q6voice_path *p)
++{
++	struct q6voice_session *cvs = p->runtime->sessions[Q6VOICE_SERVICE_CVS];
++	struct q6voice_session *cvp = p->runtime->sessions[Q6VOICE_SERVICE_CVP];
++	struct q6voice_cal *cal = p->runtime->cal;
++	struct device *dev = p->v->dev;
++	struct q6voice_cal_blob *b;
++	int ret;
++
++	if (!cal || !cvp)
++		return;
++
++	if (cvs && !p->runtime->cvs_cal) {
++		b = &cal->blob[Q6VOICE_CAL_STREAM];
++		ret = q6cvs_register_cal(cvs, per_vocoder_cal ?
++					 VSS_ISTREAM_CMD_REGISTER_STATIC_CALIBRATION_DATA :
++					 VSS_ISTREAM_CMD_REGISTER_CALIBRATION_DATA_V2,
++					 b->handle, b->dsp, b->len, b->col, b->col_len);
++		dev_info(dev, "register stream calibration: %d\n", ret);
++		p->runtime->cvs_cal = !ret;
++	}
++
++	b = &cal->blob[Q6VOICE_CAL_DEVCFG];
++	ret = q6cvp_register_dev_cfg(cvp, b->handle, b->dsp, b->len);
++	dev_info(dev, "register vocproc device config: %d\n", ret);
++
++	b = &cal->blob[Q6VOICE_CAL_STATIC];
++	ret = q6cvp_register_cal(cvp, per_vocoder_cal ?
++				 VSS_IVOCPROC_CMD_REGISTER_STATIC_CALIBRATION_DATA :
++				 VSS_IVOCPROC_CMD_REGISTER_CALIBRATION_DATA_V2,
++				 b->handle, b->dsp, b->len, b->col, b->col_len);
++	dev_info(dev, "register vocproc static calibration: %d\n", ret);
++
++	b = &cal->blob[Q6VOICE_CAL_VOL];
++	ret = q6cvp_register_cal(cvp, per_vocoder_cal ?
++				 VSS_IVOCPROC_CMD_REGISTER_DYNAMIC_CALIBRATION_DATA :
++				 VSS_IVOCPROC_CMD_REGISTER_VOL_CALIBRATION_DATA,
++				 b->handle, b->dsp, b->len, b->col, b->col_len);
++	dev_info(dev, "register vocproc volume calibration: %d\n", ret);
++
++	p->runtime->cvp_cal = true;
++}
+ 
+-	q6cvp_send_media_format(cvp, rx_port, false);
+-	q6cvp_send_media_format(cvp, tx_port, true);
++/* In the downstream order: volume, static, device config (and the stream last) */
++static void q6voice_cal_deregister_cvp(struct q6voice_path *p,
++				       struct q6voice_session *cvp)
++{
++	if (!p->runtime->cvp_cal || !cvp)
++		return;
++
++	q6cvp_deregister(cvp, per_vocoder_cal ?
++			 VSS_IVOCPROC_CMD_DEREGISTER_DYNAMIC_CALIBRATION_DATA :
++			 VSS_IVOCPROC_CMD_DEREGISTER_VOL_CALIBRATION_DATA);
++	q6cvp_deregister(cvp, per_vocoder_cal ?
++			 VSS_IVOCPROC_CMD_DEREGISTER_STATIC_CALIBRATION_DATA :
++			 VSS_IVOCPROC_CMD_DEREGISTER_CALIBRATION_DATA);
++	q6cvp_deregister(cvp, VSS_IVOCPROC_CMD_DEREGISTER_DEVICE_CONFIG);
++	p->runtime->cvp_cal = false;
++}
+ 
+-	q6cvp_topology_commit(cvp);
++static void q6voice_cal_deregister(struct q6voice_path *p)
++{
++	struct q6voice_session *cvs = p->runtime->sessions[Q6VOICE_SERVICE_CVS];
++
++	q6voice_cal_deregister_cvp(p, p->runtime->sessions[Q6VOICE_SERVICE_CVP]);
++
++	if (p->runtime->cvs_cal && cvs)
++		q6cvs_deregister_cal(cvs, per_vocoder_cal ?
++				     VSS_ISTREAM_CMD_DEREGISTER_STATIC_CALIBRATION_DATA :
++				     VSS_ISTREAM_CMD_DEREGISTER_CALIBRATION_DATA);
++	p->runtime->cvs_cal = false;
++}
+ 
+-	return cvp;
++#define Q6VOICE_PCM_CHANNEL_FL			1
++#define Q6VOICE_PCM_CHANNEL_FR			2
++
++/*
++ * How many channels the vocproc is told its endpoints carry. This phone's ACDB
++ * describes its voice devices as mono (one channel, FC) and the vendor audio
++ * HAL sets the back ends to match, but this machine driver runs every
++ * non-Bluetooth back end, the TX codec DMA and tertiary MI2S ports among them,
++ * at two channels. With the mono figures the DSP fails the commit of the
++ * SMECNS V2 topologies; these let two channels (FL, FR) be tried between calls.
++ */
++static uint vendor_rx_channels = 1;
++module_param(vendor_rx_channels, uint, 0644);
++MODULE_PARM_DESC(vendor_rx_channels,
++		 "channels announced for the vocproc Rx endpoint and echo reference (1 or 2)");
++
++static uint vendor_tx_channels = 1;
++module_param(vendor_tx_channels, uint, 0644);
++MODULE_PARM_DESC(vendor_tx_channels, "channels announced for the vocproc Tx endpoint (1 or 2)");
++
++static u32 q6voice_vendor_map(uint channels, u8 *map)
++{
++	if (channels >= 2) {
++		map[0] = Q6VOICE_PCM_CHANNEL_FL;
++		map[1] = Q6VOICE_PCM_CHANNEL_FR;
++		return 2;
++	}
++	map[0] = Q6VOICE_PCM_CHANNEL_FC;
++	return 1;
++}
++
++/*
++ * Between creating a vocproc and enabling it, in voice_setup_vocproc()'s order:
++ * channel info, then the endpoint media format (CVD 2.3, voice_send_cvp_media_fmt_info_cmd()),
++ * then the topology commit, then the calibration. With the media format sent after the attach
++ * instead, the DSP failed the commit of the vendor's Tx topology (ADSP_EFAILED).
++ */
++static void q6voice_vendor_setup(struct q6voice_path *p, struct q6voice_session *cvp)
++{
++	struct device *dev = p->v->dev;
++	u8 rx_map[2], tx_map[2];
++	u32 rx_ch, tx_ch;
++	int ret;
++
++	if (!vendor_steps || q6voice_path_is_bt(p))
++		return;
++
++	rx_ch = q6voice_vendor_map(vendor_rx_channels, rx_map);
++	tx_ch = q6voice_vendor_map(vendor_tx_channels, tx_map);
++
++	if (vendor_steps & Q6VOICE_VENDOR_CHANNEL_INFO) {
++		ret = q6cvp_set_channel_info(cvp, VSS_PARAM_VOCPROC_RX_CHANNEL_INFO,
++					     rx_ch, 16, rx_map);
++		dev_info(dev, "vocproc rx channel info (%u ch): %d\n", rx_ch, ret);
++		ret = q6cvp_set_channel_info(cvp, VSS_PARAM_VOCPROC_TX_CHANNEL_INFO,
++					     tx_ch, 16, tx_map);
++		dev_info(dev, "vocproc tx channel info (%u ch): %d\n", tx_ch, ret);
++		ret = q6cvp_set_channel_info(cvp, VSS_PARAM_VOCPROC_EC_REF_CHANNEL_INFO,
++					     rx_ch, 16, rx_map);
++		dev_info(dev, "vocproc ec ref channel info (%u ch): %d\n", rx_ch, ret);
++	}
++
++	if (vendor_steps & Q6VOICE_VENDOR_MEDIA_FORMAT) {
++		ret = q6cvp_set_endpoint_media_format(cvp, VSS_PARAM_RX_PORT_ENDPOINT_MEDIA_INFO,
++						      q6afe_get_port_id(p->rx_port), rx_ch, 16,
++						      vendor_sample_rate, rx_map);
++		dev_info(dev, "vocproc rx endpoint media format: %d\n", ret);
++		ret = q6cvp_set_endpoint_media_format(cvp, VSS_PARAM_TX_PORT_ENDPOINT_MEDIA_INFO,
++						      q6afe_get_port_id(p->tx_port), tx_ch, 16,
++						      vendor_sample_rate, tx_map);
++		dev_info(dev, "vocproc tx endpoint media format: %d\n", ret);
++	}
++
++	if (vendor_steps & Q6VOICE_VENDOR_TOPOLOGY_COMMIT) {
++		ret = q6cvp_topology_commit(cvp);
++		dev_info(dev, "vocproc topology commit: %d\n", ret);
++	}
++
++	if (vendor_steps & Q6VOICE_VENDOR_CALIBRATION) {
++		if (!q6voice_cal_load(p))
++			q6voice_cal_register(p);
++	}
+ }
+ 
+ static int q6voice_path_start(struct q6voice_path *p)
+@@ -83,22 +739,37 @@ static int q6voice_path_start(struct q6voice_path *p)
+ 		p->runtime->sessions[Q6VOICE_SERVICE_MVM] = mvm;
+ 	}
+ 
++	/*
++	 * The downstream driver creates a matching passive CVS session (same
++	 * name as the MVM) for CS calls too, but never attaches it with
++	 * ATTACH_STREAM: that command only appears on its VoIP path. For a CS
++	 * call the DSP must be pairing the AP's passive MVM/CVS with the
++	 * modem's own full-control session by session name, not by an
++	 * explicit attach from here.
++	 */
++	if (!p->runtime->sessions[Q6VOICE_SERVICE_CVS]) {
++		struct q6voice_session *cvs = q6cvs_session_create(p->type);
++
++		if (IS_ERR(cvs))
++			return PTR_ERR(cvs);
++		p->runtime->sessions[Q6VOICE_SERVICE_CVS] = cvs;
++	}
++
+ 	cvp = p->runtime->sessions[Q6VOICE_SERVICE_CVP];
+ 	if (!cvp) {
+-		if (p->v->cvd_v2_3)
+-			cvp = session_create_v3(p->type,
+-						q6afe_get_port_id(p->tx_port),
+-						q6afe_get_port_id(p->rx_port),
+-						p->tx_topo, p->rx_topo);
+-		else
+-			cvp = session_create(p->type,
+-					     q6afe_get_port_id(p->tx_port),
+-					     q6afe_get_port_id(p->rx_port),
+-					     p->tx_topo, p->rx_topo);
+-
++		dev_info(dev, "creating cvp: tx_port=%d (afe %d) rx_port=%d (afe %d)\n",
++			 p->tx_port, q6afe_get_port_id(p->tx_port),
++			 p->rx_port, q6afe_get_port_id(p->rx_port));
++		cvp = q6cvp_session_create(p->type,
++					   q6afe_get_port_id(p->tx_port),
++					   q6afe_get_port_id(p->rx_port));
+ 		if (IS_ERR(cvp))
+ 			return PTR_ERR(cvp);
+ 		p->runtime->sessions[Q6VOICE_SERVICE_CVP] = cvp;
++		p->runtime->cvp_tx_port = p->tx_port;
++		p->runtime->cvp_rx_port = p->rx_port;
++
++		q6voice_vendor_setup(p, cvp);
+ 	}
+ 
+ 	ret = q6cvp_enable(cvp, true);
+@@ -113,12 +784,66 @@ static int q6voice_path_start(struct q6voice_path *p)
+ 		goto attach_err;
+ 	}
+ 
++	/*
++	 * Mirrors the downstream's voice_send_vol_step_cmd() /
++	 * voice_send_stream_mute_cmd() between vocproc attach and MVM start.
++	 * Both are best-effort like downstream: it logs and carries on if
++	 * either fails, it does not abort the call. The volume step needs an
++	 * ACDB calibration table to resolve against, which nothing here
++	 * loads, so on an uncalibrated profile it is expected to fail; the
++	 * unmute does not depend on calibration and is expected to succeed.
++	 */
++	ret = q6cvp_set_rx_volume(cvp, rx_volume_step);
++	if (ret)
++		dev_dbg(dev, "rx volume step %d not applied: %d\n", rx_volume_step, ret);
++
++	ret = q6cvs_mute(p->runtime->sessions[Q6VOICE_SERVICE_CVS], 0 /* TX */,
++			 q6voice_tx_muted);
++	if (ret)
++		dev_dbg(dev, "tx %smute not applied: %d\n",
++			q6voice_tx_muted ? "" : "un", ret);
++
+ 	ret = q6mvm_start(mvm, true);
+ 	if (ret) {
+ 		dev_err(dev, "failed to start voice: %d\n", ret);
+ 		goto start_err;
+ 	}
+ 
++	/*
++	 * Make the conversation reachable from the CPU. Without this the call
++	 * exists only between the modem and the DSP, so nothing can record it
++	 * or carry it anywhere else - a Bluetooth headset included, since the
++	 * headset's own link is driven by the CPU.
++	 *
++	 * Best effort on purpose: a DSP that refuses the taps must not stop a
++	 * call that is otherwise working.
++	 */
++	if (incall_taps) {
++		struct q6voice_session *cvs =
++			p->runtime->sessions[Q6VOICE_SERVICE_CVS];
++
++		/*
++		 * Playback before recording, the order the vendor driver uses
++		 * when it brings these up as part of starting a call.
++		 */
++		ret = q6cvs_start_playback(cvs);
++		if (ret)
++			dev_dbg(dev, "in-call playback not started: %d\n", ret);
++
++		/*
++		 * Which directions to tap comes from record_dirs (1 = the far
++		 * end, 2 = the microphone, 3 = both). Tapping the microphone
++		 * takes it away from the modem instead of copying it, so the
++		 * default is the far end alone.
++		 */
++		if (record_dirs)
++			ret = q6cvs_start_record(cvs, record_dirs & 1,
++						 record_dirs & 2);
++		if (ret)
++			dev_dbg(dev, "in-call record taps not started: %d\n", ret);
++		ret = 0;
++	}
++
+ 	return ret;
+ 
+ start_err:
+@@ -177,17 +902,32 @@ static void q6voice_path_stop(struct q6voice_path *p)
+ 
+ 	dev_dbg(dev, "stop path %d\n", p->type);
+ 
+-	ret = q6mvm_start(mvm, false);
+-	if (ret)
+-		dev_err(dev, "failed to stop voice: %d\n", ret);
++	/*
++	 * Either session can be missing here: a device move whose rebuild
++	 * failed - the DSP had just crashed underneath it - leaves the path
++	 * without a vocproc, and the call is still torn down later, when
++	 * userspace closes the PCM. q6mvm_attach() dereferencing that NULL
++	 * vocproc was a kernel oops, and with the panic after it a hung phone.
++	 */
++	if (mvm) {
++		ret = q6mvm_start(mvm, false);
++		if (ret)
++			dev_err(dev, "failed to stop voice: %d\n", ret);
++	}
+ 
+-	ret = q6mvm_attach(mvm, cvp, false);
+-	if (ret)
+-		dev_err(dev, "failed to detach cvp from mvm: %d\n", ret);
++	if (mvm && cvp) {
++		ret = q6mvm_attach(mvm, cvp, false);
++		if (ret)
++			dev_err(dev, "failed to detach cvp from mvm: %d\n", ret);
++	}
+ 
+-	ret = q6cvp_enable(cvp, false);
+-	if (ret)
+-		dev_err(dev, "failed to disable cvp: %d\n", ret);
++	if (cvp) {
++		ret = q6cvp_enable(cvp, false);
++		if (ret)
++			dev_err(dev, "failed to disable cvp: %d\n", ret);
++	}
++
++	q6voice_cal_deregister(p);
+ }
+ 
+ static void q6voice_path_destroy(struct q6voice_path *p)
+@@ -195,6 +935,16 @@ static void q6voice_path_destroy(struct q6voice_path *p)
+ 	struct q6voice_path_runtime *runtime = p->runtime;
+ 	enum q6voice_service_type svc;
+ 
++	/*
++	 * Not _sync: this runs under p->lock and the work takes it too.
++	 * Clearing the runtime below is what makes a work that already
++	 * started do nothing.
++	 */
++	cancel_delayed_work(&p->switch_work);
++
++	/* before the sessions go: the calibration handles belong to the MVM */
++	q6voice_cal_unload(p);
++
+ 	for (svc = 0; svc < Q6VOICE_SERVICE_COUNT; ++svc) {
+ 		if (runtime->sessions[svc])
+ 			q6voice_session_release(runtime->sessions[svc]);
+@@ -232,6 +982,9 @@ static void q6voice_free(void *data)
+ 	struct q6voice *v = data;
+ 	enum q6voice_path_type path;
+ 
++	if (q6voice_live == v)
++		q6voice_live = NULL;
++
+ 	for (path = 0; path < Q6VOICE_PATH_COUNT; ++path) {
+ 		struct q6voice_path *p = &v->paths[path];
+ 
+@@ -250,7 +1003,7 @@ static void q6voice_free(void *data)
+ 	}
+ }
+ 
+-struct q6voice *q6voice_create(struct device *dev, bool cvd_v2_3)
++struct q6voice *q6voice_create(struct device *dev)
+ {
+ 	struct q6voice *v;
+ 	enum q6voice_path_type path;
+@@ -261,22 +1014,22 @@ struct q6voice *q6voice_create(struct device *dev, bool cvd_v2_3)
+ 		return ERR_PTR(-ENOMEM);
+ 
+ 	v->dev = dev;
+-	v->cvd_v2_3 = cvd_v2_3;
+ 
+ 	for (path = 0; path < Q6VOICE_PATH_COUNT; ++path) {
+ 		struct q6voice_path *p = &v->paths[path];
+ 
+ 		p->v = v;
+ 		p->type = path;
+-		p->tx_topo = VSS_IVOCPROC_TOPOLOGY_ID_NONE;
+-		p->rx_topo = VSS_IVOCPROC_TOPOLOGY_ID_RX_DEFAULT;
+ 		mutex_init(&p->lock);
++		INIT_DELAYED_WORK(&p->switch_work, q6voice_switch_device);
+ 	}
+ 
+ 	ret = devm_add_action(dev, q6voice_free, v);
+ 	if (ret)
+ 		return ERR_PTR(ret);
+ 
++	q6voice_live = v;
++
+ 	return v;
+ }
+ EXPORT_SYMBOL_GPL(q6voice_create);
+@@ -293,6 +1046,178 @@ int q6voice_get_port(struct q6voice *v, enum q6voice_path_type path,
+ }
+ EXPORT_SYMBOL_GPL(q6voice_get_port);
+ 
++/*
++ * Move a call that is already running to another device.
++ *
++ * The vocproc is built once, at the start of the call, with whatever ports
++ * were routed at that instant, and it was never rebuilt afterwards: routing
++ * the call elsewhere mid-call changed the mixer and powered up the new
++ * back-end, but the conversation kept flowing to the old one. That is what
++ * made moving a call to a Bluetooth headset a race - it only worked if the
++ * routing happened to be in place before the modem reported the call, and
++ * userspace has no way to guarantee that: wireplumber picks the voice-call
++ * profile *after* the session has started.
++ *
++ * Two ways to move it, chosen by switch_full_session:
++ *  - vocproc only, what the vendor driver does: pause the call, throw the
++ *    vocproc away, build a new one against the new ports, and start again.
++ *    The MVM and CVS sessions survive untouched.
++ *  - new voice session: tear the AP side of the call down exactly as its end
++ *    does, and build it again exactly as its start does. The modem keeps its
++ *    own full-control session through this, and the AP's passive one pairs
++ *    with it again by name (see q6voice-common.c).
++ * Either way the call itself is never torn down - the far end hears a short
++ * gap, nothing more.
++ */
++static void q6voice_drop_session(struct q6voice_path *p,
++				 enum q6voice_service_type svc)
++{
++	struct q6voice_session *s = p->runtime->sessions[svc];
++
++	if (s) {
++		q6voice_session_release(s);
++		p->runtime->sessions[svc] = NULL;
++	}
++}
++
++static void q6voice_switch_device(struct work_struct *work)
++{
++	struct q6voice_path *p = container_of(to_delayed_work(work),
++					      struct q6voice_path, switch_work);
++	struct device *dev = p->v->dev;
++	struct q6voice_session *mvm, *cvp;
++	bool force, full, cal_only;
++	int ret;
++
++	mutex_lock(&p->lock);
++
++	if (!p->runtime || p->runtime->started != 3)
++		goto out;
++
++	force = p->runtime->rekick;
++	p->runtime->rekick = false;
++	/* The unprompted repeat (see below) stays a vocproc-only rebuild. */
++	full = switch_full_session && !force;
++
++	cvp = p->runtime->sessions[Q6VOICE_SERVICE_CVP];
++	mvm = p->runtime->sessions[Q6VOICE_SERVICE_MVM];
++	/*
++	 * A vocproc-only move needs both sessions. A full one does not, and it
++	 * is also what brings back a call whose previous rebuild failed half way.
++	 */
++	if (!full && (!cvp || !mvm))
++		goto out;
++
++	/* Both ends have to be somewhere real, and somewhere else. */
++	if (!p->tx_port || !p->rx_port)
++		goto out;
++	cal_only = cvp && p->tx_port == p->runtime->cvp_tx_port &&
++		   p->rx_port == p->runtime->cvp_rx_port && !force;
++	if (cal_only && !p->runtime->cal_change)
++		goto out;
++
++	dev_info(dev, "moving call: tx_port %d -> %d, rx_port %d -> %d (%s%s)\n",
++		 p->runtime->cvp_tx_port, p->tx_port,
++		 p->runtime->cvp_rx_port, p->rx_port,
++		 full ? "new voice session" : "vocproc only",
++		 p->runtime->cal_change ? ", new calibration" : "");
++
++	if (full) {
++		q6voice_path_stop(p);
++		q6voice_cal_unload(p);
++		p->runtime->cal_change = false;
++		q6voice_drop_session(p, Q6VOICE_SERVICE_CVP);
++		q6voice_drop_session(p, Q6VOICE_SERVICE_CVS);
++		q6voice_drop_session(p, Q6VOICE_SERVICE_MVM);
++
++		ret = q6voice_path_start(p);
++		if (ret) {
++			dev_err(dev, "failed to rebuild the voice session: %d\n", ret);
++			goto out;
++		}
++		goto rekick;
++	}
++
++	ret = q6mvm_start(mvm, false);
++	if (ret)
++		dev_err(dev, "failed to pause voice for the switch: %d\n", ret);
++	ret = q6mvm_attach(mvm, cvp, false);
++	if (ret)
++		dev_err(dev, "failed to detach the old cvp: %d\n", ret);
++	ret = q6cvp_enable(cvp, false);
++	if (ret)
++		dev_err(dev, "failed to disable the old cvp: %d\n", ret);
++
++	if (p->runtime->cal_change)
++		q6voice_cal_deregister(p);
++	else
++		q6voice_cal_deregister_cvp(p, cvp);
++	q6voice_session_release(cvp);
++	p->runtime->sessions[Q6VOICE_SERVICE_CVP] = NULL;
++	if (p->runtime->cal_change) {
++		/* vendor_setup below loads and registers the new set */
++		q6voice_cal_unload(p);
++		p->runtime->cal_change = false;
++	}
++
++	cvp = q6cvp_session_create(p->type, q6afe_get_port_id(p->tx_port),
++				   q6afe_get_port_id(p->rx_port));
++	if (IS_ERR(cvp)) {
++		dev_err(dev, "failed to rebuild the cvp: %ld\n", PTR_ERR(cvp));
++		goto out;
++	}
++	p->runtime->sessions[Q6VOICE_SERVICE_CVP] = cvp;
++	p->runtime->cvp_tx_port = p->tx_port;
++	p->runtime->cvp_rx_port = p->rx_port;
++
++	q6voice_vendor_setup(p, cvp);
++
++	ret = q6cvp_enable(cvp, true);
++	if (ret) {
++		dev_err(dev, "failed to enable the new cvp: %d\n", ret);
++		goto out;
++	}
++	ret = q6mvm_attach(mvm, cvp, true);
++	if (ret) {
++		dev_err(dev, "failed to attach the new cvp: %d\n", ret);
++		goto out;
++	}
++
++	/* Best effort, same as when the call was set up. */
++	ret = q6cvp_set_rx_volume(cvp, rx_volume_step);
++	if (ret)
++		dev_dbg(dev, "rx volume step not reapplied: %d\n", ret);
++
++	ret = q6mvm_start(mvm, true);
++	if (ret)
++		dev_err(dev, "failed to resume voice after the switch: %d\n", ret);
++
++rekick:
++	/* A new calibration on the same ports needs no second attempt. */
++	if (cal_only)
++		goto out;
++	/*
++	 * Rekick: repeat this rebuild once, unprompted.
++	 *
++	 * Moving the call onto the Bluetooth ports right after a routing
++	 * change loses a race about half the time - the chip's bus ports and
++	 * the SCO holder are still settling when the vocproc lands, and the
++	 * call stays silent even though every step reported success. Pressing
++	 * the output button again always fixed it, because by the second
++	 * attempt everything has settled. This schedules that second attempt
++	 * automatically: same rebuild, same ports, ~0.8 s later. The far end
++	 * hears a short gap; a gap beats silence.
++	 */
++	if (!force) {
++		p->runtime->rekick = true;
++		mod_delayed_work(system_wq, &p->switch_work,
++				 msecs_to_jiffies(800));
++	}
++
++out:
++	mutex_unlock(&p->lock);
++}
++
+ void q6voice_set_port(struct q6voice *v, enum q6voice_path_type path,
+ 		      bool capture, int index)
+ {
+@@ -302,32 +1227,67 @@ void q6voice_set_port(struct q6voice *v, enum q6voice_path_type path,
+ 		p->tx_port = index;
+ 	else
+ 		p->rx_port = index;
++
++	/*
++	 * Coalesce: moving a call touches four mixer controls (old device off,
++	 * new device on, for each direction) and there is a moment in the
++	 * middle where one end reads as nowhere. Waiting a little lets the
++	 * whole sequence land before the vocproc is rebuilt once.
++	 */
++	if (p->runtime && p->runtime->started == 3)
++		mod_delayed_work(system_wq, &p->switch_work,
++				 msecs_to_jiffies(200));
+ }
+ EXPORT_SYMBOL_GPL(q6voice_set_port);
+ 
+-u32 q6voice_get_topology(struct q6voice *v, enum q6voice_path_type path,
+-			 bool capture)
++static bool q6voice_cal_set_is(const char *set)
+ {
+-	struct q6voice_path *p = &v->paths[path];
++	size_t len = strcspn(cal_set, "\n");
+ 
+-	if (capture)
+-		return p->tx_topo;
+-	else
+-		return p->rx_topo;
++	return strlen(set) == len && !strncmp(cal_set, set, len);
+ }
+-EXPORT_SYMBOL_GPL(q6voice_get_topology);
+ 
+-void q6voice_set_topology(struct q6voice *v, enum q6voice_path_type path,
+-			  bool capture, u32 topo)
++const char *q6voice_get_cal_set(void)
+ {
+-	struct q6voice_path *p = &v->paths[path];
++	return cal_set;
++}
++EXPORT_SYMBOL_GPL(q6voice_get_cal_set);
++
++/*
++ * Choose the calibration set, as downstream does when a call moves between
++ * the earpiece and the loudspeaker: each has its own ACDB tables, including
++ * the Rx volume ones, so the speakerphone keeps the earpiece's level with the
++ * earpiece's set. Both share the same AFE ports here, so moving the call does
++ * not rebuild the vocproc; a change during a call rebuilds it with the new set.
++ * Returns 1 if the set changed.
++ */
++int q6voice_set_cal_set(const char *set)
++{
++	struct q6voice *v = q6voice_live;
++	struct q6voice_path *p;
++	int i;
+ 
+-	if (capture)
+-		p->tx_topo = topo;
+-	else
+-		p->rx_topo = topo;
++	if (q6voice_cal_set_is(set))
++		return 0;
++
++	strscpy(cal_set, set, sizeof(cal_set));
++	if (!v)
++		return 1;
++
++	for (i = 0; i < Q6VOICE_PATH_COUNT; i++) {
++		p = &v->paths[i];
++		mutex_lock(&p->lock);
++		if (p->runtime && p->runtime->started == 3 && p->runtime->cal) {
++			p->runtime->cal_change = true;
++			mod_delayed_work(system_wq, &p->switch_work,
++					 msecs_to_jiffies(200));
++		}
++		mutex_unlock(&p->lock);
++	}
++
++	return 1;
+ }
+-EXPORT_SYMBOL_GPL(q6voice_set_topology);
++EXPORT_SYMBOL_GPL(q6voice_set_cal_set);
+ 
+ MODULE_AUTHOR("Stephan Gerhold <stephan@gerhold.net>");
+ MODULE_DESCRIPTION("Q6Voice driver");
+diff --git a/sound/soc/qcom/qdsp6/q6voice.h b/sound/soc/qcom/qdsp6/q6voice.h
+index 3d002a9..bb624c9 100644
+--- a/sound/soc/qcom/qdsp6/q6voice.h
++++ b/sound/soc/qcom/qdsp6/q6voice.h
+@@ -3,31 +3,32 @@
+ #define _Q6_VOICE_H
+ 
+ enum q6voice_path_type {
+-	Q6VOICE_PATH_VOICE		= 0,
+-	Q6VOICE_PATH_VOIP		= 1,
+-	Q6VOICE_PATH_VOLTE		= 2,
+-	Q6VOICE_PATH_VOICE2		= 3,
+-	Q6VOICE_PATH_QCHAT		= 4,
+-	Q6VOICE_PATH_VOWLAN		= 5,
+-	Q6VOICE_PATH_VOICEMMODE1	= 6,
+-	Q6VOICE_PATH_VOICEMMODE2	= 7,
++	Q6VOICE_PATH_VOICE	= 0,
++	/* TODO: Q6VOICE_PATH_VOIP	= 1, */
++	/* TODO: Q6VOICE_PATH_VOLTE	= 2, */
++	/* TODO: Q6VOICE_PATH_VOICE2	= 3, */
++	/* TODO: Q6VOICE_PATH_QCHAT	= 4, */
++	/* TODO: Q6VOICE_PATH_VOWLAN	= 5, */
++	/* TODO: Q6VOICE_PATH_VOICEMMODE1	= 6, */
++	/* TODO: Q6VOICE_PATH_VOICEMMODE2	= 7, */
+ 	Q6VOICE_PATH_COUNT
+ };
+ 
+ struct q6voice;
+ 
+-struct q6voice *q6voice_create(struct device *dev, bool cvd_v2_3);
++struct q6voice *q6voice_create(struct device *dev);
+ int q6voice_start(struct q6voice *v, enum q6voice_path_type path, bool capture);
+ int q6voice_stop(struct q6voice *v, enum q6voice_path_type path, bool capture);
+ 
++int q6voice_incall_record_route(bool tx_port, bool set);
++int q6voice_incall_playback_route(bool set);
++int q6voice_set_tx_mute(bool mute);
++int q6voice_set_cal_set(const char *set);
++const char *q6voice_get_cal_set(void);
++bool q6voice_get_tx_mute(void);
+ int q6voice_get_port(struct q6voice *v, enum q6voice_path_type path,
+ 		     bool capture);
+ void q6voice_set_port(struct q6voice *v, enum q6voice_path_type path,
+ 		      bool capture, int index);
+ 
+-u32 q6voice_get_topology(struct q6voice *v, enum q6voice_path_type path,
+-			 bool capture);
+-void q6voice_set_topology(struct q6voice *v, enum q6voice_path_type path,
+-			  bool capture, u32 topo);
+-
+ #endif /*_Q6_VOICE_H */

@@ -1,0 +1,51 @@
+#!/bin/bash
+# Проверка в терминале пользователя. Не меняет KMS, модули, конфигурацию и sysfs.
+set -u
+export LC_ALL=C
+bad=0
+fail() { echo "FAIL: $*" >&2; bad=1; }
+[[ "${XDG_SESSION_TYPE:-}" == wayland ]] || fail 'Тест нужен внутри GNOME Wayland.'
+[[ "${XDG_CURRENT_DESKTOP:-}" == *GNOME* ]] || fail 'Нет признака сеанса GNOME.'
+echo '=== Mutter / DRM / input ==='
+spacewar-panel || fail 'Нет доступа к API дисплея.'
+ls -l /dev/dri/ || fail 'Нет узлов DRM.'
+modetest -M msm -c 2>/dev/null | grep -Ei 'DSI-|1080x2400' || echo 'Проверьте modetest -M msm -c из локальной сессии.'
+brightnessctl -c backlight info || echo 'Проверьте узел подсветки и права.'
+for dev in /dev/input/event*; do
+    [[ -e "$dev" ]] || continue
+    info=$(udevadm info -q property -n "$dev")
+    if grep -q '^ID_INPUT_TOUCHSCREEN=1' <<<"$info"; then echo "$dev: touchscreen"; fi
+done
+echo '=== EGL Wayland ==='
+egl=$(timeout 20 eglinfo -B -p wayland 2>&1 | awk '/^[^ ].* platform:/{on=($1=="Wayland")}on&&/platform:|EGL driver name|EGL vendor string|renderer|failed/ {print}')
+echo "$egl"
+grep -Eiq 'msm|freedreno|adreno|FD6[0-9]{2}' <<<"$egl" || fail 'Драйвер EGL Wayland не подтверждён.'
+grep -Eiq 'llvmpipe|softpipe|swrast|lavapipe' <<<"$egl" && fail 'ПО-рендеринг EGL Wayland.'
+echo '=== GLX / Xwayland ==='
+gl=$(timeout 20 glxinfo -B 2>&1)
+echo "$gl"
+grep -Ei 'OpenGL renderer string:.*(adreno|FD6[0-9]{2}|freedreno)' <<<"$gl" >/dev/null || fail 'Не подтверждён рендерер Adreno.'
+if grep -Eiq 'llvmpipe|softpipe|swrast|lavapipe' <<<"$gl"; then fail 'ПО-рендеринг GLX.'; fi
+echo '=== Vulkan: изолированная проверка Turnip без Lavapipe ==='
+(
+    export VK_DRIVER_FILES=/usr/share/vulkan/icd.d/freedreno_icd.json
+    [[ -s "$VK_DRIVER_FILES" ]] || exit 1
+    vk=$(timeout 25 vulkaninfo --summary 2>&1)
+    echo "$vk"
+    grep -Eiq 'driverName.*turnip|driverID.*MESA_TURNIP|deviceName.*turnip' <<<"$vk" || exit 1
+    echo '=== Zink (разово, только этот процесс) ==='
+    zink=$(MESA_LOADER_DRIVER_OVERRIDE=zink LIBGL_KOPPER_DRI2=true timeout 20 glxinfo -B 2>&1)
+    echo "$zink"
+    grep -Eiq 'OpenGL renderer string:.*zink' <<<"$zink" || exit 1
+    ! grep -Eiq 'llvmpipe|softpipe|swrast|lavapipe' <<<"$zink"
+) || fail 'Turnip или Zink не подтверждён.'
+echo '=== Видеодекодер V4L2 (не камера, без записи) ==='
+v4l2-ctl --list-devices || :
+for f in /sys/class/video4linux/video*/name; do
+    [[ -r "$f" ]] || continue
+    grep -Eiq 'iris-decoder|venus-decoder' "$f" || continue
+    node=${f%/name}
+    v4l2-ctl -d "/dev/${node##*/}" --list-formats-out || :
+done
+gst-inspect-1.0 video4linux2 | grep -Ei 'decoder|h264|hevc|vp9' || echo 'Декодеры GStreamer не опубликованы.'
+exit "$bad"
