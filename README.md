@@ -1,5 +1,7 @@
 # Debian 13 Desktop · Nothing Phone (1) / Spacewar A063
 
+**Профиль 0.1.1:** [обновлённая проверка USB с Honor / Termux без root и с Linux](extras/HOST-RU.md) · [GNOME, SSH и VPN](extras/README.md) · [проверки на аппарате](extras/ACCEPTANCE.md). Для 0.1.1 используйте `extras/probe/phone.py` вместо `boot/phone.py`.
+
 **Инженерный порт, не готовая замена Android.** Нативный ARM64, GNOME Desktop (Wayland/XWayland), открытые драйверы Mesa, ядро семейства sc7280-mainline. Ни Android, ни контейнер, ни эмуляция на телефоне не требуются. Никаких изменений на телефоне разработчика сборщик не делает. Работа всех устройств и возможность первого старта именно на вашем загрузчике требуют испытаний.
 
 ## До загрузки
