@@ -1,0 +1,39 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Сводка наличия компонентов. Не читает содержимое конфигураций сети или ключи."""
+from pathlib import Path
+import platform,os,re,subprocess,sys
+def run(*a):
+    try:
+        p=subprocess.run(a,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.DEVNULL,env={**os.environ,'LC_ALL':'C'},timeout=8)
+        return p.stdout.decode(errors='replace').strip() if p.returncode==0 else ''
+    except (OSError,subprocess.TimeoutExpired):return ''
+def show(name,val):print(name+':',val or 'нет данных')
+def main():
+    if len(sys.argv)!=1 or os.geteuid()==0:sys.exit('Запускать без sudo и параметров, в сеансе GNOME либо в TTY.')
+    dt=Path('/sys/firmware/devicetree/base/compatible')
+    if not dt.is_file() or b'nothing,spacewar' not in dt.read_bytes().split(b'\0'):sys.exit('Для отчёта нужен Nothing Phone (1).')
+    version=platform.release()
+    show('Ядро',version if re.fullmatch(r'[0-9.]+-spacewar[0-9]+',version) else 'другое')
+    for s in ('gnome-shell','mutter','spacewar-workstation','libgl1-mesa-dri','mesa-vulkan-drivers','network-manager','modemmanager','wireguard-tools','openvpn','strongswan-nm','openssh-server'):
+        show(s,run('dpkg-query','-W','-f=${Version}',s))
+    for unit in ('gdm','bluetooth','NetworkManager','ModemManager','systemd-resolved','spacewar-swap','spacewar-vpn-guard','spacewar-vpn-reconnect','spacewar-sshd','ssh'):
+        state=run('systemctl','show','-P','ActiveState',unit)
+        show(unit+'.service',state)
+    swaps=[]
+    for line in run('swapon','--bytes','--noheadings','--show=TYPE,SIZE,PRIO').splitlines():
+        if re.fullmatch(r'\s*(?:file|partition)\s+\d+\s+-?\d+\s*',line):swaps.append(' '.join(line.split()))
+    show('Swap: тип, байты, приоритет','; '.join(swaps))
+    alg=Path('/sys/block/zram0/comp_algorithm')
+    if alg.is_file():show('Активный LZ4','да' if '[lz4]' in alg.read_text() else 'нет')
+    session=os.getenv('XDG_SESSION_TYPE')
+    show('Сеанс',session if session in ('wayland','x11','tty') else '')
+    if session=='wayland':
+        enabled=run('gnome-extensions','list','--enabled')
+        show('Расширение включено','да' if 'spacewar-touch@spacewar.local' in enabled.splitlines() else 'не обнаружено')
+        show('Экранная клавиатура',run('gsettings','get','org.gnome.desktop.a11y.applications','screen-keyboard-enabled'))
+        gl=run('glxinfo','-B').lower()
+        kind='ПО' if re.search('llvmpipe|softpipe|swrast',gl) else ('Adreno/Freedreno' if re.search('adreno|freedreno|fd64',gl) else '')
+        show('GLX/XWayland, не композитор',kind)
+    print('Проверять реальные касания, трафик, звук и сборки отдельно. Перед публикацией просмотрите вывод.')
+if __name__=='__main__':main()

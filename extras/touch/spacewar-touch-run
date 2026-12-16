@@ -1,0 +1,30 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Диагностический запуск отдельного GTK/Qt/XWayland процесса, не глобальная политика.
+set -euo pipefail
+case "${1:-}" in
+  gtk)
+    shift
+    (( $# > 0 )) || exit 64
+    exec env GTK_IM_MODULE=wayland GDK_BACKEND=wayland "$@"
+    ;;
+  qt)
+    shift
+    (( $# > 0 )) || exit 64
+    exec env QT_QPA_PLATFORM=wayland "$@"
+    ;;
+  firefox)
+    shift
+    exec env MOZ_ENABLE_WAYLAND=1 firefox-esr --new-instance "$@"
+    ;;
+  chromium)
+    shift
+    exec chromium --ozone-platform=wayland "$@"
+    ;;
+  xwayland)
+    shift
+    (( $# > 0 )) || exit 64
+    exec env GDK_BACKEND=x11 QT_QPA_PLATFORM=xcb MOZ_ENABLE_WAYLAND=0 "$@"
+    ;;
+  *) echo 'Использование: spacewar-touch-run gtk|qt|firefox|chromium|xwayland [программа] [аргументы...]' >&2; exit 64 ;;
+esac

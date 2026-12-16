@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+echo 'Службы (сервис SSH по умолчанию выключен):'
+for unit in graphical.target multi-user.target NetworkManager.service ModemManager.service \
+            systemd-logind.service spacewar-sshd.service; do
+    printf '%-28s ' "$unit"; systemctl is-active "$unit" || :
+done
+echo 'Сеть; пароли VPN не запрашиваются:'
+nmcli -t -f NAME,TYPE,DEVICE connection show --active || :
+ip -brief addr
+echo 'Текущая конфигурация памяти:'
+free -h
+zramctl
+swapon --show=NAME,TYPE,SIZE,USED,PRIO
+echo 'Блокировки сна:'
+systemd-inhibit --list || :
+echo 'Сборки:'
+systemctl list-units 'sw-build-u*.service' --all --no-pager

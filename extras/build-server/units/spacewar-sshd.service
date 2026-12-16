@@ -1,0 +1,20 @@
+# SPDX-License-Identifier: MIT
+[Unit]
+Description=Spacewar OpenSSH (public keys only, isolated profile)
+Documentation=man:sshd(8)
+After=network-online.target ssh.service ssh.socket
+Wants=network-online.target
+IgnoreOnIsolate=yes
+ConditionPathExists=/etc/spacewar/ssh/sshd_config
+
+[Service]
+Type=exec
+Environment=PATH=/usr/sbin:/usr/bin:/sbin:/bin
+RuntimeDirectory=sshd
+RuntimeDirectoryMode=0755
+ExecStartPre=/usr/libexec/spacewar/ssh_config.py check /etc/spacewar/ssh/sshd_config
+ExecStart=/usr/sbin/sshd -D -e -f /etc/spacewar/ssh/sshd_config
+# No automatic retries if the approved address is absent during boot.
+
+[Install]
+WantedBy=multi-user.target

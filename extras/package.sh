@@ -1,0 +1,33 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1797033600
+dest=$(realpath -m "${1:?Нужен новый каталог пакетов}")
+mkdir -p "$dest"
+cd "$(dirname "$0")"
+root=$(mktemp -d)
+trap 'rm -rf -- "$root"' EXIT
+bash touch/install.sh --default "$root"
+bash build-server/install.sh --stage "$root"
+bash network/install.sh --stage "$root"
+install -Dm755 spacewar-accept "$root/usr/bin/spacewar-accept"
+mkdir -p "$root/DEBIAN"
+cat >"$root/DEBIAN/control" <<CONTROL
+Package: spacewar-workstation
+Version: 0.1.1-1
+Architecture: arm64
+Section: admin
+Priority: optional
+Maintainer: Spacewar Debian builders <root@localhost>
+Depends: spacewar-desktop, spacewar-system, openssh-server, openssh-client, sudo, util-linux, iproute2, python3, systemd, gnome-shell (>= 48~), gnome-shell (<< 49~), $(paste -sd, packages.txt)
+Description: Desktop touch controls, build server and network tools for Spacewar
+ SSH and restricted routing are configured only by explicit local action.
+CONTROL
+if [[ -d $root/etc ]];then (cd "$root";find etc -type f -printf '/%p\n'|sort) >"$root/DEBIAN/conffiles";fi
+doc="$root/usr/share/doc/spacewar-workstation"
+install -Dm644 ../LICENSE "$doc/copyright"
+for s in build-server touch network;do install -Dm644 "$s/README.md" "$doc/$s.md";done
+install -Dm644 README.md "$doc/README.md"
+install -Dm644 ACCEPTANCE.md "$doc/ACCEPTANCE.md"
+test -z "$(find "$root" -name '*.pem' -o -name '*.key' -o -name '*.nmconnection' -o -name '*id_ed25519*')"
+dpkg-deb --root-owner-group -Zxz -z6 -b "$root" "$dest/spacewar-workstation_0.1.1-1_arm64.deb"

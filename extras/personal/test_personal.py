@@ -1,0 +1,114 @@
+#!/usr/bin/env python3
+"""Не использует устройство, Qualcomm firmware, пароль пользователя или сеть."""
+import argparse
+import contextlib
+import io
+import os
+from pathlib import Path
+import runpy
+from types import SimpleNamespace
+import subprocess as sp
+import tempfile
+import unittest
+from unittest.mock import patch
+
+P=Path(__file__).with_name('prepare.py').resolve()
+M=runpy.run_path(str(P))
+G=M['make'].__globals__
+
+class Common(unittest.TestCase):
+    def setUp(self):
+        stack=self.enterContext(contextlib.ExitStack())
+        self.d=Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='spacewar-tests-')))
+        self.env={**os.environ,'LC_ALL':'C'}
+        self.core=runpy.run_path(str(P.parents[2]/'hw'/'prepare-private.py'))
+        ref=self.d/'minimal'
+        for name in ('root','etc','usr/lib','usr/share/doc'): (ref/name).mkdir(parents=True)
+        (ref/'root').chmod(0o700)
+        (ref/'etc/spacewar-release').write_text('SPACEDEB13\n')
+        self.img=self.d/'rootfs.img'
+        sp.run(['mkfs.ext4','-q','-L','SPACEDEB13','-b','4096','-d',str(ref),str(self.img),'16M'],check=True)
+        z=self.d/'tmp.zst'
+        with z.open('xb') as f: sp.run(['zstd','-q','-c',str(self.img)],stdout=f,check=True)
+        zbytes=z.read_bytes()
+        rows=[]
+        for i,b in enumerate((zbytes[:250],zbytes[250:])):
+            part=self.d/f'rootfs.img.zst.{i:02d}'
+            part.write_bytes(b)
+            rows.append(M['digest'](part)+'  '+part.name+'\n')
+        self.mfest=self.d/'SHA256SUMS.parts'
+        self.mfest.write_text(''.join(rows))
+        self.rawmf=self.d/'SHA256SUMS.raw'
+        self.want=M['digest'](self.img)
+        self.rawmf.write_text(self.want+'  rootfs.img\n')
+
+    def make_args(self,parts=True,grow=False):
+        a=argparse.Namespace(out=self.d/'out',parts=self.d if parts else None,parts_manifest=self.mfest,
+            raw=self.img,raw_manifest=self.rawmf,owner=self.d/'unused',debs=self.d/'unused',
+            deb=False,grow=grow)
+        self.core['password']=lambda: sp.run(['openssl','passwd','-6','-stdin'],
+            input=os.urandom(24).hex().encode()+b'\n',stdout=sp.PIPE,check=True).stdout
+        def stage(_owner,_debs,data,_pkg):
+            p=data/'usr/lib/firmware/test.bin'
+            p.parent.mkdir(parents=True)
+            p.write_bytes(b'synthetic firmware fixture\n')
+        self.core['FW']['stage']=stage
+        return a
+
+    def go(self,parts,grow=False):
+        a=self.make_args(parts,grow)
+        with patch.dict(G,{'load_upstream':lambda env:self.core}),patch.dict(os.environ,{'CI':'','GITHUB_ACTIONS':''}),patch.object(M['shutil'],'disk_usage',return_value=SimpleNamespace(free=2**34)),contextlib.redirect_stdout(io.StringIO()):
+            M['make'](a)
+        new=a.out/'rootfs.img'
+        self.assertTrue(M['normal_mode_at'](new,0o600))
+        self.assertEqual(M['digest'](self.img),self.want)
+        self.assertEqual(M['read_hashes'](a.out/'SHA256SUMS.private'),{'rootfs.img':M['digest'](new)})
+        cmd=lambda p: sp.check_output(['debugfs','-R','cat /'+p,str(new)],env=self.env,stderr=sp.DEVNULL)
+        self.assertEqual(cmd('usr/lib/firmware/test.bin'),b'synthetic firmware fixture\n')
+        self.assertRegex(cmd('root/spacewar-login.hash'),rb'^\$6\$')
+        with self.subTest(grow=grow):
+            stat=sp.check_output(['debugfs','-R','stat /etc/spacewar-grow-userdata',str(new)],
+                env=self.env,stderr=sp.STDOUT)
+            self.assertEqual(b'Type: regular' in stat,grow)
+
+    def test_full_raw(self): self.go(parts=False)
+    def test_full_split(self): self.go(parts=True,grow=True)
+    def test_tampered_part(self):
+        a=self.make_args()
+        (self.d/'rootfs.img.zst.01').write_text('wrong')
+        with self.assertRaisesRegex(ValueError,'сумма части'):
+            M['part_inputs'](a.parts,a.parts_manifest)
+        self.assertFalse(a.out.exists())
+    def test_gap(self):
+        self.mfest.write_text(self.mfest.read_text().replace('zst.01','zst.02'))
+        with self.assertRaisesRegex(ValueError,'пропусков'): M['part_inputs'](self.d,self.mfest)
+    def test_duplicate(self):
+        row=self.mfest.read_text().splitlines()[0]
+        self.mfest.write_text(row+'\n'+row+'\n')
+        with self.assertRaisesRegex(ValueError,'повторный'): M['read_hashes'](self.mfest)
+    def test_wrong_hash_and_cleanup(self):
+        a=self.make_args()
+        self.rawmf.write_text('0'*64+'  rootfs.img\n')
+        with patch.dict(G,{'load_upstream':lambda env:self.core}),patch.dict(os.environ,{'CI':'','GITHUB_ACTIONS':''}),patch.object(M['shutil'],'disk_usage',return_value=SimpleNamespace(free=2**34)),self.assertRaisesRegex(ValueError,'сумма RAW'):
+            M['make'](a)
+        self.assertFalse(a.out.exists())
+    def test_block_ci_without_output(self):
+        a=self.make_args()
+        with patch.dict(os.environ,{'CI':'true','GITHUB_ACTIONS':'true'}):
+            with self.assertRaisesRegex(ValueError,'офлайн-подготовка'):
+                M['make'](a)
+        self.assertFalse(a.out.exists())
+    def test_declared_size(self):
+        with self.img.open('rb') as f: f.seek(1024); sb=f.read(1024)
+        self.assertEqual(M['extent'](sb),16<<20)
+        bad=bytearray(sb); bad[0x150]=1
+        with self.assertRaisesRegex(ValueError,'размер'): M['extent'](bad)
+    def test_traversal(self):
+        self.rawmf.write_text('0'*64+'  ../rootfs.img\n')
+        with self.assertRaisesRegex(ValueError,'формат'): M['read_hashes'](self.rawmf)
+    def test_symlink_and_android_storage(self):
+        path=self.d/'link'; path.symlink_to(self.img)
+        with self.assertRaisesRegex(ValueError,'симлинк'): M['regular'](path)
+        with self.assertRaisesRegex(ValueError,r'\$HOME'): M['validate_dir'](self.d,True)
+
+if __name__=='__main__': unittest.main()

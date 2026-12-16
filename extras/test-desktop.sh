@@ -1,0 +1,170 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Офлайн-тест из временного каталога внутри ARM64 chroot после /run/image/finalize.
+set -euo pipefail
+trap 'rc=$?; printf "DESKTOP_FAIL строка %d: %s (%d)\n" "$LINENO" "$BASH_COMMAND" "$rc" >&2' ERR
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+unset DISPLAY WAYLAND_DISPLAY DBUS_SESSION_BUS_ADDRESS DBUS_SYSTEM_BUS_ADDRESS     GSETTINGS_SCHEMA_DIR GTK_PATH VK_DRIVER_FILES VK_ICD_FILENAMES     MESA_LOADER_DRIVER_OVERRIDE LIBGL_ALWAYS_SOFTWARE LD_PRELOAD LD_LIBRARY_PATH GI_TYPELIB_PATH
+export XDG_CURRENT_DESKTOP=GNOME GSETTINGS_BACKEND=memory PYTHONDONTWRITEBYTECODE=1
+base=0
+[[ "${1:-}" != --base ]] || { base=1; shift; }
+(($# == 0))
+[[ $(cat /etc/spacewar-release) == SPACEDEB13 ]]
+[[ $(dpkg --print-architecture) == arm64 && $(uname -m) == aarch64 ]]
+. /etc/os-release
+[[ $ID == debian && $VERSION_CODENAME == trixie ]]
+# Не создавать кэш/профиль или PID на постоянном разделе.
+[[ $(stat --file-system --format=%T /run) == tmpfs ]]
+scratch=$(mktemp -d /run/sw-desktop-test.XXXXXXXX)
+trap 'rm -rf -- "$scratch"' EXIT
+export HOME=$scratch/home XDG_RUNTIME_DIR=$scratch/runtime XDG_CACHE_HOME=$scratch/cache
+export XDG_CONFIG_HOME=$scratch/config XDG_DATA_HOME=$scratch/data TMPDIR=$scratch/tmp
+umask 077
+mkdir -p "$HOME" "$XDG_RUNTIME_DIR" "$XDG_CACHE_HOME" "$XDG_CONFIG_HOME" "$XDG_DATA_HOME" "$TMPDIR"
+
+assert_package() {
+    local package=$1 status arch
+    read -r status arch <<< "$(dpkg-query -W -f='${db:Status-Status} ${Architecture}\n' "$package")"
+    [[ $status == installed && ( $arch == all || $arch == arm64 ) ]]
+}
+
+# Полная базовая графическая цепочка, приложения, способы установки и пробы из desktop/packages.txt.
+for p in gdm3 gnome-session gnome-shell mutter mutter-common-bin gnome-settings-daemon     gnome-control-center gnome-console gnome-keyring libpam-gnome-keyring     gnome-software gnome-software-plugin-deb gnome-software-plugin-flatpak     gnome-text-editor gnome-system-monitor gnome-backgrounds nautilus gvfs-backends     udisks2 xdg-desktop-portal-gnome xdg-desktop-portal-gtk xdg-user-dirs xdg-utils     dbus-user-session libpam-systemd dconf-cli dconf-gsettings-backend polkitd pkexec     packagekit flatpak fonts-cantarell fonts-dejavu-core fonts-noto-color-emoji     adwaita-icon-theme xwayland xkb-data iio-sensor-proxy libinput-tools libegl-mesa0     libgl1-mesa-dri libglx-mesa0 libgles2 libgbm1 libvulkan1 mesa-vulkan-drivers     mesa-utils vulkan-tools libdrm-tests wayland-utils v4l-utils gstreamer1.0-tools     gstreamer1.0-plugins-good python3-gi gir1.2-glib-2.0 brightnessctl     ibus ibus-gtk3 ibus-gtk4 at-spi2-core x11-xkb-utils; do
+    assert_package "$p"
+done
+test -z "$(dpkg --print-foreign-architectures)"
+# No silent package fallback to x86. Packages with config-only states are not loadable binaries.
+dpkg-query -W -f='${db:Status-Status}\t${Architecture}\t${binary:Package}\n' |
+    awk -F '\t' '$1=="installed"&&$2!="arm64"&&$2!="all" {print "wrong architecture: "$0; bad=1} END{exit bad+0}'
+echo 'DESKTOP_PACKAGES_ARM64_OK'
+
+# Check the actual AArch64 instructions ABI, not simply filenames or package names.
+python3 - <<'PY'
+from pathlib import Path
+import struct
+lib = Path('/usr/lib/aarch64-linux-gnu')
+assets = [
+    Path('/usr/bin/gnome-shell'), Path('/usr/sbin/gdm3'), Path('/usr/bin/mutter'),
+    Path('/usr/bin/Xwayland'), Path('/usr/bin/nautilus'), Path('/usr/bin/kgx'),
+    Path('/usr/bin/gjs'), Path('/usr/bin/flatpak'), lib/'dri/msm_dri.so',
+    lib/'dri/zink_dri.so', lib/'libEGL_mesa.so.0', lib/'libvulkan_freedreno.so',
+    lib/'libgbm.so.1', lib/'libgtk-4.so.1', lib/'libgtk-3.so.0'
+]
+for p in assets:
+    with p.open('rb') as f:
+        header = f.read(20)
+    assert header[:6] == b'\x7fELF\x02\x01', (p, header[:6])
+    assert struct.unpack_from('<H', header, 18)[0] == 183, (p, header)
+print(f'DESKTOP_ELF_AARCH64_OK {len(assets)}')
+PY
+gnome-shell --version | grep -Eq '^GNOME Shell 48([. ]|$)'
+test -e /usr/share/wayland-sessions/gnome.desktop
+test "$(readlink -f /etc/systemd/system/display-manager.service)" = "$(readlink -f /usr/lib/systemd/system/gdm3.service)"
+test -x /usr/libexec/gdm-wayland-session
+test -x /usr/bin/gdctl
+test -s /usr/share/vulkan/icd.d/freedreno_icd.json
+test -s /usr/share/glib-2.0/schemas/gschemas.compiled
+test -s /usr/share/gdm/dconf/99-spacewar
+grep -qx 'screen-keyboard-enabled=true' /usr/share/gdm/dconf/99-spacewar
+# Greeter dconf compilation writes only to scratch. It does not start GDM.
+dconf compile "$scratch/greeter.db" /usr/share/gdm/dconf
+test -s "$scratch/greeter.db"
+locale -a | grep -Eq '^en_US[.]utf8$'
+locale -a | grep -Eq '^ru_RU[.]utf8$'
+echo 'DESKTOP_GDM_WAYLAND_STATIC_OK'
+
+# A fresh image's built-in policy, not the host or builder's saved users.
+test "$(gsettings get org.gnome.desktop.a11y.applications screen-keyboard-enabled)" = true
+test "$(gsettings get org.gnome.desktop.input-sources sources)" = "[('xkb', 'us'), ('xkb', 'ru')]"
+test "$(gsettings get org.gnome.settings-daemon.peripherals.touchscreen orientation-lock)" = true
+test "$(gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type)" = "'nothing'"
+test "$(gsettings get org.gnome.desktop.wm.preferences button-layout)" = "':minimize,maximize,close'"
+test "$(gsettings range org.gnome.desktop.interface text-scaling-factor | head -1)" = 'type d' ||
+    gsettings range org.gnome.desktop.interface text-scaling-factor | grep -q '^range d '
+gsettings get org.gnome.mutter experimental-features | grep -q "'scale-monitor-framebuffer'"
+echo 'DESKTOP_GSETTINGS_OK'
+
+# Validate the actual Mutter draw/apply path's GLib variant signature without opening a display.
+# Matches desktop/test-panel.py's pure functions while using installed executable.
+python3 -B - <<'PY'
+import runpy
+from gi.repository import GLib
+sw = runpy.run_path('/usr/bin/spacewar-panel')
+m = ('DSI-1', 'V', 'M', 'S')
+mode = lambda hz: (f'1080x2400@{hz}', 1080, 2400, float(hz), 2., [1.,1.5,2.],
+                   {'is-current': GLib.Variant('b', hz == 60)})
+sample = GLib.Variant('(ua((ssss)a(siiddada{sv})a{sv})a(iiduba(ssss)a{sv})a{sv})',
+                     (9, [(m, [mode(60),mode(90),mode(120)], {})],
+                      [(0,0,2.,0,True,[m],{})], {})).unpack()
+n, layout, changed = sw['select'](sample, first=True)
+assert changed
+payload = GLib.Variant(sw['SIG'], (n, 0, layout, {})).unpack()
+assert payload[2][0] == (0,0,1.5,0,True,[('DSI-1','1080x2400@120',{})])
+# Multi-output and invented refresh rates must be rejected.
+bad = (sample[0], sample[1]*2, sample[2], sample[3])
+for v, k in [(bad,{'first': True}), (sample, {'hz':144})]:
+    try: sw['select'](v, **k)
+    except ValueError: pass
+    else: raise AssertionError('unsafe display change accepted')
+print('DESKTOP_MUTTER_VARIANT_OK')
+PY
+
+if (( !base )); then
+    assert_package gir1.2-gudev-1.0
+    assert_package spacewar-workstation
+    UUID=spacewar-touch@spacewar.local
+    active=$(gsettings get org.gnome.shell enabled-extensions)
+    [[ "$active" == *"'$UUID'"* ]]
+    p=/usr/share/gnome-shell/extensions/$UUID
+    test -s "$p/stylesheet.css"
+    test -x /usr/bin/spacewar-touch-run
+    test -s /usr/share/doc/spacewar-touch/touch-check.html
+    python3 - "$p" <<'PY'
+from pathlib import Path
+import json,sys
+p = Path(sys.argv[1])
+m = json.loads((p/'metadata.json').read_text())
+assert m['uuid'] == p.name
+assert m['shell-version'] == ['48'] and m['session-modes'] == ['user']
+s = (p/'extension.js').read_text()
+assert "from './logic.js'" in s
+assert '/dev/uinput' not in s and '/dev/input/event' not in s
+assert 'https://' not in s and 'http://' not in s
+for name in ['gestureActivate', 'get_source_device', 'begin_grab_op', 'visibility-changed']:
+    assert name in s
+print('DESKTOP_EXTENSION_METADATA_OK')
+PY
+    # Native GJS/GIR: load installed code and the real ARM64 typelib methods.
+    # No in-process GNOME Shell session and no privileged key injection here.
+    cat >"$scratch/test.mjs" <<'JS'
+import Clutter from 'gi://Clutter?version=16';
+import GUdev from 'gi://GUdev?version=1.0';
+import Meta from 'gi://Meta?version=16';
+import St from 'gi://St?version=16';
+import {PAD, MODS, MOD_KEYS, chord, physicalKeyboard, shortcutCharacters}
+    from 'file:///usr/share/gnome-shell/extensions/spacewar-touch@spacewar.local/logic.js';
+function must(v, msg) { if (!v) throw new Error(msg); }
+for (const [, k] of [...PAD.nav.flat(), ...PAD.function.flat()]) {
+    must(Number.isInteger(Clutter['KEY_' + k]), 'missing keyval: ' + k);
+}
+for (const name of MODS)
+    must(Number.isInteger(Clutter['KEY_' + MOD_KEYS[name]]), 'missing modifier: ' + name);
+must(typeof GUdev.Client.prototype.query_by_device_file === 'function', 'GUdev query');
+must(typeof GUdev.Device.prototype.get_sysfs_path === 'function', 'GUdev path');
+must(typeof Clutter.InputDevice.prototype.get_device_node === 'function', 'Clutter node');
+must(typeof Clutter.Seat.prototype.list_devices === 'function', 'Clutter seat');
+must(typeof Clutter.Event.prototype.get_source_device === 'function', 'Clutter event');
+must(typeof Meta.Window.prototype.begin_grab_op === 'function', 'Mutter grab');
+must(Number.isInteger(Meta.GrabOp.RESIZING_SE), 'Mutter resize');
+must(typeof St.Button.prototype.connect === 'function', 'St button');
+let events = [];
+chord(['Ctrl', 'Shift'], 'Tab', (k,p) => events.push(k + (p ? '+' : '-')));
+must(events.join(' ') === 'Ctrl+ Shift+ Tab+ Tab- Shift- Ctrl-', 'chord sequence');
+must(shortcutCharacters('сМ', new Set(['Control'])).join('') === 'cv', 'RU shortcuts');
+must(!physicalKeyboard(null), 'no device is not keyboard');
+print('DESKTOP_GJS_ARM64_LOGIC_GIR_OK');
+JS
+    gilib='/usr/lib/gnome-shell:/usr/lib/aarch64-linux-gnu/mutter-16'
+    GI_TYPELIB_PATH="$gilib" LD_LIBRARY_PATH="$gilib" gjs -m "$scratch/test.mjs"
+fi
+echo 'DESKTOP_OFFLINE_OK (пакеты, ARM64 ELF, GDM/Wayland, настройки; оборудование не проверялось)'

@@ -1,0 +1,65 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Применение полного профиля к чистой сборочной копии v0.1.0, только по явной команде."""
+from pathlib import Path
+import hashlib,sys,os
+root=Path(__file__).resolve().parents[1]
+def read(name):return (root/name).read_text()
+def digest(s):return hashlib.sha256(s.encode()).hexdigest()
+args=sys.argv[1:]
+if not args or args[0] not in ('--check','--apply') or len(args)>2 or (len(args)==2 and args[1] not in ('base','full')): sys.exit('Укажите --check или --apply и при необходимости base либо full')
+full=len(args)<2 or args[1]=='full'
+original={
+'ci/build-root':'35d39d8729f3193b7a43dbd6e4bd02887f99466b45e955c14e348df939619c6a',
+'ci/release':'ea1bae377efb1d94266e6384db4bdca8c382f420fac549b3428e9332e5883acc',
+'boot/sources.sh':'a03542647a0283f0105510770076645d7ba67216cbd1041de8bb8b6edb0bab46',
+'kernel/configure':'fa3c88f23da1042cb5614253b0d67aa45f645e4f43dadb20a1ef5b32a00b8bd8',
+'ci/overlay':'50cbfd1d55439287d3fd5c12e797ffed355df27525a3d0b37412b5c3dceed7ca',
+'ci/fetch.py':'210f5fd8b151f4f909e547b75c1f0e08642eb6b5dceddb1e963b2e001ea3b9a5',
+'ci/check':'2ca4b75fe1addd2baa85dbb3f9e09edb58b8bad772bd48768d1671628fe810f5',
+'ci/verify-root.py':'99ab8c514d03940934700393580800b2e01ac4a9e6c3eb4cf0d3cb73a72d0521',
+'base/finalize':'48d6a3e6efd4ff17afae9f84ef81c1fd42bddb79c978e034a689d92affd8554b',
+'base/packages.sha256':'d495dccdd2e596bc735b32a66663f35e02eac2cc745835b27cae443791a45b95'}
+data={}
+for file,expected in original.items():
+    path=(root/file)
+    if path.resolve()!=path or not path.is_file() or digest(read(file))!=expected:
+        sys.exit('Требуется исходная версия 0.1.0 без локальных правок: '+file)
+    data[file]=read(file)
+data['ci/release']=read('extras/ci/release')
+data['boot/sources.sh']=read('extras/ci/sources.sh')
+build=data['ci/build-root'].replace('cleanup(){','cleanup() (').replace('}\ntrap cleanup EXIT',')\ntrap cleanup EXIT')
+build=build.split('e2fsck -fn "$out/rootfs.img"')[0]+'bash extras/ci/finish-image "$out"\n'
+code='cp extras/test-desktop.sh "$t/job/"\nchroot "$root" /bin/bash /run/image/test-desktop.sh'+('' if full else ' --base')
+code+='''
+install -d -m755 "$root/run/sshd" "$root/run/test-tmp"
+mkdir -p "$t/job/build-server/libexec" "$t/job/build-server/tests"
+cp extras/build-server/libexec/ssh_config.py "$t/job/build-server/libexec/"
+cp extras/build-server/tests/test_config.py "$t/job/build-server/tests/"
+chroot "$root" /usr/bin/env TMPDIR=/run/test-tmp PYTHONDONTWRITEBYTECODE=1 /usr/bin/python3 -B /run/image/build-server/tests/test_config.py
+chroot "$root" /usr/bin/apt-get check
+chroot "$root" /bin/bash -c 'test -z "$(dpkg --audit)"'
+echo SPACEWAR_RETEST_OK'''
+data['ci/build-root']=build.replace('chroot "$root" /bin/bash /run/image/finalize','chroot "$root" /bin/bash /run/image/finalize\n'+code)
+if full:
+    data['kernel/configure']+='\nbash "$p/../extras/network/merge-kernel.sh"\n'
+    data['ci/overlay']+='\nbash extras/package.sh "$out"\n'
+    data['base/packages.sha256']+=read('extras/packages.sha256')
+    data['ci/fetch.py']=data['ci/fetch.py'].replace('len(names)==824','len(names)==879')
+    data['ci/check']=data['ci/check'].replace("'base/packages.txt']","'base/packages.txt','extras/packages.txt']")
+    data['ci/verify-root.py']=data['ci/verify-root.py'].replace('>=824','==886').replace("'openssh-server']:","'openssh-server','spacewar-workstation','systemd-resolved','wireguard-tools','strongswan-nm','network-manager-openvpn','tmux','screen']:")
+    data['base/finalize']=data['base/finalize'].replace('dpkg-query -W >',read('extras/finalize')+'\ndpkg-query -W >')
+else:
+    data['ci/verify-root.py']=data['ci/verify-root.py'].replace('>=824','==830')
+files=[s.split()[1].rsplit('/',1)[1] for s in data['base/packages.sha256'].splitlines()]
+if len(files)!=(879 if full else 824) or len(set(files))!=len(files):sys.exit('Нарушена целостность набора пакетов')
+data={k:v for k,v in data.items() if digest(v)!=original[k]}
+if len(data)!=(10 if full else 4):sys.exit('Не все изменения применимы')
+if args[0]=='--apply':
+    for file,s in data.items():
+        p=root/file
+        t=p.with_name(p.name+'.spacewar-new')
+        with t.open('x') as out:out.write(s)
+        t.chmod(p.stat().st_mode & 0o777)
+        os.replace(t,p)
+print('0.1.1 / 879 Debian + 7 Spacewar:' if full else 'Базовый / 824 Debian + 6 Spacewar:',sys.argv[1])

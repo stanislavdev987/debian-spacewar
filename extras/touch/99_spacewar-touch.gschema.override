@@ -1,0 +1,2 @@
+[org.gnome.shell:GNOME]
+enabled-extensions=['spacewar-touch@spacewar.local']

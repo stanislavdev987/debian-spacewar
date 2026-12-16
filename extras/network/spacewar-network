@@ -1,0 +1,250 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Утилита NetworkManager для A063; все сетевые изменения только по запросу."""
+import argparse
+import base64
+import ipaddress as ip
+import json
+import os
+from pathlib import Path
+import re
+import subprocess as sp
+import sys
+import tempfile
+import time
+import uuid
+
+STATE = Path('/etc/spacewar-network')
+NM_UNIT = Path('/etc/systemd/system/NetworkManager.service.d/70-spacewar-vpn.conf')
+GUARD = 'spacewar-vpn-guard.service'
+RECONNECT = 'spacewar-vpn-reconnect.service'
+PRIVATE = tuple(map(ip.ip_network, ['10.0.0.0/8','172.16.0.0/12','192.168.0.0/16','fc00::/7']))
+TUNNEL = r'(?:wg|tun|tap|awg|xfrm|nm-xfrm|ipsec)[-a-zA-Z0-9_]{0,12}'
+os.environ.update(PATH='/usr/sbin:/usr/bin:/sbin:/bin', LC_ALL='C')
+
+def must(ok,why):
+    if not ok:
+        raise ValueError(why)
+
+def target(interactive=False):
+    dt = Path('/sys/firmware/devicetree/base/compatible')
+    must(os.geteuid()==0 and dt.is_file() and b'nothing,spacewar' in dt.read_bytes().split(b'\0'),
+         'Сетевые изменения доступны только на Nothing Phone (1) от root')
+    if interactive:
+        must(sys.stdin.isatty() and not any(os.getenv(v) for v in ('SSH_TTY','SSH_CLIENT','SSH_CONNECTION')),
+             'Требуется локальная консоль. Не выполнять из SSH.')
+        must(input('Соединение может прерваться. Для подтверждения введите A063: ')=='A063',
+             'Отменено')
+
+def write_private(path,data):
+    path.parent.mkdir(parents=True,exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent,mode='w',delete=False,encoding='utf-8') as f:
+        f.write(data)
+        f.flush()
+        os.fsync(f.fileno())
+    os.replace(f.name,path)
+
+def address(a):
+    addr=ip.ip_address(a)
+    must('%' not in a and not (addr.is_multicast or addr.is_unspecified or addr.is_loopback or
+         addr.is_link_local or getattr(addr,'ipv4_mapped',None)), 'Укажите числовой адрес узла')
+    return addr
+
+def fqdn(s):
+    must(0<len(s)<254 and '.' in s and re.search('[a-zA-Z]',s) and all(re.fullmatch(r'[A-Za-z0-9](?:[A-Za-z0-9-]{0,61}[A-Za-z0-9])?',x)
+         for x in s.split('.')), 'Неверное имя для TLS')
+    return s.lower()
+
+def connection(s):
+    value=str(uuid.UUID(s))
+    must(s==value, 'Нужен канонический UUID профиля')
+    return value
+
+def nft_policy(a):
+    must(len(a.tunnel)<=15 and re.fullmatch(TUNNEL,a.tunnel), 'Неожиданное имя VPN-интерфейса')
+    endpoints=[]
+    must(1<=len(a.endpoint)<=16, 'От 1 до 16 конечных точек')
+    for protocol,host,port in a.endpoint:
+        addr=address(host)
+        must(protocol in ('tcp','udp') and re.fullmatch(r'[1-9][0-9]{0,4}',port) and 0<int(port)<65536, 'Протокол/порт')
+        must(int(port) not in (53,853,5353,5355), 'Прямой DNS запрещён')
+        kind='ip' if addr.version==4 else 'ip6'
+        endpoints.append(f'{kind} daddr {addr} {protocol} dport {int(port)} counter accept')
+    for host in a.esp:
+        addr=address(host)
+        kind='ip' if addr.version==4 else 'ip6'
+        must(any(str(addr)==str(address(x[1])) and x[0]=='udp' and x[2] in ('500','4500')
+                 for x in a.endpoint), 'ESP допустим только для указанного IKEv2-сервера')
+        endpoints.append(f'{kind} daddr {addr} meta l4proto esp counter accept')
+    output=['oifname "lo" accept',f'oifname "{a.tunnel}" counter accept',
+            'meta nfproto ipv4 udp sport 68 udp dport 67 accept',
+            'meta nfproto ipv6 udp sport 546 udp dport 547 accept',
+            'ip6 hoplimit 255 icmpv6 type { nd-router-solicit, nd-neighbor-solicit, nd-neighbor-advert } accept',
+            'udp dport { 53, 853, 5353, 5355 } counter drop',
+            'tcp dport { 53, 853, 5353, 5355 } counter drop']
+    output += endpoints
+    for network in a.lan:
+        must('%' not in network and re.fullmatch(r'[0-9A-Fa-f.:]+/[0-9]{1,3}',network), 'Нужен сетевой префикс CIDR без зоны')
+        subnet=ip.ip_network(network,strict=True)
+        must(any(subnet.version==n.version and subnet.subnet_of(n) for n in PRIVATE),'Только адреса домашних сетей')
+        kind='ip' if subnet.version==4 else 'ip6'
+        output.append(f'{kind} daddr {subnet} counter accept')
+    forward=[]
+    for dev in a.share:
+        must(re.fullmatch('[a-zA-Z0-9][a-zA-Z0-9_-]{0,14}',dev) and dev not in ('lo',a.tunnel), 'Интерфейс раздачи')
+        output.append(f'oifname "{dev}" meta nfproto ipv4 udp sport 67 udp dport 68 accept')
+        forward += [f'iifname "{dev}" oifname "{a.tunnel}" counter accept',
+                    f'iifname "{a.tunnel}" oifname "{dev}" ct state established,related counter accept']
+    lines=['destroy table inet spacewar_vpn','table inet spacewar_vpn {']
+    for hook,rules in [('output',output),('forward',forward)]:
+        lines += [f' chain vpn_{hook} {{',f'  type filter hook {hook} priority 10; policy drop;']
+        lines += ['  '+r for r in rules]
+        lines += ['  counter drop',' }']
+    return '\n'.join(lines+['}',''])
+
+def check_dev(name):
+    links=json.loads(sp.check_output(['ip','-j','-d','link','show'],text=True))
+    for link in links:
+        if link['ifname']==name:
+            must(link.get('linkinfo',{}).get('info_kind') in {'wireguard','tun','xfrm','amneziawg'},
+                 'Имя занято не туннельным интерфейсом')
+
+def guard(a):
+    rules=nft_policy(a)
+    if a.cmd=='render':
+        sys.stdout.write(rules)
+        return
+    target(True)
+    check_dev(a.tunnel)
+    sp.run(['nft','--check','-f','-'],input=rules,text=True,check=True)
+    sp.run(['nft','-f','-'],input=rules,text=True,check=True)
+    print('Правила активны. Снять только локально: sudo spacewar-network disarm')
+    write_private(STATE/'guard.nft',rules)
+    write_private(NM_UNIT,f'[Unit]\nRequires={GUARD}\nAfter={GUARD}\n')
+    sp.run(['systemctl','daemon-reload'],check=True)
+
+def disarm():
+    target(True)
+    NM_UNIT.unlink(missing_ok=True)
+    sp.run(['systemctl','daemon-reload'],check=True)
+    sp.run(['systemctl','stop',GUARD],check=True)
+    sp.run(['nft','-f','-'],input='destroy table inet spacewar_vpn\n',text=True,check=True)
+    (STATE/'guard.nft').unlink(missing_ok=True)
+
+def nm(*args):
+    return sp.check_output(['nmcli','--wait','15',*args],text=True,timeout=22).strip()
+
+def retry_plan(cid):
+    active=nm('-g','UUID','connection','show','--active').splitlines()
+    if cid in active:
+        return False
+    devices=nm('-t','-f','TYPE,STATE','device','status').splitlines()
+    return any(s.split(':')[0] in ('wifi','ethernet','gsm','bluetooth') and
+               s.partition(':')[2]=='connected' for s in devices)
+
+def maintain():
+    target()
+    cid=connection((STATE/'vpn-uuid').read_text().strip())
+    wait=5
+    while True:
+        try:
+            if retry_plan(cid):
+                nm('connection','up','uuid',cid)
+            wait=15
+        except (sp.SubprocessError, OSError):
+            wait=min(120,wait*2)
+        time.sleep(wait)
+
+def enable_retry(cid):
+    target(True)
+    if cid=='off':
+        sp.run(['systemctl','disable','--now',RECONNECT],check=True)
+        (STATE/'vpn-uuid').unlink(missing_ok=True)
+        return
+    cid=connection(cid)
+    kind=nm('-g','connection.type','connection','show','uuid',cid)
+    must(kind in ('wireguard','vpn'),'Перезапускать можно только WireGuard и VPN')
+    must(not nm('-g','connection.permissions','connection','show','uuid',cid),'Требуется системный профиль')
+    write_private(STATE/'vpn-uuid',cid+'\n')
+    sp.run(['systemctl','enable',RECONNECT],check=True)
+    sp.run(['systemctl','restart',RECONNECT],check=True)
+
+def doh_config(addr,name,path):
+    host=fqdn(name)
+    addr=address(addr)
+    addr=f'[{addr}]' if addr.version==6 else str(addr)
+    must(re.fullmatch(r'/[A-Za-z0-9._~/-]{0,180}',path), 'Неверный путь DoH')
+    def lp(s):
+        return bytes([len(s)])+s.encode('ascii')
+    raw=b'\x02'+bytes(8)+lp(addr)+b'\0'+lp(host)+lp(path)
+    stamp=base64.urlsafe_b64encode(raw).decode().rstrip('=')
+    return ("server_names = ['spacewar']\nlisten_addresses = ['127.0.0.2:53']\n"
+            "ignore_system_dns = true\nnetprobe_timeout = 0\n"
+            "require_dnssec = false\nrequire_nolog = false\nrequire_nofilter = false\n"
+            "ipv4_servers = true\nipv6_servers = true\ndnscrypt_servers = false\ndoh_servers = true\n"
+            "[static.'spacewar']\n" + f"stamp = 'sdns://{stamp}'\n")
+
+def dns_args(a):
+    cid=connection(a.uuid)
+    if a.server=='loopback':
+        must(not a.name, 'DoH: имя задаётся в stamp')
+        server='127.0.0.2'
+        family=4
+        mode='no'
+    else:
+        must(a.name, 'DoT: нужен сервер аутентификации')
+        addr=address(a.server)
+        family=addr.version
+        server=str(addr)+'#'+fqdn(a.name)
+        mode='yes'
+    args=['connection','modify','uuid',cid,'connection.dns-over-tls',mode]
+    for v in (4,6):
+        args += [f'ipv{v}.ignore-auto-dns','yes',f'ipv{v}.dns-priority','-1000',
+                 f'ipv{v}.dns',server if v==family else '',
+                 f'ipv{v}.dns-search','~.' if v==family else '']
+    return args
+
+def dns(a):
+    args=dns_args(a)
+    target(True)
+    must(Path('/etc/resolv.conf').resolve()==Path('/run/systemd/resolve/stub-resolv.conf'),
+         'Нужна стандартная ссылка systemd-resolved')
+    sp.run(['systemctl','is-active','--quiet','systemd-resolved'],check=True)
+    nm(*args)
+    print('Профиль обновлён. Переподключите его и проверьте resolvectl status.')
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    cmd=parser.add_subparsers(dest='cmd',required=True)
+    for act in ('render','arm'):
+        p=cmd.add_parser(act,help='Вывести правила' if act=='render' else 'Включить правила и защиту при старте NM')
+        p.add_argument('tunnel')
+        p.add_argument('--endpoint',nargs=3,metavar=('PROTO','IP','PORT'),action='append',required=True)
+        p.add_argument('--esp',action='append',default=[])
+        p.add_argument('--lan',action='append',default=[])
+        p.add_argument('--share',action='append',default=[])
+    cmd.add_parser('disarm',help='Снять правила только проекта')
+    p=cmd.add_parser('reconnect',help='Повторное подключение VPN по UUID или off')
+    p.add_argument('uuid')
+    cmd.add_parser('maintain',help='Внутренняя служба NetworkManager')
+    p=cmd.add_parser('doh-config',help='Вывести настройки локального DNSCrypt Proxy для DoH')
+    p.add_argument('address')
+    p.add_argument('name')
+    p.add_argument('--path',default='/dns-query')
+    p=cmd.add_parser('dns',help='Записать DNS в профиль, не активируя')
+    p.add_argument('uuid')
+    p.add_argument('server',help='IP сервера DNS over TLS или loopback для локального DoH')
+    p.add_argument('name',nargs='?')
+    a=parser.parse_args()
+    if a.cmd in ('render','arm'): guard(a)
+    elif a.cmd=='disarm': disarm()
+    elif a.cmd=='maintain': maintain()
+    elif a.cmd=='reconnect': enable_retry(a.uuid)
+    elif a.cmd=='doh-config': sys.stdout.write(doh_config(a.address,a.name,a.path))
+    elif a.cmd=='dns': dns(a)
+
+if __name__=='__main__':
+    try: main()
+    except (ValueError,OSError,sp.SubprocessError) as err:
+        print('Ошибка:',err,file=sys.stderr)
+        sys.exit(1)

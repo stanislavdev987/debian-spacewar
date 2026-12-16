@@ -1,0 +1,24 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# ТОЛЬКО созданный сборщиком RAW, не телефон, не /dev и не исходник владельца.
+set -euo pipefail
+out=$(realpath "$1")
+raw="$out/rootfs.img"
+[[ -f "$raw" && ! -L "$raw" && $(stat -c '%h:%s' "$raw") = 1:8589934592 && ! -e "$out/SHA256SUMS.raw" ]]
+e2fsck -fn "$raw" || exit 1
+python3 ci/verify-root.py "$raw" || exit 1
+# Журнал и свободные блоки не должны сохранять старые временные файлы установки.
+features=$(LC_ALL=C dumpe2fs -h "$raw" 2>/dev/null | sed -n 's/^Filesystem features: *//p')
+[[ " $features " == *' has_journal '* ]]
+if [[ " $features " == *' orphan_file '* ]];then tune2fs -O ^orphan_file "$raw"; fi
+tune2fs -O ^has_journal "$raw"
+e2fsck -f -E discard,no_optimize_extents -p "$raw" || exit 1
+tune2fs -j "$raw"
+if [[ " $features " == *' orphan_file '* ]];then tune2fs -O orphan_file "$raw"; fi
+python3 -B - "$raw" <<'PY'
+import sys
+sys.path.insert(0,'extras/ci')
+from public import inspect_image,Path
+inspect_image(Path(sys.argv[1]))
+PY
+(cd "$out";sha256sum rootfs.img > SHA256SUMS.raw)

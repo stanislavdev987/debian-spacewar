@@ -1,0 +1,32 @@
+.spacewar-touch-top {
+    padding: 4px 8px;
+    spacing: 6px;
+}
+.spacewar-touch-top-row {
+    spacing: 6px;
+}
+.spacewar-touch-key {
+    min-height: 34px;
+    min-width: 32px;
+    padding: 0 3px;
+    border-radius: 9px;
+    background-color: rgba(235, 240, 248, 0.13);
+    color: #fff;
+}
+.spacewar-touch-key:active, .spacewar-touch-key:checked {
+    background-color: #3584e4;
+}
+.spacewar-touch-indicator {
+    spacing: 6px;
+    padding: 0 7px;
+}
+.spacewar-touch-mini-icon {
+    icon-size: 15px;
+}
+.spacewar-touch-grab {
+    padding: 12px 15px;
+    spacing: 8px;
+    border-radius: 12px;
+    background-color: #28292e;
+    color: #fff;
+}

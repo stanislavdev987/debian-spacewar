@@ -1,0 +1,14 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+export PYTHONDONTWRITEBYTECODE=1
+cd "$(dirname "$0")"/../..
+python3 -B extras/ci/test-guards.py
+python3 -B extras/network/test.py
+python3 -B extras/probe/test.py
+node extras/touch/test.mjs
+for path in extras/{test-desktop.sh,package.sh,finalize,ci/{test-extras,release,finish-image,sources.sh},touch/*.sh,network/*.sh,build-server/{*.sh,bin/*}}; do bash -n "$path"; done
+python3 -B extras/ci/source-pack.py --check
+python3 -B extras/personal/test_personal.py
+python3 -B extras/personal/prepare.py probe --work "${RUNNER_TEMP:-/tmp}"
+python3 -B extras/ci/test-source.py

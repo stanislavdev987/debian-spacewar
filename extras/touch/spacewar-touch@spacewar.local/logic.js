@@ -1,0 +1,65 @@
+// SPDX-License-Identifier: MIT
+export const MODS = ['Control', 'Alt', 'Shift', 'Super'];
+export const MOD_KEYS = {
+    Control: 'Control_L', Alt: 'Alt_L', Shift: 'Shift_L', Super: 'Super_L',
+};
+export const PAD = {
+    nav: [
+        [['Esc', 'Escape'], ['Tab', 'Tab'], ['↑', 'Up'], ['⌫', 'BackSpace'],
+            ['Home', 'Home'], ['PgUp', 'Page_Up']],
+        [['Del', 'Delete'], ['←', 'Left'], ['↓', 'Down'], ['→', 'Right'],
+            ['End', 'End'], ['PgDn', 'Page_Down']],
+    ],
+    function: [0, 6].map(base => Array.from({length: 6}, (_, i) => {
+        const name = `F${base + i + 1}`;
+        return [name, name];
+    })),
+};
+const RU = 'ёйцукенгшщзхъфывапролджэячсмитьбю';
+const US = '`qwertyuiop[]asdfghjkl;\'zxcvbnm,.';
+export function shortcutCharacters(str, modifiers) {
+    // Match positional shortcuts such as Ctrl+С/Сtrl+V under the Russian layout.
+    // Never transliterate normal text or Shift-only choices.
+    if (!MODS.some(m => m !== 'Shift' && modifiers.has(m)))
+        return Array.from(str);
+    return Array.from(str, c => {
+        const i = RU.indexOf(c.toLowerCase());
+        return i < 0 ? c : US[i];
+    });
+}
+
+export function chord(mods, key, emit) {
+    const pressed = [];
+    try {
+        for (const k of mods) {
+            emit(k, true);
+            pressed.push(k);
+        }
+        emit(key, true);
+        pressed.push(key);
+    } finally {
+        let saved;
+        for (const k of pressed.reverse()) {
+            try {
+                emit(k, false);
+            } catch (e) {
+                saved ??= e;
+            }
+        }
+        if (saved)
+            throw saved;
+    }
+}
+
+export function physicalKeyboard(info) {
+    if (!info || info.keyboard !== '1' ||
+        !/^\/dev\/input\/event[0-9]+$/.test(info.node ?? '') ||
+        typeof info.path !== 'string' || !info.path.startsWith('/sys/devices/'))
+        return false;
+    if (!info.path.startsWith('/sys/devices/virtual/'))
+        return true;
+    // BlueZ's physical HID peripherals can be exposed through Linux UHID.
+    // Other virtual nodes (our OSK/RDP/uinput/Power Button) are not keyboards here.
+    return info.bus === 'bluetooth' &&
+        /^\/sys\/devices\/virtual\/misc\/uhid\/0005:[0-9a-f]{4}:[0-9a-f]{4}\.[0-9a-f]+\/input\/input[0-9]+\/event[0-9]+$/i.test(info.path);
+}

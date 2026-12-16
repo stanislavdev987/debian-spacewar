@@ -1,0 +1,16 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Подписанный Debian trixie 13.8 main/arm64; не ставим пакет в систему.
+set -euo pipefail
+out=$(realpath -m "${1:?Нужен новый каталог}")
+[[ ! -e "$out" ]]
+mkdir -p "$out";cd "$out"
+sha=46ab857742482bfc9ad7ac9003f4fd099d594a2102ae7e5b6749325337855572
+for mirror in https://deb.debian.org/debian https://snapshot.debian.org/archive/debian/20261215T000000Z;do
+    if curl --proto '=https' --proto-redir '=https' -fsSL --retry 3 "$mirror/pool/main/a/android-platform-tools/mkbootimg_34.0.5-12_all.deb" -o pkg.deb && echo "$sha  pkg.deb" | sha256sum --status -c -;then
+        dpkg-deb -x pkg.deb .
+        test -x usr/bin/mkbootimg
+        exit 0
+    fi
+done
+exit 1

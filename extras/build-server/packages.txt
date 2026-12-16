@@ -1,0 +1,7 @@
+rsync
+tmux
+screen
+wl-clipboard
+libfuse2t64
+exfatprogs
+ntfs-3g

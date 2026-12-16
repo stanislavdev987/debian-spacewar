@@ -1,0 +1,8 @@
+{
+  "uuid": "spacewar-touch@spacewar.local",
+  "name": "Spacewar Touch",
+  "description": "GNOME 48 touch controls and additional screen keyboard keys",
+  "shell-version": ["48"],
+  "session-modes": ["user"],
+  "version": 1
+}

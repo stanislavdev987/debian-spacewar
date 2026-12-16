@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""Диагностика Linux/Termux: только чтение на A063; выбор USB-разрешения отдельно."""
+import argparse
+import json
+import os
+import re
+import stat
+import sys
+from pathlib import Path
+from host import (Tools, HostError, add_options, adb_word, classify, fastboot_value,
+                  serial_rows, USB_PATH)
+
+ADB_PROPS = (
+    'ro.product.device', 'ro.product.vendor.device', 'ro.product.model',
+    'ro.boot.slot_suffix', 'ro.boot.flash.locked', 'ro.boot.vbmeta.device_state',
+    'ro.boot.dynamic_partitions', 'ro.build.version.release', 'ro.build.version.sdk',
+    'ro.build.id', 'ro.bootmode',
+)
+FB_KEYS = ('is-userspace', 'product', 'unlocked', 'current-slot', 'slot-count',
+           'has-slot:boot', 'has-slot:vendor_boot', 'has-slot:dtbo',
+           'has-slot:vbmeta', 'has-slot:userdata')
+FB_SIZES = ('boot_a', 'boot_b', 'vendor_boot_a', 'vendor_boot_b',
+            'dtbo_a', 'dtbo_b', 'vbmeta_a', 'vbmeta_b', 'userdata', 'super')
+
+
+def enum(v, values):
+    return v if v in values else 'unknown'
+
+
+def match_model(v):
+    return enum(v, ('spacewar', 'a063'))
+
+
+def safe_build(v):
+    return v if re.fullmatch(r'[A-Za-z]{2,6}[0-9][A-Za-z0-9]{1,6}\.[0-9]{6}\.[0-9]{3}(?:\.[a-z][0-9]{1,2})?', v) else 'unknown'
+
+
+def adb_report(tools):
+    state = tools.call('adb','-d','get-state')
+    if adb_word(state, r'(?:device|unauthorized|offline)') != 'device':
+        raise HostError('Нужно ровно одно разрешённое ADB USB‑устройство: ' + classify(state))
+    vals = {k:adb_word(tools.call('adb','-d','shell','getprop',k)) for k in ADB_PROPS}
+    d = {k: match_model(vals[k].lower()) for k in ADB_PROPS[:3]}
+    d['slot_hint'] = {'_a': 'a', '_b': 'b'}.get(vals['ro.boot.slot_suffix'], 'unknown')
+    d['bootloader_locked_hint'] = {'0': 'no', '1': 'yes'}.get(vals['ro.boot.flash.locked'], 'unknown')
+    d['vbmeta_state_hint'] = enum(vals['ro.boot.vbmeta.device_state'], ('locked', 'unlocked'))
+    d['dynamic_partitions_hint'] = enum(vals['ro.boot.dynamic_partitions'], ('true', 'false'))
+    d['android_release'] = vals['ro.build.version.release'] if re.fullmatch(r'[0-9]{1,2}(?:\.[0-9]{1,2}){0,2}', vals['ro.build.version.release']) else 'unknown'
+    d['android_sdk'] = vals['ro.build.version.sdk'] if re.fullmatch(r'[0-9]{2}', vals['ro.build.version.sdk']) else 'unknown'
+    d['android_build_id_if_standard'] = safe_build(vals['ro.build.id'])
+    d['android_bootmode_hint'] = enum(vals['ro.bootmode'], ('normal', 'recovery', 'fastboot'))
+    return d, 'continue-read-only' if 'spacewar' in (d['ro.product.vendor.device'], d['ro.product.device']) else 'identity-unconfirmed'
+
+
+def fastboot_report(tools):
+    devices = serial_rows(tools.call('fastboot','devices'),adb=False)
+    if len(devices)!=1:
+        raise HostError('Нужно ровно одно подключение Fastboot по USB')
+    serial = devices[0][0]
+
+    def get(key):
+        reply = tools.call('fastboot','-s',serial,'getvar',key)
+        try:
+            return fastboot_value(reply,key,optional=True) or ''
+        except HostError:
+            if classify(reply) in ('не предоставлен доступ к USB','устройство не найдено'):
+                raise
+            return ''
+    vals = {k: get(k) for k in FB_KEYS}
+    data = {
+        'is_userspace': enum(vals['is-userspace'], ('yes', 'no')),
+        'product': match_model(vals['product']),
+        'unlocked_hint': {'1':'yes','true':'yes','0':'no','false':'no'}.get(vals['unlocked'],enum(vals['unlocked'], ('yes', 'no'))),
+        'current_slot': enum(vals['current-slot'], ('a', 'b')),
+        'slot_count': enum(vals['slot-count'], ('2',)),
+        'has_slot': {key.split(':')[1]: enum(vals[key], ('yes', 'no')) for key in FB_KEYS if key.startswith('has-slot:')},
+        'partition_sizes_bytes': {},
+    }
+    for part in FB_SIZES:
+        n = get('partition-size:' + part)
+        v = int(n,16) if re.fullmatch(r'0x[0-9a-f]{1,11}',n) else 0
+        data['partition_sizes_bytes'][part] = v if 512 <= v <= 1 << 40 and v % 512 == 0 else 'unknown'
+    verdict = 'continue-read-only' if (data['product'] in ('spacewar','a063') and data['is_userspace']=='no'
+                                      and data['slot_count']=='2' and data['current_slot'] in ('a','b')
+                                      and data['unlocked_hint']=='yes') else 'identity-or-bootloader-unconfirmed'
+    return data, verdict
+
+
+def usb_report(tools, requested):
+    paths = tools.usb_paths()
+    if requested:
+        # CLI opt-in: the Android permission dialog is on the host Honor, not a change to A063.
+        if not re.fullmatch(USB_PATH,requested):
+            raise HostError('Нужен путь /dev/bus/usb/NNN/NNN из локального списка')
+        tools.request_usb(requested,paths)
+    result = {'attached_usb_devices':len(paths),
+              'host_usb_permission':'granted' if requested else 'not-requested'}
+    return result, 'usb-inventory'
+
+
+def write_report(dest, data):
+    text = json.dumps(data, ensure_ascii=False, indent=2) + '\n'
+    if dest is not None:
+        fd = os.open(dest, os.O_CREAT | os.O_EXCL | os.O_WRONLY | os.O_NOFOLLOW, 0o600)
+        with os.fdopen(fd, 'w', encoding='utf-8') as f:
+            if stat.S_IMODE(os.fstat(f.fileno()).st_mode) != 0o600:
+                dest.unlink()
+                raise OSError('Unsafe log permission')
+            f.write(text)
+    return text
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('transport', choices=('adb','fastboot','usb'))
+    p.add_argument('--log', type=Path, help='Новый локальный JSON; не кладите в /sdcard')
+    p.add_argument('--request-usb-permission', metavar='USB_PATH',
+                   help='Только с usb: запросить штатное USB-разрешение Android на хосте')
+    add_options(p)
+    args = p.parse_args()
+    if args.request_usb_permission and args.transport!='usb':
+        p.error('--request-usb-permission доступен только с usb')
+    tools = Tools(args,scan=True)
+    try:
+        if args.transport=='usb':
+            data,outcome = usb_report(tools,args.request_usb_permission)
+        else:
+            data,outcome = (adb_report if args.transport=='adb' else fastboot_report)(tools)
+        print(write_report(args.log, {'host':tools.mode,'transport':args.transport,
+                                     'status':outcome,'read_only_on_a063':True,'facts':data}),end='')
+    except HostError as e:
+        p.exit(2,str(e)+'\n')
+    except OSError:
+        p.exit(2,'Ошибка USB-инструмента или создания приватного файла JSON (0600)\n')
+    return 0 if outcome in ('continue-read-only','usb-inventory') else 2
+
+
+if __name__ == '__main__':
+    sys.exit(main())

@@ -1,0 +1,15 @@
+[Unit]
+Description=Spacewar IPv4/IPv6 VPN guard
+DefaultDependencies=no
+After=local-fs.target systemd-modules-load.service nftables.service
+Before=network-pre.target NetworkManager.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/sbin/nft -f /etc/spacewar-network/guard.nft
+ExecReload=/usr/sbin/nft -f /etc/spacewar-network/guard.nft
+RemainAfterExit=yes
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+CapabilityBoundingSet=CAP_NET_ADMIN

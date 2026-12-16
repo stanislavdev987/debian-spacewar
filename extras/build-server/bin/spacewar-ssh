@@ -1,0 +1,48 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+unit=spacewar-sshd.service
+root=/etc/spacewar/ssh
+usage() {
+    echo 'sudo spacewar-ssh setup USER КЛЮЧ.pub IP [PORT] | start | enable | stop | disable | status' >&2
+    exit 64
+}
+[[ $EUID == 0 ]] || usage
+mkdir -p -m 0755 /run/lock
+exec 8>/run/lock/spacewar-ssh.lock
+flock -x 8
+check_other() {
+    for s in ssh.socket ssh.service; do
+        if systemctl is-active --quiet "$s" || systemctl is-enabled --quiet "$s"; then
+            echo "Другой OpenSSH активен или включён ($s). Сохраняем существующий доступ. Используйте локальную консоль." >&2
+            exit 69
+        fi
+    done
+}
+case "${1:-}" in
+    setup)
+        [[ $# == 4 || $# == 5 ]] || usage
+        check_other
+        if systemctl is-active --quiet "$unit"; then
+            echo 'Перед сменой ключа/IP остановите службу из локальной консоли.' >&2; exit 69
+        fi
+        install -d -o root -g root -m 0755 /run/sshd
+        shift
+        /usr/libexec/spacewar/ssh_config.py setup "$@" ;;
+    start|enable)
+        [[ $# == 1 ]] || usage
+        check_other
+        [[ -s "$root/sshd_config" ]] || { echo 'Сначала setup.' >&2; exit 69; }
+        systemctl start "$unit"
+        systemctl is-active --quiet "$unit"
+        if [[ $1 == enable ]]; then systemctl enable "$unit"; fi
+        echo 'Слушающий адрес:'
+        grep -E '^(ListenAddress|Port|AllowUsers) ' "$root/sshd_config"
+        ssh-keygen -lf "$root/host_ed25519.pub" ;;
+    stop|disable)
+        [[ $# == 1 ]] || usage
+        if [[ $1 == disable ]]; then systemctl disable --now "$unit"; else systemctl stop "$unit"; fi ;;
+    status) [[ $# == 1 ]] || usage; exec systemctl status "$unit" --no-pager ;;
+    *) usage ;;
+esac

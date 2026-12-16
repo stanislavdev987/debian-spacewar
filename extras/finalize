@@ -1,0 +1,12 @@
+# Дополнение полного профиля v0.1.1. Выполнять только в неперсонализированном образе.
+test "$(dpkg-query -W -f='${Version}' spacewar-workstation)" = 0.1.1-1
+systemctl --root=/ enable systemd-resolved.service
+ln -sfn /run/systemd/resolve/stub-resolv.conf /etc/resolv.conf
+test -x /usr/bin/spacewar-network
+test -x /usr/bin/spacewar-touch-run
+test -f /usr/share/gnome-shell/extensions/spacewar-touch@spacewar.local/extension.js
+command -v spacewar-ssh
+command -v spacewar-build
+test ! -f /etc/spacewar/ssh/sshd_config
+test ! -f /etc/systemd/system/multi-user.target.wants/spacewar-sshd.service
+test ! -f /etc/systemd/system/multi-user.target.wants/spacewar-vpn-guard.service

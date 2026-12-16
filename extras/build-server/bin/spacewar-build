@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Поддержка по умолчанию: запуск только владельцем с sudo, без sudoers-послаблений.
+set -euo pipefail
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin
+usage() {
+    cat >&2 <<'TXT'
+Из каталога проекта запустите от обычного пользователя:
+  sudo spacewar-build start ИМЯ -- КОМАНДА [АРГУМЕНТЫ]
+  sudo spacewar-build status|logs|stop ИМЯ
+TXT
+    exit 64
+}
+[[ $# -ge 2 && $EUID -eq 0 && ${SUDO_UID:-} =~ ^[0-9]+$ && ${SUDO_UID:-0} -ge 1000 &&
+   ${SUDO_UID:-} != 65534 ]] || usage
+IFS=: read -r user _ uid gid _ home shell < <(getent passwd "$SUDO_UID")
+[[ -n "$user" && "$uid" == "$SUDO_UID" && "$user" == "${SUDO_USER:-}" ]] || usage
+name=$2
+[[ "$name" =~ ^[a-z][a-z0-9-]{0,47}$ ]] || usage
+unit=sw-build-u$uid-$name.service
+case $1 in
+    start)
+        [[ $# -ge 4 && $3 == -- ]] || usage
+        shift 3
+        work=$(/bin/pwd -P)
+        [[ "$work" != / ]] || { echo 'Перейдите в каталог проекта.' >&2; exit 64; }
+        [[ "$work" != *"%"* && "$work" != *$'\n'* ]] || { echo "Недопустимый путь проекта." >&2; exit 64; }
+        # The inhibitor holds a logind lease as root. The command always runs
+        # with full privilege drop and a clean environment. Never source project files as root.
+        systemd-run --unit="$unit" --description="Spacewar build $uid/$name" \
+            --service-type=exec --expand-environment=no \
+            --property=IgnoreOnIsolate=yes --property=KillMode=control-group \
+            --property="WorkingDirectory=$work" --property=UMask=0077 \
+            --property=StandardOutput=journal --property=StandardError=journal \
+            /usr/bin/systemd-inhibit --what=sleep --mode=block --who="Spacewar:$uid" \
+            --why="Build $name" /usr/bin/setpriv --reuid="$uid" --regid="$gid" \
+            --init-groups --reset-env --no-new-privs -- "$@"
+        printf 'Журнал: sudo spacewar-build logs %s\n' "$name" ;;
+    status) [[ $# == 2 ]] || usage; exec systemctl status "$unit" --no-pager ;;
+    logs) [[ $# == 2 ]] || usage; exec journalctl -u "$unit" -n 50 -f ;;
+    stop) [[ $# == 2 ]] || usage; exec systemctl stop "$unit" ;;
+    *) usage ;;
+esac
