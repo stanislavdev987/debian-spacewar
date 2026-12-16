@@ -1,0 +1,53 @@
+name: Spacewar • импорт проверенного комплекта
+on:
+  workflow_dispatch:
+    inputs:
+      source_commit:
+        description: 'Полный SHA коммита с архивом spacewar-source.tar.gz'
+        type: string
+        required: true
+permissions: {}
+jobs:
+  import:
+    if: github.repository == 'stanislavdev987/debian-spacewar' && github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          fetch-depth: 0
+      - name: Проверка источника и атомарная фиксация файлов без запуска содержимого
+        env:
+          IMPORT_COMMIT: ${{ inputs.source_commit }}
+        run: |
+          set -euo pipefail
+          [[ $IMPORT_COMMIT =~ ^[0-9a-f]{40}$ ]]
+          git merge-base --is-ancestor "$IMPORT_COMMIT" "$GITHUB_SHA"
+          test "$(git rev-parse "$IMPORT_COMMIT:spacewar-source.tar.gz")" = "$(git rev-parse HEAD:spacewar-source.tar.gz)"
+          echo "fdc2e6b4071a5311740a7424ff2105a8e04222164af9ab3caf2eab6bfa70ea43  spacewar-source.tar.gz" | sha256sum --strict -c -
+          python3 - <<'PY'
+          from pathlib import Path, PurePosixPath
+          import os,tarfile
+          allowed={'README.md','LICENSE','.gitignore','base','ci','memory','boot','hw','desktop','docs','kernel','android'}
+          seen=set()
+          with tarfile.open('spacewar-source.tar.gz','r:gz') as arc:
+              rows=arc.getmembers()
+              if len(rows)!=165 or sum(x.size for x in rows)>6*1024*1024:raise SystemExit('Размер')
+              for x in rows:
+                  p=PurePosixPath(x.name)
+                  if not x.isfile() or not p.parts or p.is_absolute() or p.parts[0] not in allowed or p.as_posix()!=x.name or x.name in seen or '..' in p.parts or any(t.lower() in ('.git','.github') for t in p.parts) or '\\' in x.name or x.mode not in (0o644,0o755):raise SystemExit('Недопустимый путь')
+                  if any(Path(d).is_symlink() for d in [p,*p.parents]) or (Path(p).exists() and p.as_posix()!='README.md'): raise SystemExit('Конфликт')
+                  seen.add(x.name)
+              for x in rows:
+                  p=Path(x.name)
+                  p.parent.mkdir(parents=True,exist_ok=True)
+                  p.write_bytes(arc.extractfile(x).read())
+                  p.chmod(x.mode)
+          PY
+          git rm -- spacewar-source.tar.gz
+          git add -- README.md LICENSE .gitignore base ci memory boot hw desktop docs kernel android
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m 'Добавить сборщик Debian ARM64 и поддержку Spacewar'
+          git push origin HEAD:refs/heads/main
