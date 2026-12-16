@@ -5,6 +5,10 @@ on:
     paths-ignore: ['**.md']
   workflow_dispatch:
     inputs:
+      baseline:
+        type: boolean
+        description: 'Проверить минимальную сборку 0.1.0 вместо полной 0.1.1'
+        default: false
       prerelease:
         type: boolean
         description: 'Опубликовать тестовый релиз на выбранном теге v* после проверки лицензий'
@@ -16,6 +20,7 @@ concurrency:
   cancel-in-progress: false
 env:
   SOURCE_DATE_EPOCH: '1797033600'
+  SPACEWAR_PROFILE: ${{ inputs.baseline && 'base' || 'full' }}
 jobs:
   kernel:
     runs-on: ubuntu-24.04-arm
@@ -23,18 +28,30 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Подготовка и проверка профиля
+        run: |
+          set -euo pipefail
+          python3 -B extras/prepare.py --apply "$SPACEWAR_PROFILE"
+          echo "Профиль: $SPACEWAR_PROFILE"
+          uname -m
+          python3 -V
+          df -h .
       - name: Проверки и инструменты
         run: |
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends build-essential patch bc flex bison libelf-dev libssl-dev kmod cpio perl python3-gi device-tree-compiler ccache zstd e2fsprogs
+          sudo apt-get install -y --no-install-recommends build-essential patch bc flex bison libelf-dev libssl-dev kmod cpio perl python3-gi device-tree-compiler ccache zstd e2fsprogs openssh-client
           test "$(uname -m)" = aarch64
+          gcc --version
+          ld --version
+          node -v
           bash ci/check
+          bash extras/ci/test-extras
           ccache -M 1200M
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: ~/.cache/ccache
-          key: a64-kernel-${{ hashFiles('kernel/**') }}-${{ github.sha }}
-          restore-keys: a64-kernel-${{ hashFiles('kernel/**') }}-
+          key: a64-kernel-${{ hashFiles('kernel/**','extras/network/network.config','extras/network/merge-kernel.sh') }}-${{ github.sha }}
+          restore-keys: a64-kernel-${{ hashFiles('kernel/**','extras/network/network.config','extras/network/merge-kernel.sh') }}-
       - name: Ядро, DTB и модули
         run: |
           set -o pipefail
@@ -42,6 +59,7 @@ jobs:
           USE_CCACHE=1 SOURCE_TAR=1 bash kernel/build.sh "$RUNNER_TEMP/k" 2>&1 | tee kernel.log
           bash kernel/test.sh "$RUNNER_TEMP/k"
           python3 hw/verify-kernel.py "$RUNNER_TEMP/k"
+          if [[ $SPACEWAR_PROFILE == full ]]; then python3 -B extras/network/test.py "$RUNNER_TEMP/k"; fi
           ccache -s
           tar -C "$RUNNER_TEMP/k" -cf - . | zstd -T2 -3 > kernel.tar.zst
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
@@ -63,6 +81,14 @@ jobs:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
+      - name: Подготовка и проверка профиля
+        run: |
+          set -euo pipefail
+          python3 -B extras/prepare.py --apply "$SPACEWAR_PROFILE"
+          echo "Профиль: $SPACEWAR_PROFILE"
+          uname -m
+          python3 -V
+          df -h .
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: spacewar-kernel
@@ -74,19 +100,34 @@ jobs:
         run: |
           set -o pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends e2fsprogs kmod zstd device-tree-compiler
+          sudo apt-get install -y --no-install-recommends e2fsprogs kmod zstd device-tree-compiler qemu-system-arm
           mkdir kernel-out
           tar -C kernel-out --zstd -xf kernel.tar.zst
           rm kernel.tar.zst
           python3 ci/fetch.py "$HOME/trixie-debs"
           df -h .
-          sudo bash ci/build-root "$PWD/out" "$HOME/trixie-debs" "$PWD/kernel-out" 2>&1 | tee system.log
+          sudo losetup -f
+          bash extras/ci/mkbootimg-ref "$RUNNER_TEMP/ref"
+          sudo env CI=true "PATH=$RUNNER_TEMP/ref/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin" unshare --mount --propagation private bash ci/build-root "$PWD/out" "$HOME/trixie-debs" "$PWD/kernel-out" 2>&1 | tee system.log
           sudo chown -R "$(id -u):$(id -g)" out
+          grep -Fx 'True' system.log
+          grep -F 'DESKTOP_OFFLINE_OK' system.log
+          grep -F 'SPACEWAR_RETEST_OK' system.log
+          python3 -B extras/probe/qemu-probe.py "$PWD/kernel-out" "$PWD/out" "$RUNNER_TEMP/spacewar-qemu-probe"
+          cat "$RUNNER_TEMP/spacewar-qemu-probe/result.json"
           mkdir release
           cp kernel-out/linux-*.tar.gz release/
           bash boot/sources.sh "$PWD/release"
           bash ci/release out release
           (cd release;sha256sum --quiet -c SHA256SUMS)
+      - name: Исходники Debian из подписанного индекса для публикуемого тега
+        if: github.event_name == 'workflow_dispatch' && inputs.prerelease && startsWith(github.ref, 'refs/tags/v') && github.repository == 'stanislavdev987/debian-spacewar'
+        run: |
+          set -euo pipefail
+          python3 -B extras/ci/source-pack.py --download debian-sources
+          (cd debian-sources;sha256sum --quiet -c SHA256SUMS.debian)
+          mv debian-sources/* release/
+          (cd release;sha256sum --quiet -c SHA256SUMS;sha256sum SHA256SUMS.debian Debian-Sources.tsv debian-main-sources.tar.* >> SHA256SUMS)
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: spacewar-${{ github.run_number }}
@@ -97,7 +138,10 @@ jobs:
         if: always()
         with:
           name: system-log
-          path: system.log
+          path: |
+            system.log
+            ${{ runner.temp }}/spacewar-qemu-probe/*.log
+            ${{ runner.temp }}/spacewar-qemu-probe/result.json
           retention-days: 7
   publish:
     needs: system
