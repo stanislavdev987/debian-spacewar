@@ -2,6 +2,7 @@
 """Real private COW QEMU desktop acceptance fixture, virtual hardware ONLY."""
 import os,socket,stat,struct,sys,subprocess
 from pathlib import Path
+print('SPACEWAR_QA_ACCEPT_FIXTURE_ENTERED',file=sys.stderr,flush=True)
 C=Path(__file__).resolve().parent
 sys.path.insert(0,str(C))
 import accept_guard as real,generation as g
@@ -25,6 +26,7 @@ with socket.socket(fileno=os.dup(0)) as link:
     link.settimeout(4)
     _pid,uid,_gid=struct.unpack('3i',link.getsockopt(socket.SOL_SOCKET,socket.SO_PEERCRED,12))
     assert link.recv(6)==real.MESSAGE and link.recv(1)==b''
+    print('SPACEWAR_QA_ACCEPT_SOCKET_OK',file=sys.stderr,flush=True)
     f=os.open(VOL,os.O_RDONLY|os.O_NOFOLLOW|os.O_DIRECTORY|os.O_CLOEXEC)
     try:
         # Seed the guest's own FIRST attempt transiently inside COW only.
@@ -37,7 +39,11 @@ with socket.socket(fileno=os.dup(0)) as link:
                 selector.write(d,dict(active,last_boot=bid,serial=active['serial']+1))
                 obj=g.canonical(dict(format='spacewar-generation-click-v1',boot_id=bid,volume=uuid,authority=AUTH,
                     abi=ABI,generation=gid,role='candidate',receipt_sha256=active['candidate'][1],ledger_serial=active['serial']+1))
-        real.complete(obj,uid,bid,f,check_layout=virt_layout,check_desktop=real.desktop)
+        try:real.complete(obj,uid,bid,f,check_layout=virt_layout,check_desktop=real.desktop)
+        except BaseException as e:
+            print('SPACEWAR_QA_ACCEPT_FIXTURE_REFUSED',type(e).__name__,str(e),file=sys.stderr,flush=True)
+            raise
+        print('SPACEWAR_QA_ACCEPT_FIXTURE_DURABLE',file=sys.stderr,flush=True)
         with g.Selector(f,uuid,AUTH,ABI) as selector:
             with selector.layout() as (d,_,__):assert not selector.pair(d)['pending']
         (C/'confirmed').write_text('yes\n')

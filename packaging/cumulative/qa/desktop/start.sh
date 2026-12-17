@@ -74,21 +74,34 @@ watch=watch.replace('        sleep 22','''        # No mock of PAM/logind/Waylan
             sleep 1
         done
         pgrep -u "$uid_me" -f '^/usr/bin/python3 -I /run/spacewar-generation/accept_ui.py$' >/dev/null
-        as_uid "$uid_me" gdbus call --session --dest org.debian.Spacewar.KeepGeneration \
-            --object-path /org/debian/Spacewar/KeepGeneration --method org.gtk.Actions.Describe keep
+        for n in {1..20}; do
+            reply=$(as_uid "$uid_me" gdbus call --session --dest org.debian.Spacewar.KeepGeneration \
+                --object-path /org/debian/Spacewar/KeepGeneration --method org.gtk.Actions.Describe keep) || reply=''
+            if [[ $reply == *true* ]]; then break; fi
+            sleep 1
+        done
+        printf 'SPACEWAR_QA_KEEP_DESCRIBE %s\n' "$reply"
+        [[ $reply == *true* ]]
         echo SPACEWAR_QA_VISIBLE_ACCEPT_ACTION_STARTED
         # The foreground can be an unrelated first-login application under
         # VirtIO. Invoke the exact same GTK keep action via the real user
         # session bus; never directly call the root fixture endpoint.
         sleep 8
+        printf 'SPACEWAR_QA_SOCKET %s\n' "$(stat -c '%F %a' /run/spacewar-generation/accept.sock || true)"
+        loginctl show-session "$user_id" -p Active -p Class -p State -p Type -p Desktop -p Remote -p Seat -p User |
+            sed 's/^/SPACEWAR_QA_LOGIND /'
         as_uid "$uid_me" gdbus call --session --dest org.debian.Spacewar.KeepGeneration \
             --object-path /org/debian/Spacewar/KeepGeneration --method org.gtk.Actions.Activate keep '[]' '{}'
+        echo SPACEWAR_QA_KEEP_SENT
         for n in {1..45}; do
             [[ -f /run/spacewar-generation/private/confirmed ]] && break
             sleep 1
         done
         if [[ $(cat /run/spacewar-generation/private/confirmed) != yes ]]; then
-            journalctl -b --no-pager -o cat -u 'spacewar-generation*.service' -u spacewar-generation.socket -n 40 || :
+            systemctl status spacewar-generation.socket --no-pager -l | sed 's/^/SPACEWAR_QA_SOCKET_STATUS /' || :
+            systemctl list-units 'spacewar-generation*' --all --no-pager | sed 's/^/SPACEWAR_QA_UNITS /' || :
+            journalctl -b --no-pager -o cat -u 'spacewar-generation*.service' -u spacewar-generation.socket -n 40 |
+                sed 's/^/SPACEWAR_QA_SERVICE /' || :
             exit 1
         fi
         echo SPACEWAR_QA_REAL_GUI_ACTION_DURABLE_GENERATION_OK
@@ -101,6 +114,8 @@ drive=drive.replace('    assert proc.wait(timeout=85) == 0','''            wait(
             assert chooser[1] != greeter[1] and chooser[0] >= 3
             wait("real GNOME application activation",lambda:"SPACEWAR_QA_REAL_GUI_ACTION_DURABLE_GENERATION_OK" in serial(),70)
     assert proc.wait(timeout=85) == 0''')
+drive=drive.replace('print(serial()[-18000:].replace(pw, "[redacted]"), file=sys.stderr)',
+    'print("\\n".join(l for l in serial().splitlines() if "SPACEWAR_" in l or "Traceback" in l or "server.py" in l)[-9000:].replace(pw, "[redacted]"), file=sys.stderr)')
 Path('drive.py').write_text(drive)
 PY
 (cd rd && find . -print0 | cpio --null -o --format=newc --owner=0:0 --quiet | gzip -1) >initrd.gz
