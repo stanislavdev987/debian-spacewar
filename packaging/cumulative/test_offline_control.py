@@ -14,10 +14,18 @@ class Exact(unittest.TestCase):
         (self.r/'var/lib/dpkg/status').write_text(content)
     def test_no_additional_or_removed_packages(self):
         want={'spacewar-desktop':'1.2'}
-        p.exact_solver('Inst spacewar-desktop [1.1] (1.2 local [arm64])\nConf spacewar-desktop (1.2 local [arm64])',want)
-        for text in ('Inst spacewar-desktop [1.2] (1.1 local [arm64])',
-                     'Inst spacewar-desktop (1.2 local [arm64])\nRemv other [1]',
-                     'Inst spacewar-desktop (1.2 local [arm64])\nInst unexpected (1.2 local [arm64])'):
+        okay='Inst spacewar-desktop [1.1] (1.2 local-deb [arm64]) []\nConf spacewar-desktop (1.2 local-deb [arm64])'
+        p.exact_solver(okay,want)
+        p.exact_solver(okay.replace(' []',''),want)
+        for text in (okay.replace(' [1.1] (1.2',' [1.2] (1.1'),
+                     okay+'\nRemv other [1]',okay+'\nPurg other [1]',
+                     okay+'\nInst unexpected (1.2 local-deb [arm64])',
+                     okay.replace(' []',' [other:arm64]'),
+                     okay.replace('Conf','Skipped Configuration'),
+                     okay.replace('local-deb','foreign'),
+                     okay.replace('[arm64]','[amd64]'),
+                     okay.replace('Conf spacewar-desktop','Conf foreign-pkg'),
+                     okay.split('\n')[0]+'\nConf spacewar-desktop broken'):
             with self.assertRaises(ValueError):p.exact_solver(text,want)
     def test_equal_highwater_requires_signed_release_identity(self):
         self.status('Package: current\nArchitecture: arm64\nStatus: install ok installed\nVersion: 1.0\n\n')

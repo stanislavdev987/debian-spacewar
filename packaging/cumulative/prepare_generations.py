@@ -7,10 +7,11 @@ must separately establish the outer userdata FD, exact B origin, current power
 and safe write admission. The next-release ledger does not alter the existing
 boot or an earlier release ledger.
 """
-import hashlib
+import ctypes
+import fcntl
 import os
 from pathlib import Path
-import shutil
+import re
 import stat
 import subprocess
 
@@ -31,22 +32,50 @@ def make_private(root,name):
     need(stat.S_ISDIR(s.st_mode) and s.st_uid==os.geteuid() and stat.S_IMODE(s.st_mode)==0o700,
          'Untrusted private directory of deployment')
     return p
+def publish_generation_object(d,temp,name):
+    libc=ctypes.CDLL(None,use_errno=True)
+    rename=libc.renameat2
+    rename.argtypes=(ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint)
+    rename.restype=ctypes.c_int
+    if rename(d,os.fsencode(temp),d,os.fsencode(name),1)!=0: # RENAME_NOREPLACE
+        e=ctypes.get_errno()
+        raise OSError(e,os.strerror(e),name)
 def durable_file(directory,name,data):
-    need('/' not in name and name not in {'.','..'},'Unsafe deployment leaf')
+    need(isinstance(name,str) and re.fullmatch(r'[A-Za-z0-9][A-Za-z0-9._-]{0,150}',name),
+         'Unsafe deployment leaf')
     d=os.open(directory,os.O_RDONLY|os.O_NOFOLLOW|os.O_DIRECTORY|os.O_CLOEXEC)
     try:
+        ds=os.fstat(d)
+        need(ds.st_uid==os.geteuid() and not ds.st_mode&0o022,'Untrusted generation directory')
+        fcntl.flock(d,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        def ours(st):
+            return (stat.S_ISREG(st.st_mode) and st.st_nlink==1 and st.st_dev==ds.st_dev and
+                    st.st_uid==os.geteuid() and stat.S_IMODE(st.st_mode)==0o600)
+        # Partial objects are never authoritative. Deterministic names plus
+        # the directory lock bound retries to one incomplete private inode.
+        temp='.pending-'+name
+        checked=os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK
         try:
-            i=os.open(name,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_NONBLOCK,dir_fd=d)
+            i=os.open(name,checked,dir_fd=d)
         except FileNotFoundError:
-            i=os.open(name,os.O_WRONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_CREAT|os.O_EXCL,0o600,dir_fd=d)
-            with os.fdopen(i,'wb') as f:
-                f.write(data);f.flush();os.fsync(f.fileno())
+            pass
+        else:
+            with os.fdopen(i,'rb') as f:
+                a=os.fstat(f.fileno())
+                need(ours(a) and a.st_size==len(data) and f.read(len(data)+1)==data,
+                     'Existing deployment object differs; never overwrite')
             os.fsync(d)
             return
-        with os.fdopen(i,'rb') as f:
-            a=os.fstat(f.fileno())
-            need(stat.S_ISREG(a.st_mode) and a.st_nlink==1 and a.st_uid==os.geteuid() and stat.S_IMODE(a.st_mode)==0o600 and
-                 a.st_size==len(data) and f.read(len(data)+1)==data,'Existing deployment object differs; never overwrite')
+        try:recent=os.stat(temp,dir_fd=d,follow_symlinks=False)
+        except FileNotFoundError:pass
+        else:
+            need(ours(recent) and recent.st_size<=len(data),'Untrusted interrupted private object')
+            os.unlink(temp,dir_fd=d)
+        i=os.open(temp,os.O_WRONLY|os.O_NOFOLLOW|os.O_CLOEXEC|os.O_CREAT|os.O_EXCL,0o600,dir_fd=d)
+        with os.fdopen(i,'wb') as f:
+            os.fchmod(f.fileno(),0o600)
+            f.write(data);f.flush();os.fsync(f.fileno())
+        publish_generation_object(d,temp,name)
         os.fsync(d)
     finally:os.close(d)
 def protected_digest(mark,tin):
