@@ -3,7 +3,7 @@
 # Only an isolated ARM64 GitHub QA runner. Base image is hash-verified and read-only.
 set -euo pipefail
 export LC_ALL=C
-[[ $(uname -m) == aarch64 && $EUID -ne 0 && $# == 1 ]]
+[[ $(uname -m) == aarch64 && $EUID -ne 0 && $# == 2 && $2 == repair ]]
 here=$(cd -- "$(dirname "$0")" && pwd)
 src=$(realpath -e -- "$1")
 umask 077
@@ -38,6 +38,13 @@ depmod -b "$w/kernel" "$v"
 mkdir -p rd/{bin,dev,new,sys,proc,modules}
 cp kernel/usr/bin/busybox rd/bin/
 ln -s busybox rd/bin/sh
+cp -a "$here/repair-10" rd/
+(cd rd/repair-10 && sha256sum --strict -c - <<'HASHES'
+f3fdc0891bd91bcfe13a95c8bffe427f72d33a9577c2ba4e778d66860351d798  runtime-stage.sh
+81176d317822eaae734a447ed711f4fb8776f69a1cc0708c822e8dc72b465f0b  gnome-native.conf
+1c08db6ed3af873f227589fa2f28f0308452713b861baed88f2fbcd47f6a65c9  native-defaults
+HASHES
+)
 cp "$here/init" rd/init
 cp "$here/watch.sh" rd/watch
 cp "$here/spacewar-gdm-qa.service" rd/watch.service

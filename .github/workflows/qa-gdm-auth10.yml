@@ -1,4 +1,4 @@
-name: GDM first login on exact Spacewar #10 image (isolated ARM64)
+name: GDM repair on exact Spacewar #10 image (isolated ARM64)
 on:
   push:
     branches: [integration/gdm-auth10]
@@ -31,4 +31,4 @@ jobs:
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends qemu-system-arm qemu-utils kmod zstd cpio xz-utils
-          bash extras/ci/gdm-qa/start.sh qa/source
+          bash extras/ci/gdm-qa/start.sh qa/source repair

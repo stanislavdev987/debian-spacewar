@@ -80,6 +80,8 @@ try:
             key("ret")
             wait("authenticated GNOME Wayland",lambda: "SPACEWAR_QA_GNOME_WAYLAND_CLIENT_OK" in serial(),260)
             assert "SPACEWAR_QA_GDM_PAM_LOGIN_OK" in serial()
+            assert "SPACEWAR_QA_REPAIR_STAGE_OK" in serial()
+            assert "SPACEWAR_QA_REPAIR_POLICY_ACTIVE" in serial()
             assert image("session.ppm") != greeter
             print("SPACEWAR_QA_GNOME_AUTH_SESSION_AND_DISPLAY_OK", flush=True)
     assert proc.wait(timeout=45) == 0

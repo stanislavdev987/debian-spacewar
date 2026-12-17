@@ -26,6 +26,16 @@ as_uid(){
   [[ -n $user ]] || return 1
   runuser -u "$user" -- env "XDG_RUNTIME_DIR=/run/user/$who"     "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$who/bus" "$@"
 }
+verify_repair(){
+  local pid status gs
+  pid=$(as_uid "$uid_me" systemctl --user show -p MainPID --value org.gnome.Shell@wayland.service)
+  [[ $pid =~ ^[1-9][0-9]*$ ]] || return 1
+  grep -zFxq DCONF_PROFILE=/run/spacewar-gnome10/profile "/proc/$pid/environ" || return 1
+  status=$(as_uid "$uid_me" systemctl --user show -p LoadState --value 'app-spacewar\x2ddisplay\x2dinit@autostart.service')
+  [[ $status == masked ]] || return 1
+  gs=$(as_uid "$uid_me" env DCONF_PROFILE=/run/spacewar-gnome10/profile gsettings get org.gnome.shell enabled-extensions)
+  [[ $gs == '@as []' ]] || return 1
+}
 shell_up(){
   local uid=$1
   as_uid "$uid" systemctl --user is-active --quiet org.gnome.Shell@wayland.service &&
@@ -53,6 +63,8 @@ for n in {1..110}; do
       if info=$(as_uid "$uid_me" env "WAYLAND_DISPLAY=${f##*/}" wayland-info) &&
          grep -Fq wl_compositor <<< "$info" && grep -Fq wl_output <<< "$info" &&
          journalctl -b --no-pager -o cat _EXE=/usr/libexec/gdm-session-worker | grep -F 'pam_unix(gdm-password:session): session opened for user spacewar' >/dev/null; then
+        verify_repair
+        echo SPACEWAR_QA_REPAIR_POLICY_ACTIVE
         echo "SPACEWAR_QA_GDM_PAM_LOGIN_OK seat0 user=$uid_me"
         echo "SPACEWAR_QA_GNOME_WAYLAND_CLIENT_OK user=$uid_me"
         # Allow the QMP host time to sample the displayed desktop.
