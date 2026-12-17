@@ -1,0 +1,38 @@
+name: Spacewar • isolated cumulative stage filesystem QA
+on:
+  push:
+    branches: [qa/cumulative-stage-ext4]
+permissions:
+  contents: read
+jobs:
+  arm64-ext4-metadata-transaction:
+    if: github.repository == 'stanislavdev987/debian-spacewar' && github.ref == 'refs/heads/qa/cumulative-stage-ext4'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Disposable private ext4, ACL and Linux capabilities, simulated crash boundaries
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends acl libcap2-bin e2fsprogs
+          base=$(mktemp -d "$RUNNER_TEMP/sw-stage-ext4.XXXXXXXX")
+          trap 'rmdir "$base/mnt" 2>/dev/null || true; rm -f -- "$base/qa.ext4"; rmdir "$base" 2>/dev/null || true' EXIT
+          mkdir -m700 "$base/mnt"
+          truncate -s 1G "$base/qa.ext4"
+          mkfs.ext4 -q -F -L SPACEWAR_TEST "$base/qa.ext4"
+          sudo unshare --mount --propagation private bash -euo pipefail -s -- "$base" "$PWD/packaging/cumulative-qa/test-stage.py" <<'SH'
+          base=$1
+          testfile=$2
+          test -f "$base/qa.ext4" && test ! -L "$base/qa.ext4"
+          test "$(stat -c %s "$base/qa.ext4")" = 1073741824
+          mount -o loop,nosuid,nodev,noatime "$base/qa.ext4" "$base/mnt"
+          trap 'umount "$base/mnt"' EXIT
+          test "$(findmnt -n -o FSTYPE "$base/mnt")" = ext4
+          test "$(findmnt -n -o LABEL "$base/mnt")" = SPACEWAR_TEST
+          SPACEWAR_TEST_EXT4="$base/mnt" /usr/bin/python3 -IB "$testfile"
+          echo SPACEWAR_CUMULATIVE_NATIVE_EXT4_METADATA_TRANSACTION_OK
+          SH
