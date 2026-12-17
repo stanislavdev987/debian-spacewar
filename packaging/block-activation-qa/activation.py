@@ -129,6 +129,9 @@ class RegularIO:
     def check(self,fd,writing=False):
         _medium(fd,writing)
         return ("disposable-regular-v1",*identity(fd))
+    def snapshot(self,fd):
+        s=os.fstat(fd)
+        return (s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)
     def read(self,fd,n,off):
         return os.pread(fd,n,off)
     def write(self,fd,data,off):
@@ -140,7 +143,7 @@ def _medium_observe(fd,rows,*,writing=False, io=None):
     """Hash entire 96 MiB and classify only exact known prefix + canonical zero tail."""
     if io is None:io=RegularIO()
     identity0=io.check(fd,writing)
-    s=os.fstat(fd)
+    snapshot=io.snapshot(fd)
     largest=max(x["bytes"] for x in rows)
     buf=bytearray()
     allhash=hashlib.sha256()
@@ -152,10 +155,8 @@ def _medium_observe(fd,rows,*,writing=False, io=None):
         allhash.update(data)
         if off<largest:buf.extend(data[:largest-off])
         if off+n>largest and data[max(0,largest-off):].count(0)!=n-max(0,largest-off):zero=False
-    a=os.fstat(fd)
     need(io.check(fd,writing)==identity0,"Medium scope changed while it was read")
-    need((s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)==
-         (a.st_dev,a.st_ino,a.st_size,a.st_mtime_ns,a.st_ctime_ns),"Medium changed while it was read")
+    need(io.snapshot(fd)==snapshot,"Medium identity or regular-file contents changed while it was read")
     matched=[x for x in rows if zero and buf.count(0,x["bytes"])==largest-x["bytes"]
              and g.digest(buf[:x["bytes"]])==x["sha256"]]
     need(len(matched)<=1,"Ambiguous carrier identity")

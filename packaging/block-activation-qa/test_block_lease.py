@@ -7,6 +7,7 @@ admitted by the production A063 controller. No input arguments or passwords.
 """
 import contextlib
 import dataclasses
+import errno
 import hashlib
 import os
 from pathlib import Path
@@ -102,7 +103,9 @@ class Disposable:
                 end=(EDGE['boot_b'][2]+1)*512
                 os.pwrite(fd,b'foreign-tail',end-512)
             if damaged_gpt:
-                os.pwrite(fd,b'\xff',(DISK_BYTES//logical-1)*logical+16)
+                where=(DISK_BYTES//logical-1)*logical+16
+                orig=os.pread(fd,1,where)
+                os.pwrite(fd,bytes([orig[0]^0xff]),where)
             os.fsync(fd)
         finally:os.close(fd)
         self.before=self.protected()
@@ -273,7 +276,7 @@ class TestBlock(unittest.TestCase):
     def test_dirty_tail_reject_without_even_opening_writer(self):
         with self.fixture(tail=True):
             h=self.direct_sha()
-            with self.assertRaises(g.Refused):self.apply()
+            with self.assertRaisesRegex(g.Refused,'not a recognized clean original'):self.apply()
             self.assertEqual(self.direct_sha(),h)
             self.assertEqual(self.opens,0)
     def test_foreign_writer_and_wrong_partuuid_rejected(self):
@@ -285,6 +288,16 @@ class TestBlock(unittest.TestCase):
             self.write_n=3
             with self.assertRaises(g.Refused):self.apply()
             self.assertEqual(self.opens,1)
+            self.assertEqual(self.direct_sha(),a.medium_digest(self.outer.old))
+    def test_os_exclusive_read_and_write_leases_cannot_coexist(self):
+        with self.fixture():
+            with self.d.part(2) as rd:
+                self.assertEqual(b.device(rd,False)[1],a.SIZE)
+                with self.assertRaises(OSError) as held:
+                    with self.d.part(2,write=True):pass
+                self.assertEqual(held.exception.errno,errno.EBUSY)
+            with self.d.part(2,write=True) as rw:
+                self.assertEqual(b.device(rw,True)[1],a.SIZE)
             self.assertEqual(self.direct_sha(),a.medium_digest(self.outer.old))
     def test_power_and_partition_scope_gates(self):
         with self.fixture():
