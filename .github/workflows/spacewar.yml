@@ -129,6 +129,17 @@ jobs:
           bash boot/sources.sh "$PWD/release"
           bash ci/release out release
           (cd release;sha256sum --quiet -c SHA256SUMS)
+      - name: Отдельно пакеты APT и их исходники (без rootfs, без ключей)
+        if: env.SPACEWAR_PROFILE == 'full'
+        run: bash packaging/apt/input.sh release "$RUNNER_TEMP/spacewar-apt-input"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: env.SPACEWAR_PROFILE == 'full'
+        with:
+          name: spacewar-apt-${{ github.run_number }}
+          path: ${{ runner.temp }}/spacewar-apt-input/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
       - name: Отдельный малый RAM-комплект (не установка)
         run: |
           bash extras/ci/package-probe.sh out kernel-out "$RUNNER_TEMP/spacewar-qemu-probe/result.json" "$RUNNER_TEMP/spacewar-probe-release"

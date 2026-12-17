@@ -1,0 +1,94 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: MIT
+"""Never accept signed but stale Spacewar metadata. No network, no block devices."""
+import email.parser
+import email.utils
+import fcntl
+import hashlib
+import os
+from pathlib import Path
+import re
+import subprocess
+import sys
+import tempfile
+import time
+
+PREFIX = "stanislavdev987.github.io_debian-spacewar_apt_dists_trixie-spacewar_"
+ROOT = Path("/")
+TTL = 21 * 86400
+
+
+def require(test, text):
+    if not test:
+        raise ValueError(text)
+
+
+def update(root, prefix, mode, files=()):
+    directory = root / "var/lib/apt/lists"
+    release = directory / (prefix + "InRelease")
+    key = root / "etc/apt/keyrings/spacewar.asc"
+    if mode == "record" and not release.exists():
+        return  # First offline boot, or source disabled.
+    if mode == "install":
+        names = ("spacewar-", "linux-image-spacewar", "linux-dtb-spacewar")
+        files = [Path(p) for p in files if Path(p).name.startswith(names)]
+        if not files:
+            return  # Never hold back unrelated Debian security fixes.
+    state = root / "var/lib/spacewar/apt"
+    state.mkdir(parents=True, exist_ok=True, mode=0o755)
+    with (state / "lock").open("a+") as lock:
+        fcntl.flock(lock, fcntl.LOCK_EX)
+        with tempfile.TemporaryDirectory(dir=state) as tmp:
+            verified = Path(tmp) / "release"
+            subprocess.run(["/usr/bin/sqv", "--keyring", key, "--cleartext", "--output",
+                            verified, release], stdout=subprocess.DEVNULL, check=True)
+            data = verified.read_bytes()
+        fields = email.parser.BytesParser().parsebytes(data)
+        require(fields["Origin"] == "Debian-Spacewar" and fields["Suite"] == "trixie-spacewar"
+                and fields["Architectures"] == "arm64", "unexpected origin/suite")
+        generation = int(fields["X-Spacewar-Generation"])
+        start, end = [email.utils.parsedate_to_datetime(fields[x]).timestamp()
+                      for x in ("Date", "Valid-Until")]
+        require(generation > 0 and start - 10 <= time.time() < end and 0 < end - start <= TTL,
+                "invalid Release time window")
+        stamp = f"{generation} {hashlib.sha256(data).hexdigest()}\n"
+        high = state / "last"
+        if high.exists():
+            old = high.read_text()
+            require(generation > int(old.split()[0]) or stamp == old,
+                    "refused signed rollback or reused generation")
+        if mode != "record":
+            require(high.is_file() and high.read_text() == stamp, "run sudo apt update first")
+        if mode == "install":
+            index, = [p for p in directory.glob(prefix + "main_binary-arm64_Packages*")
+                      if p.suffix in ("", ".lz4", ".xz", ".gz", ".zst")]
+            raw = subprocess.check_output(["/usr/lib/apt/apt-helper", "cat-file", index])
+            expected, = [x.split()[:2] for x in fields["SHA256"].splitlines()
+                         if x.split()[2:] == ["main/binary-arm64/Packages"]]
+            require(expected == [hashlib.sha256(raw).hexdigest(), str(len(raw))], "untrusted Packages")
+            ok = set(re.findall(rb"^SHA256: ([0-9a-f]{64})$", raw, re.M))
+            for path in files:
+                with path.open("rb") as stream:
+                    digest = hashlib.file_digest(stream, "sha256").hexdigest().encode()
+                require(digest in ok, "unlisted Spacewar package")
+        if mode == "record" and (not high.exists() or high.read_text() != stamp):
+            pending = state / "pending"
+            with pending.open("w") as f:
+                f.write(stamp)
+                f.flush()
+                os.fsync(f.fileno())
+            os.replace(pending, high)
+            fd = os.open(state, os.O_DIRECTORY | os.O_RDONLY)
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+
+
+if __name__ == "__main__":
+    try:
+        mode, = sys.argv[1:]
+        require(mode in ("check", "record", "install"), "check|record|install")
+        update(ROOT, PREFIX, mode, sys.stdin.read().splitlines() if mode == "install" else ())
+    except (ValueError, OSError, TypeError, subprocess.CalledProcessError) as err:
+        sys.exit(f"Debian-Spacewar: {err}")

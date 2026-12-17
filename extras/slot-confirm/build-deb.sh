@@ -7,7 +7,7 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 [[ $(dpkg --print-architecture) == arm64 ]] || { echo "A native Debian ARM64 build host is required" >&2; exit 1; }
 [[ $# == 1 ]] || { echo "usage: $0 EXISTING_ARTIFACT_DIR" >&2; exit 2; }
 out=$(realpath -- "$1")
-[[ -d "$out" && ! -e "$out/spacewar-bootctrl_0.2.2-2_arm64.deb" ]] || exit 1
+[[ -d "$out" && ! -e "$out/spacewar-bootctrl_0.2.2-3_arm64.deb" ]] || exit 1
 python3 -B - "$here" "$out" <<'PY'
 import hashlib,runpy,subprocess,sys,tempfile
 from pathlib import Path
@@ -27,9 +27,10 @@ with tempfile.TemporaryDirectory(prefix='spacewar-bootctrl-deb-') as tmp:
     doc=usr/'share/doc/spacewar-bootctrl';doc.mkdir(parents=True)
     (root/'DEBIAN').mkdir()
     q=lib/'qbootctl'
+    # Relative input names keep assert/__FILE__ free of random build paths.
     subprocess.run(['cc','-O2','-fstack-protector-strong','-Wl,-z,now','-Wl,-z,relro',
                     '-std=gnu11','-o',str(q),
-                    *(str(src/n) for n in ('qbootctl.c','bootctrl_impl.c','gpt-utils.c','ufs-bsg.c','crc32.c'))],check=True)
+                    'qbootctl.c','bootctrl_impl.c','gpt-utils.c','ufs-bsg.c','crc32.c'],cwd=src,check=True)
     raw=q.read_bytes()
     assert len(raw)>64 and raw[:6]==b'\x7fELF\x02\x01' and int.from_bytes(raw[18:20],'little')==183
     (lib/'qbootctl.sha256').write_text(hashlib.sha256(raw).hexdigest()+'\n')
@@ -50,10 +51,10 @@ with tempfile.TemporaryDirectory(prefix='spacewar-bootctrl-deb-') as tmp:
         b'Source: https://github.com/linux-msm/qbootctl\nVersion: 0.2.2 (39a6e6daaf029fb0a083777679a15ea2c18f72de), with local durability patch\nLicense: GPL-3.0-or-later\n\n'
         +common.read_bytes())
     (root/'DEBIAN/control').write_text(
-        'Package: spacewar-bootctrl\nVersion: 0.2.2-2\nArchitecture: arm64\n'
+        'Package: spacewar-bootctrl\nVersion: 0.2.2-3\nArchitecture: arm64\n'
         'Maintainer: Debian Spacewar developers <root@localhost>\n'
         'Depends: libc6, python3, systemd, util-linux, fdisk\n'
         'Description: Manually verify and confirm a healthy Spacewar Debian B boot\n'
         ' No automatic board changes, service, upgrade hook or reboot.\n')
-    subprocess.run(['dpkg-deb','--root-owner-group','--build',str(root),str(out/'spacewar-bootctrl_0.2.2-2_arm64.deb')],check=True)
+    subprocess.run(['dpkg-deb','--root-owner-group','--build',str(root),str(out/'spacewar-bootctrl_0.2.2-3_arm64.deb')],check=True)
 PY

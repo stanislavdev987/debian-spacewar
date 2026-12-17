@@ -91,7 +91,8 @@ if len(sys.argv)>1:
     required=set(q for q in (HERE/'network.config').read_text().splitlines() if q.startswith('CONFIG_'))
     assert required<=set(cfg.splitlines())
     v=(p/'kernel.release').read_text().strip()
-    assert v.endswith('-spacewar2')
+    suffix,=[q.split('"')[1] for q in required if q.startswith('CONFIG_LOCALVERSION=')]
+    assert v.endswith(suffix)
     features={'WIREGUARD','TUN','TAP','BT_BNEP','NF_TABLES','NF_TABLES_INET','NFT_CT','NFT_MASQ','NFT_NAT',
               'IPV6','IP_MULTIPLE_TABLES','IPV6_MULTIPLE_TABLES','XFRM','XFRM_USER','XFRM_INTERFACE','INET_ESP',
               'INET6_ESP','USB_RTL8152','USB_NET_AX88179_178A','USB_NET_CDCETHER','USB_NET_RNDIS_HOST','USB_NET_CDC_NCM'}

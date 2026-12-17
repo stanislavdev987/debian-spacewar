@@ -39,8 +39,11 @@ bash kernel/package.sh "$k" "$t/job/packages"
 bash boot/build.sh "$k" "$root" "$out"
 python3 -B boot/test_boot.py "$k" "$root" "$out"
 bash boot/package.sh "$k" "$out" "$t/job/packages"
+bash packaging/boot/package.sh "$k" "$out" "$t/job/packages"
 (cd "$t/job";sha256sum packages/*.deb >packages.sha256)
 chroot "$root" /bin/bash /run/image/finalize
+bash packaging/apt/client.sh "$root"
+chroot "$root" /usr/sbin/spacewar-boot verify
 cp "$root/etc/spacewar-packages.tsv" "$out/"
 cp "$t/job"/packages/*.deb "$out/"
 cleanup;trap - EXIT

@@ -25,7 +25,17 @@ with tempfile.TemporaryDirectory() as d:
             assert outcome.returncode!=0 and not pub.exists()
     f.unlink()
     pack=expected('full')
-    assert set(pack)!=set(expected('base')) and len(pack)==7
+    assert set(pack)!=set(expected('base'))
+    assert pack['spacewar-bootctrl_0.2.2-3_arm64.deb']==('spacewar-bootctrl','0.2.2-3')
+    assert not any(n.startswith('spacewar-bootctrl_') for n in expected('base'))
+    for profile in ('base','full'):
+        items=expected(profile)
+        names={p for p,v in items.values()}
+        assert len(names)==len(items) and ('spacewar-workstation' in names)==(profile=='full')
+        kernels=('linux-image-spacewar','linux-dtb-spacewar','spacewar-initramfs')
+        assert {*kernels,'spacewar-boot-manager','spacewar-hardware','spacewar-desktop','spacewar-system'}<=names
+        abi,=[name.removeprefix('spacewar-boot-') for name in names if name.startswith('spacewar-boot-') and name!='spacewar-boot-manager']
+        assert all(p+'-'+abi in names for p in kernels)
     for name in pack:(p/name).touch()
     expect_regular(p,pack)
     key=p/'spacewar-firmware-local.deb';key.touch();reject(p,pack);key.unlink()

@@ -1,0 +1,169 @@
+name: Debian-Spacewar • signed APT
+on:
+  push:
+    branches: [main]
+    paths:
+      - 'packaging/apt/**'
+      - 'packaging/boot/**'
+      - '.github/workflows/apt.yml'
+  workflow_dispatch:
+    inputs:
+      operation:
+        description: 'Тест, подписанный выпуск из успешной сборки main или продление подписанных индексов'
+        type: choice
+        options: [test, publish, refresh]
+        default: test
+      build_run:
+        description: 'Для publish: числовой ID успешной полной сборки spacewar.yml на этом же коммите main'
+        type: string
+      bootstrap:
+        description: 'Только для первого выпуска без подписанной истории'
+        type: boolean
+        default: false
+  schedule:
+    - cron: '27 6 * * 1'
+permissions:
+  contents: read
+concurrency:
+  group: spacewar-apt-${{ (github.event_name == 'push' || inputs.operation == 'test') && 'test' || 'publish' }}
+  cancel-in-progress: false
+
+jobs:
+  verify:
+    if: github.event_name != 'schedule' || (vars.SPACEWAR_APT_ENABLED == 'yes' && vars.SPACEWAR_APT_REFRESH == 'yes')
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Debian 13 ARM64, изолированные apt/dpkg, одноразовая подпись
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          for f in packaging/apt/*.sh; do bash -n "$f"; done
+          docker run --rm --mount "type=bind,src=$PWD,dst=/src,readonly" \
+            debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
+            bash -euc '
+              test "$(dpkg --print-architecture)" = arm64
+              apt-get update
+              apt-get install -y --no-install-recommends gpg gpgv gpg-agent sqv python3 util-linux
+              cd /tmp
+              runuser -u nobody -- /usr/bin/python3 -B /src/packaging/apt/test.py
+              runuser -u nobody -- /usr/bin/python3 -IB /src/packaging/boot/test.py
+              runuser -u nobody -- /usr/bin/python3 -IB /src/packaging/boot/test-apt.py
+              runuser -u nobody -- bash /src/packaging/apt/test-signer.sh
+            '
+  sign:
+    needs: verify
+    if: >-
+      github.repository == 'stanislavdev987/debian-spacewar' && github.ref == 'refs/heads/main' &&
+      vars.SPACEWAR_APT_ENABLED == 'yes' &&
+      ((github.event_name == 'workflow_dispatch' && (inputs.operation == 'publish' || inputs.operation == 'refresh')) ||
+       (github.event_name == 'schedule' && vars.SPACEWAR_APT_REFRESH == 'yes'))
+    runs-on: ubuntu-24.04-arm
+    environment: spacewar-apt-signing
+    permissions:
+      actions: read
+      contents: read
+    env:
+      OPERATION: ${{ github.event_name == 'schedule' && 'refresh' || inputs.operation }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Проверка открытого ключа и последнего поколения
+        id: history
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BOOTSTRAP: ${{ inputs.bootstrap || false }}
+        run: |
+          set -euo pipefail
+          test -s packaging/apt/archive-key.asc
+          test -s packaging/apt/archive-key.fingerprint
+          mkdir -p "$RUNNER_TEMP/test-key/etc/apt"
+          bash packaging/apt/client.sh "$RUNNER_TEMP/test-key"
+          test "$(gh api 'repos/{owner}/{repo}/git/ref/heads/main' --jq .object.sha)" = "$GITHUB_SHA"
+          bash packaging/apt/previous.sh
+      - name: Допуск только успешного ARM64 main с тем же SHA
+        id: source
+        if: env.OPERATION == 'publish'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ inputs.build_run }}
+        run: |
+          set -euo pipefail
+          [[ "$BUILD_RUN" =~ ^[1-9][0-9]+$ ]]
+          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" > "$RUNNER_TEMP/build.json"
+          n=$(jq -er --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" '
+              select(.head_repository.full_name == $repo and .repository.full_name == $repo and
+              .head_sha == $sha and .head_branch == "main" and .path == ".github/workflows/spacewar.yml" and
+              (.event == "push" or .event == "workflow_dispatch") and
+              .status == "completed" and .conclusion == "success") | .run_number' "$RUNNER_TEMP/build.json")
+          [[ "$n" =~ ^[1-9][0-9]+$ ]]
+          echo "number=$n" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        if: env.OPERATION == 'publish'
+        with:
+          name: spacewar-apt-${{ steps.source.outputs.number }}
+          github-token: ${{ github.token }}
+          run-id: ${{ inputs.build_run }}
+          path: input-debs
+      - name: Подпись и проверка офлайн, без права публикации
+        env:
+          APT_PRIMARY_FINGERPRINT: ${{ vars.APT_PRIMARY_FINGERPRINT }}
+          APT_SIGNING_SUBKEY_B64: ${{ secrets.APT_SIGNING_SUBKEY_B64 }}
+          PREVIOUS: ${{ steps.history.outputs.previous }}
+        run: bash packaging/apt/sign.sh "$OPERATION" --previous "$PREVIOUS" --generation "$GITHUB_RUN_ID"
+      - name: Подготовка статического дерева Pages без символьных ссылок
+        run: |
+          set -euo pipefail
+          test -z "$(find site ! -type f ! -type d -print -quit)"
+          tar --format=posix --sort=name --owner=0 --group=0 -cf "$RUNNER_TEMP/artifact.tar" -C site .
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: github-pages
+          path: ${{ runner.temp }}/artifact.tar
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: spacewar-apt-release
+          path: assets/
+          retention-days: 2
+          compression-level: 0
+          if-no-files-found: error
+  release:
+    needs: sign
+    runs-on: ubuntu-24.04-arm
+    permissions:
+      actions: read
+      contents: write
+    steps:
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: spacewar-apt-release
+          path: assets
+      - name: GitHub Release, без замены существующих версий
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          cd assets
+          sha256sum --quiet --check SHA256SUMS
+          gh release create "apt-$GITHUB_RUN_ID" ./* --repo "$GITHUB_REPOSITORY" \
+            --target "$GITHUB_SHA" --latest=false --title "Debian-Spacewar APT $GITHUB_RUN_ID" \
+            --notes "Подписанный снимок APT. Не образ для fastboot. При обновлении только индексов исходники и DEB остаются в предыдущих выпусках apt-*."
+  pages:
+    needs: [sign, release]
+    runs-on: ubuntu-24.04-arm
+    environment:
+      name: github-pages
+      url: ${{ steps.deploy.outputs.page_url }}
+    permissions:
+      pages: write
+      id-token: write
+    steps:
+      - name: Размещение подписанного APT
+        id: deploy
+        uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e

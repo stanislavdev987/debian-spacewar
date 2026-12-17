@@ -11,11 +11,11 @@ mkdir -p "$dest"
 bash "$p/check-config" "$src/kernel.config"
 v=$(cat "$src/kernel.release")
 [[ "$v" =~ ^[0-9]+\.[0-9]+\.[0-9]+-spacewar[0-9]+$ ]]
-version=${v/-spacewar/+spacewar}-1
+version=${v/-spacewar/+spacewar}-2
 temp=$(mktemp -d)
 trap 'rm -rf -- "$temp"' EXIT
 for kind in dtb image; do
-    pkg=linux-$kind-spacewar
+    pkg=linux-$kind-spacewar-$v
     root="$temp/$pkg"
     doc="$root/usr/share/doc/$pkg"
     mkdir -p "$doc" "$root/DEBIAN"
@@ -28,7 +28,7 @@ for kind in dtb image; do
         install -m 0644 "$src/kernel.config" "$root/boot/config-$v"
         mkdir -p "$root/usr/lib/modules"
         cp -a "$src/modules/lib/modules/$v" "$root/usr/lib/modules/"
-        dep="Depends: kmod, linux-dtb-spacewar (= $version)"
+        dep="Depends: kmod, linux-dtb-spacewar-$v (= $version)"
     fi
     {
         echo "Package: $pkg"

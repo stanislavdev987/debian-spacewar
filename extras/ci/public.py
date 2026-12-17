@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Проверка артефактов без распаковки образа на диск и без публикации секретов."""
-import os,subprocess,re,sys,hashlib,gzip
+import os,subprocess,re,sys,hashlib,gzip,runpy
 from pathlib import Path
 REPO=Path(__file__).resolve().parents[2]
 def check(ok,desc):
@@ -12,11 +12,18 @@ def expect_regular(folder,names):
     check(all(f.is_file() and not f.is_symlink() and f.stat().st_nlink==1 for f in folder.iterdir()),'Недопустимый тип файла')
 def expected(profile):
     check(profile in ('base','full'),'Неизвестный профиль')
-    serial='2' if profile=='full' else '1'
-    version='7.2.9+spacewar'+serial+'-1'
+    config='extras/network/network.config' if profile=='full' else 'kernel/configure'
+    suffix,=re.findall(r'"(-spacewar[1-9][0-9]*)"',(REPO/config).read_text())
+    tag,=re.findall(r'^KERNEL_TAG=v([0-9]+\.[0-9]+\.[0-9]+)-sc7280$',(REPO/'kernel/source.lock').read_text(),re.M)
+    release=tag+suffix
+    version=release.replace('-spacewar','+spacewar')+'-2'
     packages={p:'0.1.0-1' for p in ('spacewar-hardware','spacewar-system','spacewar-desktop')}
-    packages.update({p:version for p in ('linux-dtb-spacewar','linux-image-spacewar','spacewar-initramfs')})
-    if profile=='full':packages['spacewar-workstation']='0.1.1-1'
+    kernels=('linux-dtb-spacewar','linux-image-spacewar','spacewar-initramfs')
+    packages.update({p:version for p in (*kernels,'spacewar-boot-manager')})
+    packages.update({p+'-'+release:version for p in (*kernels,'spacewar-boot')})
+    if profile=='full':
+        packages['spacewar-workstation']='0.1.1-1'
+        packages['spacewar-bootctrl']='0.2.2-3'
     return {f'{p}_{v}_arm64.deb':(p,v) for p,v in packages.items()}
 def private_firmware_paths(repo=REPO):
     # Include the lock-file paths AND the locations used after local packaging.
@@ -78,5 +85,9 @@ def main():
         listing=subprocess.check_output(['dpkg-deb','-c',f]).decode()
         check(not re.search(r'(?:/firmware/|\.mbn$|\.nmconnection$|\.key$|\.pem$|ssh_host_|spacewar-login\.hash|/\.ssh/)',listing,re.M),'Закрытые файлы в пакете')
     inspect_image(src/'rootfs.img')
+    if profile=='full':
+        verification=runpy.run_path(str(REPO/'extras/slot-confirm/validate-integration.py'))
+        files=verification['check_package'](src/verification['DEB'])
+        verification['verify_root_image'](src/'rootfs.img',files)
     print('Проверен публичный комплект',profile,len(debs),'локальных пакетов')
 if __name__=='__main__':main()

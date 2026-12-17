@@ -1,0 +1,72 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+# Versioned payloads stay installed. Only the small selectors follow the latest ABI.
+set -euo pipefail
+export LC_ALL=C SOURCE_DATE_EPOCH=1797033600
+src=$(dirname "$(realpath "$0")")
+repo=$(realpath "$src/../..")
+k=$(realpath "$1")
+b=$(realpath "$2")
+dest=$(realpath "$3")
+v=$(cat "$k/kernel.release")
+[[ $v =~ ^[0-9]+\.[0-9]+\.[0-9]+-spacewar[1-9][0-9]*$ ]]
+version=$(printf '%s' "$v" | sed 's/-spacewar/+spacewar/')-2
+scratch=$(mktemp -d)
+trap 'rm -rf -- "$scratch"' EXIT
+begin() {
+    pkg=$1
+    tree="$scratch/$pkg"
+    doc="$tree/usr/share/doc/$pkg"
+    mkdir -p "$tree/DEBIAN" "$doc"
+    install -m644 "$repo/LICENSE" "$doc/copyright"
+}
+finish() {
+    cat >> "$tree/DEBIAN/control" <<CONTROL
+Package: $pkg
+Version: $version
+Architecture: arm64
+Maintainer: Spacewar Debian builders <root@localhost>
+Section: kernel
+Priority: optional
+Depends: $1
+Description: $2
+ Does not write partitions or restart the device.
+CONTROL
+    dpkg-deb --root-owner-group -Zxz -z4 --build "$tree" "$dest/$pkg"_"$version"_arm64.deb
+}
+begin "spacewar-boot-$v"
+data="$tree/usr/lib/spacewar/boot/$v"
+mkdir -p "$data"
+install -m644 "$b/boot.img" "$data/"
+# Construct the manifest from the actual three DEBs. It covers every module and
+# depmod index, not just the image filename. Verify using the installed validator.
+for name in linux-image-spacewar linux-dtb-spacewar spacewar-initramfs; do
+    dpkg-deb -x "$dest/$name-$v"_"$version"_arm64.deb "$scratch/root"
+done
+install -Dm644 "$data/boot.img" "$scratch/root/usr/lib/spacewar/boot/$v/boot.img"
+python3 -IB "$src/build-manifest.py" "$scratch/root" "$v" "$data/manifest.json"
+{
+    echo "X-Spacewar-Boot-SHA256: $(sha256sum "$data/boot.img" | cut -d' ' -f1)"
+    echo "X-Spacewar-Manifest-SHA256: $(sha256sum "$data/manifest.json" | cut -d' ' -f1)"
+} > "$tree/DEBIAN/control"
+cat "$repo/kernel/LICENSE" "$repo/boot/LICENSE" "$repo/boot/busybox-copyright" > "$doc/copyright"
+finish "spacewar-initramfs-$v (= $version)" "Internal Spacewar boot image and checksums for $v"
+for name in linux-image-spacewar linux-dtb-spacewar spacewar-initramfs; do
+    begin "$name"
+    dep="$name-$v (= $version)"
+    case $name in
+        linux-image-spacewar) dep+=", linux-dtb-spacewar (= $version)" ;;
+        spacewar-initramfs) dep+=", linux-image-spacewar (= $version), spacewar-boot-manager (= $version)" ;;
+    esac
+    finish "$dep" "Follow Spacewar $name updates"
+done
+begin spacewar-boot-manager
+install -Dm755 "$src/spacewar-boot" "$tree/usr/sbin/spacewar-boot"
+install -Dm644 "$src/retention.conf" "$tree/etc/apt/apt.conf.d/90spacewar-retain-kernels"
+echo /etc/apt/apt.conf.d/90spacewar-retain-kernels > "$tree/DEBIAN/conffiles"
+install -Dm644 "$src/README.md" "$doc/README.md"
+install -d "$tree/usr/lib/spacewar-initramfs"
+install -d "$tree/usr/lib/spacewar/bootkit"
+install -m755 "$repo/boot/"{bootimg.py,build.sh,init} "$tree/usr/lib/spacewar/bootkit/"
+printf '%s\n' "$v" > "$tree/usr/lib/spacewar-initramfs/candidate"
+finish "spacewar-boot-$v (= $version), python3, sqv, apt, systemd, util-linux" "Native Spacewar kernel selection and recovery tools"

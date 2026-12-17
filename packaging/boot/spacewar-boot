@@ -1,0 +1,450 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: MIT
+"""Debian-Spacewar: проверка и явная активация версии в единственном Debian-слоте B."""
+import argparse
+import contextlib
+import fcntl
+import gzip
+import hashlib
+import json
+import mmap
+import os
+from pathlib import Path
+import re
+import signal
+import stat
+import struct
+import subprocess
+import sys
+import tempfile
+
+LIMIT = 96 * 1024 * 1024
+PAGE = 4096
+ROOT = Path('/')
+BOOT = Path('usr/lib/spacewar/boot')
+CURRENT = Path('/usr/lib/spacewar-initramfs/candidate')
+STATE = Path('/var/lib/spacewar-boot')
+MANAGER = '/usr/sbin/spacewar-boot'
+ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'}
+INDEX = 'stanislavdev987.github.io_debian-spacewar_apt_dists_trixie-spacewar_'
+SHA = r'[0-9a-f]{64}'
+
+
+def need(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def run(*args):
+    return subprocess.check_output(args, env=ENV)
+
+
+def valid(abi):
+    need(isinstance(abi, str) and re.fullmatch(r'[0-9]+\.[0-9]+\.[0-9]+-spacewar[1-9][0-9]*', abi)
+         and len(abi) <= 63, 'Неизвестное имя ABI')
+    return abi
+
+
+def sha(data):
+    return hashlib.sha256(data).hexdigest()
+
+
+def regular(p, limit=LIMIT):
+    # On device the sole trusted owner is root. The packaging test runs unprivileged.
+    st = p.lstat()
+    need(stat.S_ISREG(st.st_mode) and st.st_nlink == 1 and
+         st.st_size <= limit and p.resolve(strict=True) == p and
+         st.st_uid == os.geteuid() and not (st.st_mode & 0o022), 'Неверный путь или режим: '+str(p))
+    return p.read_bytes()
+
+
+def layout(blob, kernel, dtb, initrd, abi):
+    # Compare contents, rather than recompressing using the host zlib version.
+    need(PAGE <= len(blob) <= LIMIT and len(blob) % PAGE == 0, 'Размер boot.img')
+    magic, k, a, r, b, s, c, d, page, version, osver = struct.unpack_from('<8s10I', blob)
+    need((magic, a, b, s, c, d, page, version, osver) ==
+         (b'ANDROID!', 0x8000, 0x1000000, 0, 0, 256, PAGE, 2, 0), 'Нужен boot v2')
+    need(struct.unpack_from('<IQIIQ', blob, 1632) == (0, 0, 1660, len(dtb), 0x1f00000), 'DTB offset')
+    cmd = ('console=tty1 loglevel=6 fbcon=font:TER16x32 panic=0 spacewar.mode=internal '
+           'spacewar.kver='+abi+' root=LABEL=SPACEDEB13 rw rootfstype=ext4')
+    need(blob[64:576] == cmd.encode().ljust(512, b'\0') and not any(blob[608:1632]),
+         'Не совпадает загрузочная строка внутренней UFS')
+    need(not any(blob[48:64] + blob[596:608] + blob[1660:PAGE]), 'Лишние поля заголовка')
+    need(dtb[:4] == b'\xd0\x0d\xfe\xed' and struct.unpack_from('>I', dtb, 4)[0] == len(dtb)
+         and b'nothing,spacewar\0qcom,sm7325\0' in dtb and len(dtb) < k, 'Не тот DTB')
+    need(k <= 0x1000000-0x8000 and r == len(initrd) and 0 < r < 0xf00000, 'Пересечение смещений')
+    align = lambda x: x + (-x % PAGE)
+    z = blob[PAGE:PAGE+k]
+    rd = PAGE + align(k)
+    end = rd + align(r)
+    need(end+align(len(dtb)) == len(blob) and z.endswith(dtb)
+         and blob[rd:rd+r] == initrd and blob[end:end+len(dtb)] == dtb
+         and not any(blob[PAGE+k:rd] + blob[rd+r:end] + blob[end+len(dtb):]), 'Секции boot.img')
+    digest = hashlib.sha1()  # Android v2 header only. Authentication is SHA-256 + OpenPGP.
+    for part in (z, initrd, b'', b'', dtb):
+        digest.update(part)
+        digest.update(struct.pack('<I', len(part)))
+    need(blob[576:596] == digest.digest(), 'Контрольная сумма Android v2')
+    raw = gzip.decompress(kernel)
+    size, = struct.unpack_from('<Q', raw, 16)
+    need(raw[56:60] == b'ARM\x64' and len(raw) <= size <= 256 << 20
+         and ('Linux version '+abi+' ').encode() in raw
+         and gzip.decompress(z[:-len(dtb)]) == raw.ljust(size, b'\0'), 'Несовпадение ядра/ABI')
+    image = gzip.decompress(initrd)
+    need(image[:6] == b'070701' and b'internal\n' in image and b'SPACEDEB13' in image
+         and b'lib/firmware/' not in image, 'Это не открытый internal initramfs')
+
+
+class Bundle:
+    """Each package set is disjoint. Retain the signed manifest identity across updates."""
+    def __init__(self, root, abi):
+        self.root = root.resolve()
+        self.abi = valid(abi)
+        self.path = self.root / BOOT / abi
+        self.manifest = self.path / 'manifest.json'
+        self.modules = self.root / 'usr/lib/modules' / abi
+        self.img = self.path / 'boot.img'
+        self.kernel = self.root / 'boot' / ('vmlinuz-'+abi)
+        self.ram = self.root / 'boot' / ('initrd.img-'+abi)
+        self.dtb = self.root / 'boot/dtbs' / abi / 'qcom/sm7325-nothing-spacewar.dtb'
+        self.config = self.root / 'boot' / ('config-'+abi)
+
+    def pack(self):
+        files = [self.kernel, self.dtb, self.ram, self.config, self.img]
+        count = 0
+        for p in self.modules.rglob('*'):
+            need(not p.is_symlink(), 'Ссылка в каталоге модулей')
+            if not p.is_dir():
+                files.append(p)
+                if p.suffix == '.ko':
+                    mod = regular(p)
+                    need(('vermagic='+self.abi+' ').encode() in mod and mod[18:20] == b'\xb7\x00'
+                         and mod.endswith(b'~Module signature appended~\n'), 'Другой ABI: '+p.name)
+                    count += 1
+        need(count and regular(self.modules/'modules.dep'), 'Нет модулей или modules.dep')
+        hashes = {str(p.relative_to(self.root)): sha(regular(p)) for p in files}
+        return (json.dumps({'kernel': self.abi, 'sha256': hashes}, sort_keys=True)+'\n').encode()
+
+    def verify(self, trusted=None):
+        index = regular(self.manifest, 16 << 20)
+        if trusted:
+            need(trusted['abi'] == self.abi and trusted['manifest'] == sha(index), 'Подмена манифеста')
+        need(self.pack() == index, 'Несовпадение SHA-256 файлов или состава комплекта '+self.abi)
+        self.blob = regular(self.img)
+        self.ident = {'abi': self.abi, 'manifest': sha(index), 'boot': sha(self.blob)}
+        if trusted:
+            need(self.ident == trusted, 'Не совпал SHA-256 образа')
+        layout(self.blob, regular(self.kernel), regular(self.dtb), regular(self.ram), self.abi)
+        return self
+
+
+def field(record, key):
+    result = re.findall('^'+re.escape(key)+r': ([^\r\n]+)$', record, re.M | re.I)
+    need(len(result) == 1, 'Не найдено однозначное поле '+key)
+    return result[0]
+
+
+def index_identity(release, packages, abi):
+    need(field(release, 'Suite') == 'trixie-spacewar', 'Неверная ветка')
+    section = release.split('\nSHA256:\n')
+    need(len(section) == 2, 'Нет блока SHA256')
+    hashed = section[1].splitlines()
+    rows = []
+    for row in hashed:
+        if not row.startswith(' '):
+            break
+        if row.split()[-1:] == ['main/binary-arm64/Packages']:
+            rows.append(row.split())
+    need(rows == [[sha(packages), str(len(packages)), 'main/binary-arm64/Packages']],
+         'Packages не соответствует подписанному InRelease')
+    records = [r for r in packages.decode().split('\n\n') if r.strip() and
+               field(r, 'Package') == 'spacewar-boot-'+valid(abi)]
+    need(len(records) == 1, 'Данная версия отсутствует или дублируется в индексе')
+    rec = records[0]
+    need(field(rec, 'Version') == abi.replace('-spacewar', '+spacewar')+'-2'
+         and field(rec, 'Architecture') == 'arm64', 'Другая версия DEB')
+    return {'abi': abi, 'boot': field(rec, 'X-Spacewar-Boot-SHA256'),
+            'manifest': field(rec, 'X-Spacewar-Manifest-SHA256')}
+
+
+def authenticated(abi, lists=Path('/var/lib/apt/lists'), key=Path('/etc/apt/keyrings/spacewar.asc')):
+    signed = lists / (INDEX+'InRelease')
+    regular(signed, 1 << 20)
+    regular(key, 1 << 20)
+    with tempfile.TemporaryDirectory() as tmp:
+        plain = Path(tmp)/'Release'
+        run('/usr/bin/sqv', '--keyring', str(key), '--output', str(plain), '--cleartext', str(signed))
+        release = plain.read_text()
+    indexes = list(lists.glob(INDEX+'main_binary-arm64_Packages*'))
+    need(len(indexes) == 1 and not indexes[0].is_symlink(), 'Нет однозначного списка Packages')
+    packages = run('/usr/lib/apt/apt-helper', 'cat-file', str(indexes[0]))
+    return index_identity(release, packages, abi)
+
+
+def boot_device():
+    """Use kernel identity and device numbers, not by-name symlinks or caller input."""
+    matches = []
+    for p in Path('/sys/class/block').iterdir():
+        if not (p/'partition').is_file():
+            continue
+        labels = [x for x in (p/'uevent').read_text().splitlines() if x.startswith('PARTNAME=')]
+        if 'PARTNAME=boot_b' in labels:
+            need(labels == ['PARTNAME=boot_b'], 'Неоднозначный PARTNAME')
+            matches.append(p)
+    need(len(matches) == 1, 'Нужен единственный boot_b')
+    p = matches[0]
+    path = p.resolve(strict=True)
+    need(re.fullmatch(r'sd[a-z]+[1-9][0-9]*', p.name) and
+         any(re.fullmatch(r'0*1d84000\.(ufshc|ufs)', s) for s in path.parts) and
+         not any(s.startswith('usb') for s in path.parts), 'Это не UFS Spacewar')
+    need(int((p/'size').read_text()) * 512 == LIMIT and int((p/'ro').read_text()) == 0
+         and not list((p/'holders').iterdir()), 'Размер или состояние boot_b')
+    number = os.makedev(*map(int, (p/'dev').read_text().split(':')))
+    dev = Path('/dev')/p.name
+    st = dev.lstat()
+    need(stat.S_ISBLK(st.st_mode) and st.st_rdev == number, 'Имя устройства изменилось')
+    return dev, number
+
+
+def power():
+    batteries = [p for p in Path('/sys/class/power_supply').iterdir()
+                 if (p/'type').read_text().strip() == 'Battery']
+    need(len(batteries) == 1, 'Нужна одна доступная батарея')
+    battery = batteries[0]
+    val = lambda name: (battery/name).read_text().strip()
+    need(50 <= int(val('capacity')) <= 100 and 100 <= int(val('temp')) <= 400
+         and val('health') == 'Good', 'Требуются заряд ≥50%, исправная батарея и 10–40 °C')
+
+
+def read_medium(fd):
+    # O_DIRECT requires aligned buffers for both reads and writes.
+    with mmap.mmap(-1, LIMIT) as buf:
+        need(os.preadv(fd, [buf], 0) == LIMIT, 'Короткое чтение boot_b')
+        return buf[:]
+
+
+def write_medium(fd, data):
+    need(PAGE <= len(data) <= LIMIT and len(data) % PAGE == 0, 'Размер записи')
+    with mmap.mmap(-1, len(data)) as buf:
+        buf[:] = data
+        if os.pwrite(fd, buf, 0) != len(data):
+            raise OSError('Короткая запись boot_b')
+    os.fsync(fd)
+
+
+def matches(media, bundle):
+    # Reject stock images, unknown AVB footers and modified tails.
+    return (len(media) == LIMIT and media.startswith(bundle.blob) and
+            media.count(b'\0', len(bundle.blob)) == LIMIT-len(bundle.blob))
+
+
+def replace(fd, source, dest):
+    before = read_medium(fd)
+    need(matches(before, source), 'boot_b не соответствует исходному образу; запись отменена')
+    length = max(len(source.blob), len(dest.blob))
+    try:
+        write_medium(fd, dest.blob.ljust(length, b'\0'))
+        need(matches(read_medium(fd), dest), 'Ошибка повторного чтения boot_b')
+    except BaseException as exc:
+        try:
+            write_medium(fd, before[:length])
+            need(read_medium(fd) == before, 'Ошибка проверки восстановления')
+        except BaseException as repair:
+            raise RuntimeError('КРИТИЧНО: boot_b не проверен. Не перезагружать. Нужен аварийный fastboot.') from repair
+        raise RuntimeError('Ошибка записи. Исходный boot_b восстановлен и проверен.') from exc
+
+
+@contextlib.contextmanager
+def block(pair, writing=False):
+    dev, number = pair
+    flags = os.O_NOFOLLOW | os.O_CLOEXEC | os.O_DIRECT | os.O_EXCL
+    fd = os.open(dev, flags | (os.O_RDWR | os.O_DSYNC if writing else os.O_RDONLY))
+    try:
+        st = os.fstat(fd)
+        need(stat.S_ISBLK(st.st_mode) and st.st_rdev == number and boot_device() == pair,
+             'Устройство изменилось')
+        size, = struct.unpack('Q', fcntl.ioctl(fd, 0x80081272, bytes(8)))  # BLKGETSIZE64
+        need(size == LIMIT, 'Неверный размер boot_b')
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def store(directory, state):
+    """Write-ahead metadata. Never write boot_b unless this part succeeded."""
+    directory.mkdir(mode=0o700, exist_ok=True)
+    st = directory.lstat()
+    need(stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and not st.st_mode & 0o077
+         and directory.resolve(strict=True) == directory, 'Неизвестный каталог журнала')
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as fh:
+        fh.write((json.dumps(state, sort_keys=True)+'\n').encode())
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(fh.name, directory/'state.json')
+    for p in (directory, directory.parent):
+        fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            os.fsync(fd)
+        finally:
+            os.close(fd)
+
+
+def read_state(directory):
+    file = directory/'state.json'
+    if not os.path.lexists(directory):
+        return None
+    need(file.is_file(), 'Отсутствует журнал состояния')
+    state = json.loads(regular(file, 8192))
+    need(isinstance(state, dict) and set(state) == {'good', 'previous', 'pending'} and
+         state['good'] is not None, 'Ошибка журнала состояния')
+    for obj in state.values():
+        if obj is None:
+            continue
+        need(isinstance(obj, dict) and set(obj) == {'abi', 'boot', 'manifest'}
+             and valid(obj['abi']) and re.fullmatch(SHA, obj['boot'])
+             and re.fullmatch(SHA, obj['manifest']), 'Неверная запись в журнале')
+    return state
+
+
+def plan(action, state, running, actual, new=None):
+    """Select only a signed newer candidate or a locally attested good version."""
+    good, previous, pending = (state[k] for k in ('good', 'previous', 'pending'))
+    need(running in (good, pending) and actual in (good, pending), 'Неизвестная загрузка')
+    if action == 'accept':
+        need(pending and running == actual == pending, 'Нужно сначала загрузиться с нового ядра')
+        return {'good': pending, 'previous': good, 'pending': None}, None
+    if action == 'rollback' and pending:
+        # Cancel a staged activation even if interrupted prior to the first write.
+        return {**state, 'pending': None}, good
+    need(not pending and running == actual == good, 'Нужен успешно запущенный текущий выпуск')
+    if action == 'rollback':
+        need(previous, 'Нет ранее принятой версии')
+        target = previous
+    else:
+        need(action == 'activate' and new and
+             subprocess.run(['/usr/bin/dpkg', '--compare-versions', new['abi'], 'gt',
+                             good['abi']], env=ENV).returncode == 0, 'Нужен новый ABI')
+        target = new
+    return {**state, 'pending': target}, target
+
+
+def apply(fd, directory, next_state, old, target):
+    # If the process is interrupted on either side of a complete write, recovery
+    # recognizes both old and pending images. A torn write still needs fastboot.
+    if next_state['pending']:
+        store(directory, next_state)
+    if old.ident != target.ident:
+        replace(fd, old, target)
+    if not next_state['pending']:
+        store(directory, next_state)
+
+
+@contextlib.contextmanager
+def exclusive():
+    with contextlib.ExitStack() as stack:
+        for path in ('/run/spacewar-confirm-boot.lock', '/var/lib/dpkg/lock-frontend',
+                     '/var/lib/dpkg/lock', '/var/lib/apt/lists/lock'):
+            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+            stack.callback(os.close, fd)
+            st = os.fstat(fd)
+            need(stat.S_ISREG(st.st_mode) and st.st_uid == 0, 'Неверный lock')
+            lock = fcntl.flock if path.startswith('/run/') else fcntl.lockf
+            lock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        yield
+
+
+def live():
+    need(os.uname().machine == 'aarch64' and os.geteuid() == 0, 'Нужен root на Spacewar ARM64')
+    result = run('/usr/sbin/spacewar-confirm-boot', '--check-successful')
+    need(b'Current B is active, bootable and marked successful.' in result,
+         'Не подтверждён рабочий слот B')
+    return boot_device()
+
+
+def checked(item):
+    return Bundle(ROOT, item['abi']).verify(item)
+
+
+def execute(action):
+    with exclusive():
+        pair = live()
+        running = valid(os.uname().release)
+        state = read_state(STATE)
+        if not state:
+            current = Bundle(ROOT, running).verify()
+            state = {'good': current.ident, 'pending': None, 'previous': None}
+        known = [checked(s) for s in (state['good'], state['pending']) if s]
+        with block(pair) as fd:
+            media = read_medium(fd)
+        old, = [b for b in known if matches(media, b)]
+        active, = [b.ident for b in known if b.abi == running]
+        del media
+        candidate = None
+        if action == 'activate':
+            need(not run('/usr/bin/dpkg', '--audit'), 'Незавершённое обновление пакетов')
+            run('/usr/lib/spacewar/apt-guard', 'check')
+            abi = valid(regular(CURRENT).decode().strip())
+            candidate = checked(authenticated(abi)).ident
+            protected = run('/usr/bin/apt-config', 'dump').decode()
+            for key in ('linux-image-spacewar', 'linux-dtb-spacewar', 'spacewar-boot', 'spacewar-initramfs'):
+                need('APT::NeverAutoRemove:: "^'+key+'-[0-9]";' in protected, 'Нарушена защита autoremove')
+        after, target = plan(action, state, active, old.ident, candidate)
+        name = target if target else after['good']
+        label = action+' B '+name['abi']+' '+name['boot'][:12]
+        print('Текущий boot_b:', old.abi, old.ident['boot'])
+        print('Выбор:', name['abi'], name['boot'])
+        if target:
+            power()
+            print('Перезапись единственного загрузочного раздела Debian. При потере питания потребуется fastboot.')
+        else:
+            print('Подтвердите, что новый выпуск проверен. Меняется только журнал Debian.')
+        need(input('Введите '+label+': ') == label, 'Отменено')
+        need(live() == pair, 'Проверка B не пройдена')
+        if not target:
+            store(STATE, after)
+            print('Принято. Прежний выпуск сохранён.')
+            return
+        selected = checked(target)
+        checked(state['good'])
+        # fsync all package data and stop if ext4 reports a writeback error.
+        run('/usr/bin/sync', '-f', '/')
+        power()
+        mask = signal.pthread_sigmask(signal.SIG_BLOCK, {signal.SIGINT, signal.SIGHUP, signal.SIGTERM})
+        try:
+            with block(pair, writing=old.ident != selected.ident) as fd:
+                apply(fd, STATE, after, old, selected)
+        finally:
+            signal.pthread_sigmask(signal.SIG_SETMASK, mask)
+        print('Проверено. Перезагрузки не было. Перед следующим обновлением проверьте загрузку и статус.')
+
+
+def main():
+    p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument('action', nargs='?', default='status',
+                   choices=('status', 'verify', 'activate', 'accept', 'rollback'))
+    p.add_argument('--inhibited', action='store_true', help=argparse.SUPPRESS)
+    a = p.parse_args()
+    if a.action == 'verify':
+        candidate = Bundle(ROOT, regular(CURRENT).decode().strip()).verify()
+        print('SPACEWAR_BOOT_PAYLOAD_OK', candidate.abi, candidate.ident['boot'])
+    elif a.action == 'status':
+        print('Запущено:', os.uname().release, 'Установлено через APT:', regular(CURRENT).decode().strip())
+        print('Журнал (не чтение раздела):', read_state(STATE))
+    else:
+        need(os.geteuid() == 0 and os.uname().machine == 'aarch64'
+             and sys.stdin.isatty() and sys.stdout.isatty(), 'Требуется локальное интерактивное подтверждение')
+        if not a.inhibited:
+            os.execve('/usr/bin/systemd-inhibit',
+                      ['systemd-inhibit', '--what=shutdown:sleep', '--mode=block',
+                       '--why=Spacewar boot B', MANAGER, '--inhibited', a.action], ENV)
+        need(os.readlink('/proc/'+str(os.getppid())+'/exe') == '/usr/bin/systemd-inhibit',
+             'Не удалось предотвратить сон и штатное выключение')
+        execute(a.action)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (EOFError, OSError, ValueError, TypeError, RuntimeError, subprocess.SubprocessError, struct.error) as error:
+        print('Spacewar:', error, file=sys.stderr)
+        sys.exit(1)

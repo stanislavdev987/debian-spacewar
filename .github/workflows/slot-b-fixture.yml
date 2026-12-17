@@ -38,8 +38,9 @@ jobs:
         run: |
           mkdir artifacts
           bash extras/slot-confirm/build-deb.sh artifacts
-          dpkg-deb -f artifacts/spacewar-bootctrl_0.2.2-2_arm64.deb Architecture | grep -Fx arm64
-          (cd artifacts && sha256sum spacewar-bootctrl_0.2.2-2_arm64.deb > SHA256SUMS)
+          dpkg-deb -f artifacts/spacewar-bootctrl_0.2.2-3_arm64.deb Architecture | grep -Fx arm64
+          python3 -B extras/slot-confirm/validate-integration.py artifacts/spacewar-bootctrl_0.2.2-3_arm64.deb
+          (cd artifacts && sha256sum spacewar-bootctrl_0.2.2-3_arm64.deb > SHA256SUMS)
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: spacewar-bootctrl-review-arm64
