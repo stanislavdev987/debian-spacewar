@@ -24,7 +24,8 @@ jobs:
         run: |
           umask 077
           /usr/bin/python3 -IB packaging/cumulative/test_generation.py
-          unshare -Ur -m env SPACEWAR_DISPOSABLE_NAMESPACE=yes /usr/bin/python3 -IB packaging/cumulative/test_mount_generation.py
+          sudo unshare --mount --propagation private env SPACEWAR_DISPOSABLE_NAMESPACE=yes /usr/bin/python3 -IB packaging/cumulative/test_mount_generation.py
+          sudo /usr/bin/python3 -IB packaging/cumulative/test_offline_control.py
       - name: Read public exact historical source artifact
         env:
           GH_TOKEN: ${{ github.token }}
