@@ -42,7 +42,7 @@ if full:
         'cmp packaging/apt/apt-guard "$root/usr/lib/spacewar/apt-guard"\n'+client)
 build=data['ci/build-root'].replace('cleanup(){','cleanup() (').replace('}\ntrap cleanup EXIT',')\ntrap cleanup EXIT')
 build=build.split('e2fsck -fn "$out/rootfs.img"')[0]+'bash extras/ci/finish-image "$out"\n'
-code='cp extras/test-desktop.sh "$t/job/"\nchroot "$root" /bin/bash /run/image/test-desktop.sh'+('' if full else ' --base')
+code='cp extras/test-desktop.sh desktop/test-native-osk.py "$t/job/"\nchroot "$root" /bin/bash /run/image/test-desktop.sh'+('' if full else ' --base')
 code+='''
 cp extras/ci/test-system.sh "$t/job/"
 chroot "$root" /bin/bash -c 'cd /run/image && bash test-system.sh'
