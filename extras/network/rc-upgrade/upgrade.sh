@@ -38,6 +38,13 @@ paths=( /home/swsmoke/session-sentinel /home/swsmoke/.config/rc-settings
 install -d -m 0700 /etc/spacewar/local
 printf 'do-not-overwrite\n' > /etc/spacewar/local/rc-admin-settings
 paths+=( /etc/spacewar/local/rc-admin-settings )
+# Only synthetic bytes here, at the real owner firmware destination. The guest
+# has virtio storage only; neither a real radio nor manufacturer data is used.
+board=/usr/lib/firmware/updates/ath11k/WCN6750/hw1.0/board-2.bin
+[[ ! -e "$board" ]]
+install -d -m 0755 "$(dirname -- "$board")"
+printf 'synthetic owner firmware preservation fixture, not deployable\n' >"$board"
+paths+=( "$board" )
 cp -- "$fixture/proofs/InRelease" "$lists/${prefix}InRelease"
 cp -- "$fixture/proofs/Packages" "$lists/${prefix}main_binary-arm64_Packages"
 "$guard" record
@@ -48,7 +55,9 @@ before=$(sha256sum "${paths[@]}")
 before_meta=$(stat -c '%u:%g:%a %n' "${paths[@]}")
 # Solver takes explicit local inputs, entirely offline; non-simulation transaction
 # below deliberately calls dpkg only in this disposable verification VM.
-apt-get -s --no-download -o Dir::Etc::sourcelist=/dev/null -o Dir::Etc::sourceparts=- \
+mkdir -m 0700 "$fixture/empty-sourceparts"
+: >"$fixture/empty.list"
+apt-get -s --no-download -o Dir::Etc::sourcelist="$fixture/empty.list" -o Dir::Etc::sourceparts="$fixture/empty-sourceparts" \
   install "${rc[@]}" | tee /tmp/spacewar-rc-apt-simulation.log
 grep -Fxq '9 upgraded, 4 newly installed, 0 to remove and 0 not upgraded.' /tmp/spacewar-rc-apt-simulation.log
 not_signed() {
@@ -112,6 +121,7 @@ except (ValueError, RuntimeError) as e:
     print('Spacewar accepts only installed boot payload APT-authenticated by current production index:', str(e))
 else:
     raise RuntimeError('Unexpected production boot authentication of unsigned QA ABI')
-print('SPACEWAR_RC_BOTH_BOOT_BUNDLES_OK old='+old_bundle.ident['boot']+' candidate='+new_bundle.ident['boot'])
+print('old='+old_bundle.ident['boot']+' candidate='+new_bundle.ident['boot'])
+print('SPACEWAR_RC_BOTH_BOOT_BUNDLES_OK')
 PY
 apt-get clean
