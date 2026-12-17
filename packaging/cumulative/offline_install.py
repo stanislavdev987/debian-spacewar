@@ -117,22 +117,24 @@ def extract_conffiles(deps):
             pipe.stdout.close()
             if pipe.poll() is None:pipe.kill();pipe.wait()
     return result
-def inherited_conffiles(root):
+def inherited_conffiles(root,requested):
     parser=email.parser.BytesParser()
     out={}
+    wanted={'/'+str(path):path for path in requested}
     for b in read_file(root/'var/lib/dpkg/status',MAX_STATUS).split(b'\n\n'):
         if not b.strip():continue
         field=parser.parsebytes(b)['Conffiles']
         for line in (field or '').splitlines():
             if not line.strip():continue
-            a=line.split()
-            need(len(a) in {2,3} and a[0].startswith('/') and re.fullmatch(r'[a-f0-9]{32}',a[1]),'Unparseable prior conffile checksum')
-            if len(a)==3:
-                need(a[2]=='obsolete','Unknown conffile transition')
-                continue
-            n=rel(a[0][1:])
-            need(n not in out or out[n]==a[1],'Ambiguous prior conffile checksum')
-            out[n]=a[1]
+            fields=line.split()
+            n=wanted.get(fields[0])
+            if n is None:continue # absent from signed target's conffile list
+            md5=None
+            if len(fields)==2 and re.fullmatch(r'[a-f0-9]{32}',fields[1]):md5=fields[1]
+            # A legacy marker or conflict is conservative: the path was
+            # tracked, but there is no reliable claim it is an old default.
+            if n in out and out[n]!=md5:out[n]=None
+            else:out[n]=md5
     return out
 def conffile_state(path):
     data=read_file(path,1<<20,allow_empty=True)
@@ -141,7 +143,7 @@ def conffile_state(path):
     return data,(sha(data),st.st_uid,st.st_gid,stat.S_IMODE(st.st_mode),st.st_mtime_ns,attrs)
 def saved_conffiles(root,names):
     keep={}
-    prior=inherited_conffiles(root)
+    prior=inherited_conffiles(root,names)
     for n in names:
         p=clone_path(root,n,allow_missing_parents=True)
         if os.path.lexists(p):

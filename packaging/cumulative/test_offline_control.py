@@ -33,14 +33,14 @@ class Exact(unittest.TestCase):
         self.assertEqual(os.geteuid(),0)
         raw=b'old official default'
         md5=hashlib.md5(raw,usedforsecurity=False).hexdigest()
-        names={'default','custom','missing','xattr'}
+        names={'default','custom','missing','xattr','legacy'}
         self.status('Package: current\nArchitecture: arm64\nStatus: install ok installed\nVersion: 1.0\nConffiles:\n'+
-            ''.join(f' /etc/{n} {md5}\n' for n in sorted(names)))
-        for n,v in (('default',raw),('custom',b''),('xattr',raw)):
+            ''.join(f' /etc/{n} {md5}\n' for n in sorted(names-{'legacy'}))+' /etc/legacy newconffile\n /etc/not_this_package unspecified extra state\n')
+        for n,v in (('default',raw),('custom',b''),('xattr',raw),('legacy',raw)):
             f=self.r/'etc'/n;f.write_bytes(v);f.chmod(0o644)
         os.setxattr(self.r/'etc/xattr','user.fixture',b'owner')
         out=p.saved_conffiles(self.r,{PurePosixPath('etc/'+n) for n in names})
-        self.assertEqual(set(out),{PurePosixPath('etc/'+n) for n in {'custom','missing','xattr'}})
+        self.assertEqual(set(out),{PurePosixPath('etc/'+n) for n in {'custom','missing','xattr','legacy'}})
         self.assertIsNone(out[PurePosixPath('etc/missing')])
         self.assertEqual(out[PurePosixPath('etc/custom')][0],hashlib.sha256(b'').hexdigest())
 if __name__=='__main__':unittest.main(verbosity=2)
