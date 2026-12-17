@@ -59,6 +59,8 @@ def image(name):
     call("screendump", {"filename":name})
     contents = Path(name).read_bytes()
     assert contents.startswith(b"P6") and len(contents) > 150_000, "No guest display surface"
+    pixels = contents.split(b"\n", 3)[3]
+    assert len(set(pixels[::121])) > 20, "Unpainted or uniform guest display"
     return hashlib.sha256(contents).digest()
 try:
     with socket.socket(socket.AF_UNIX) as peer:

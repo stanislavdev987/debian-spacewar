@@ -81,7 +81,7 @@ if ((rc)); then
   debugfs -R 'rdump /var/log/journal vjournal' failed.raw
   for d in vjournal/journal/*; do
     [[ -d "$d" ]] || continue
-    journalctl -D "$d" -b -0 -o cat --no-pager -u gdm.service -u systemd-logind.service -u spacewar-gdm-qa.service -u spacewar-enrol.service -n 100 || :
+    journalctl -D "$d" -b -0 -o cat --no-pager -u gdm.service -u systemd-logind.service -u spacewar-gdm-qa.service -u spacewar-enrol.service -u user@105.service -u user-runtime-dir@105.service -u user@1000.service -n 75 || :
     journalctl -D "$d" -b -0 -o cat --no-pager _COMM=gnome-shell -n 45 || :
   done
 fi
