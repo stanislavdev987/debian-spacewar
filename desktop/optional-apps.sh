@@ -5,16 +5,49 @@ set -euo pipefail
 . /etc/os-release
 [[ "$ID" == debian && "$VERSION_CODENAME" == trixie ]] || { echo 'Нужен Debian 13.' >&2; exit 64; }
 if (( EUID == 0 )); then echo 'Запустите от обычного пользователя; sudo запрашивается для APT.' >&2; exit 64; fi
-case "${1:-}" in
+if [[ ${1:-} == cider ]]; then
+    [[ $# == 3 && $3 =~ ^[[:xdigit:]]{64}$ && -f $2 && ! -L $2 ]] || {
+        echo 'Укажите обычный файл Cider .deb и его проверенный SHA-256.' >&2; exit 64; }
+elif (( $# != 1 )); then
+    echo 'Укажите один профиль: desktop, development, docker, telegram, vscode или cider ФАЙЛ.deb SHA256.' >&2; exit 64
+fi
+case "$1" in
     desktop)
         sudo apt-get update
-        sudo apt-get install chromium firefox-esr firefox-esr-l10n-ru libreoffice libreoffice-l10n-ru \
+        sudo apt-get --no-remove install chromium chromium-sandbox firefox-esr firefox-esr-l10n-ru libreoffice libreoffice-l10n-ru \
             vlc gimp qt6-wayland qtwayland5 libfuse2t64 ffmpeg
         ;;
     development)
         sudo apt-get update
-        sudo apt-get install git python3 python3-venv python3-pip nodejs npm rustc cargo \
-            build-essential clang cmake ninja-build docker.io podman uidmap slirp4netns
+        sudo apt-get --no-remove install git python3 python3-venv python3-pip nodejs npm rustc cargo \
+            build-essential clang cmake ninja-build openjdk-21-jdk-headless \
+            bc bison flex libssl-dev libelf-dev dwarves ccache kmod cpio zstd device-tree-compiler \
+            podman uidmap passt slirp4netns fuse-overlayfs dbus-user-session
+        if ! awk -F: -v u="$(id -un)" -v i="$(id -u)" '
+            ($1==u || $1==i) && $3>=65536 {ok[FILENAME]=1}
+            END {exit !(ok[ARGV[1]] && ok[ARGV[2]])}
+        ' /etc/subuid /etc/subgid; then
+            echo 'Для rootless Podman проверьте диапазоны subuid и subgid пользователя (по 65536 ID).' >&2
+        fi
+        ;;
+    docker)
+        echo 'Системный Docker может запустить root-демон и изменить правила сети. Группа docker не назначается.' >&2
+        sudo apt-get update
+        sudo apt-get --no-remove install docker.io docker-cli docker-buildx
+        ;;
+    cider)
+        # Только локальная копия владельца. SHA сверяем до чтения метаданных или sudo.
+        folder=$(mktemp -d)
+        trap 'rm -f -- "$folder/cider.deb"; rmdir -- "$folder"' EXIT
+        cp -- "$2" "$folder/cider.deb"
+        cd "$folder"
+        printf '%s  cider.deb\n' "${3,,}" | sha256sum --strict -c -
+        [[ $(dpkg-deb -f cider.deb Package) == cider && $(dpkg-deb -f cider.deb Architecture) == arm64 ]] || {
+            echo 'Нужен пакет cider для Linux arm64.' >&2; exit 65; }
+        chmod 644 cider.deb
+        chmod 755 "$folder"
+        sudo apt-get update
+        sudo apt-get --no-remove --no-install-recommends install ./cider.deb
         ;;
     telegram)
         name=flathub
@@ -52,5 +85,5 @@ PY
         echo 'Установщик Microsoft может отдельно предложить добавить репозиторий.'
         sudo apt-get install ./code.deb
         ;;
-    *) echo 'Использование: spacewar-apps desktop | development | telegram | vscode' >&2; exit 64 ;;
+    *) echo 'Использование: spacewar-apps desktop | development | docker | telegram | vscode | cider ФАЙЛ.deb SHA256' >&2; exit 64 ;;
 esac

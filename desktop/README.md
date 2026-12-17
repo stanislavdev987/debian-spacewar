@@ -62,11 +62,12 @@ ffmpeg -v verbose -c:v h264_v4l2m2m -i clip.mp4 -an -frames:v 120 -f null -
 
 ```bash
 spacewar-apps desktop       # APT: браузеры, офис, VLC, GIMP, FFmpeg, Qt/Wayland, libfuse2t64
-spacewar-apps development   # APT: toolchains, Git, Python, npm, Podman, Docker
+spacewar-apps development   # APT: toolchains, Git, Python, npm, JDK 21, Linux, rootless Podman
+spacewar-apps docker        # опционально: системный демон Docker + CLI и Buildx
 spacewar-apps telegram      # отдельное подключение пользовательского Flathub
 spacewar-apps vscode        # отдельный пакет Microsoft .deb ARM64
 ```
-Запускайте команды **по выбору** в сеансе пользователя, не через sudo: сценарий сам запросит sudo для APT. Для отдельных пакетов используйте `sudo apt install имя`, `sudo apt install ./файл_arm64.deb` либо GNOME Software. Перед установкой проверьте свободное место во внутреннем разделе и подпись источника. Группа docker даёт практически root; скрипт не включает в неё пользователя. Для контейнеров нужно соответствующее ядро и для непривилегированного Podman диапазоны /etc/subuid и /etc/subgid. Для AppImage используйте доверенные AArch64-сборки с подходящим ABI (например, тип 2 с FUSE), проверяйте `file` и `/dev/fuse`; x86-64 ELF не станет нативным.
+[Совместимость ARM64, Cider, Electron, Docker и тесты](../docs/SYSTEM-RU.md). Запускайте команды **по выбору** в сеансе пользователя, не через sudo: сценарий сам запросит sudo для APT. Для отдельных пакетов используйте `sudo apt install имя`, `sudo apt install ./файл_arm64.deb` либо GNOME Software. Перед установкой проверьте свободное место во внутреннем разделе и подпись источника. Группа docker даёт практически root; скрипт не включает в неё пользователя. Для контейнеров нужно соответствующее ядро и для непривилегированного Podman диапазоны /etc/subuid и /etc/subgid. Для AppImage используйте доверенные AArch64-сборки с подходящим ABI (например, тип 2 с FUSE), проверяйте `file` и `/dev/fuse`; x86-64 ELF не станет нативным.
 
 В проверенном основном индексе Trixie ARM64 нет telegram-desktop; [верифицированный Telegram на Flathub](https://flathub.org/apps/org.telegram.desktop) публикует ветку app/org.telegram.desktop/aarch64/stable. Для [VS Code](https://code.visualstudio.com/docs/setup/linux) берём информацию о стабильной сборке с сервиса обновлений Microsoft, сверяем HTTPS-источник, SHA-256 по манифесту, Package и Architecture до APT. Хеш из того же источника не заменяет доверие к поставщику. Эти две внешние поставки не входят в базовый образ и зависят от сетевого доступа и лицензий.
 
