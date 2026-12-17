@@ -1,0 +1,9 @@
+[Unit]
+Description=Disposable guest first-login evidence; never installed in a device image
+After=display-manager.service
+[Service]
+Type=simple
+ExecStart=/bin/bash /root/spacewar-gdm-qa
+StandardOutput=tty
+StandardError=tty
+TTYPath=/dev/ttyAMA0

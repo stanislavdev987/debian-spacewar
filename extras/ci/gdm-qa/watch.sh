@@ -1,0 +1,67 @@
+#!/bin/bash
+# SPDX-License-Identifier: MIT
+set -eu
+export LC_ALL=C
+grep -q 'spacewar.qemu-gdm-qa=1' /proc/cmdline
+grep -aq linux,dummy-virt /proc/device-tree/compatible
+uid_me=$(id -u spacewar)
+uid_gdm=$(id -u Debian-gdm)
+session(){
+  local uid=$1 class=$2 id data
+  while read -r id; do
+    data=$(loginctl show-session "$id" -p User -p Class -p Type -p Active -p Seat -p VTNr || :)
+    for p in "User=$uid" "Class=$class" Type=wayland Active=yes Seat=seat0; do
+      grep -Fxq "$p" <<< "$data" || continue 2
+    done
+    grep -xqE 'VTNr=[1-9][0-9]*' <<< "$data" || continue
+    printf '%s\n' "$id"
+    return
+  done < <(loginctl list-sessions --no-legend | awk '{print $1}')
+  return 1
+}
+as_uid(){
+  local who=$1 user
+  shift
+  user=$(getent passwd "$who" | cut -d: -f1)
+  [[ -n $user ]] || return 1
+  runuser -u "$user" -- env "XDG_RUNTIME_DIR=/run/user/$who"     "DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/$who/bus" "$@"
+}
+shell_up(){
+  local uid=$1
+  as_uid "$uid" systemctl --user is-active --quiet org.gnome.Shell@wayland.service &&
+    test -S "/run/user/$uid/bus"
+}
+show_failure() {
+  journalctl -b --no-pager -n80 -u gdm.service -u systemd-logind.service -u "user@$uid_me.service" || :
+  journalctl -b --no-pager -n50 "_UID=$uid_me" || :
+  loginctl list-sessions --no-legend || :
+}
+trap '[[ $? == 0 ]] || show_failure' EXIT
+systemctl is-active --quiet display-manager.service
+test ! -e /root/spacewar-login.hash
+passwd -S spacewar | grep -Eq '^spacewar P '
+for i in {1..90}; do
+  if gdm_id=$(session "$uid_gdm" greeter) && shell_up "$uid_gdm"; then break; fi
+  sleep 2
+done
+test -n "${gdm_id-}" && shell_up "$uid_gdm"
+echo "SPACEWAR_QA_GDM_WAYLAND_GREETER seat0"
+for n in {1..110}; do
+  if user_id=$(session "$uid_me" user) && shell_up "$uid_me"; then
+    for f in /run/user/"$uid_me"/wayland-*; do
+      [[ -S $f ]] || continue
+      if info=$(as_uid "$uid_me" env "WAYLAND_DISPLAY=${f##*/}" wayland-info) &&
+         grep -Fq wl_compositor <<< "$info" && grep -Fq wl_output <<< "$info" &&
+         journalctl -b --no-pager -o cat _EXE=/usr/libexec/gdm-session-worker | grep -F 'pam_unix(gdm-password:session): session opened for user spacewar' >/dev/null; then
+        echo "SPACEWAR_QA_GDM_PAM_LOGIN_OK seat0 user=$uid_me"
+        echo "SPACEWAR_QA_GNOME_WAYLAND_CLIENT_OK user=$uid_me"
+        # Allow the QMP host time to sample the displayed desktop.
+        sleep 12
+        systemctl --no-block poweroff
+        exit 0
+      fi
+    done
+  fi
+  sleep 2
+done
+exit 1

@@ -1,0 +1,31 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+set -eu
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+grep -aq linux,dummy-virt /proc/device-tree/compatible
+grep -q 'spacewar.qemu-gdm-qa=1' /proc/cmdline
+while read -r mod; do insmod "$mod"; done </mods
+for i in 1 2 3 4 5; do [ ! -b /dev/vda ] || break; sleep 1; done
+test -b /dev/vda
+mount -t ext4 -o rw,noatime /dev/vda /new
+[ "$(cat /new/etc/spacewar-release)" = SPACEDEB13 ]
+# Intercept none of the authentication: feed the actual Spacewar enrollment
+# service as the production private-image preparation does. COW only.
+umask 077
+cp /secret /new/root/spacewar-login.hash
+chown 0:0 /new/root/spacewar-login.hash
+chmod 600 /new/root/spacewar-login.hash
+cp /watch /new/root/spacewar-gdm-qa
+chmod 0700 /new/root/spacewar-gdm-qa
+cp /watch.service /new/etc/systemd/system/spacewar-gdm-qa.service
+chmod 0644 /new/etc/systemd/system/spacewar-gdm-qa.service
+mkdir -p /new/etc/systemd/system/graphical.target.wants
+ln -s ../spacewar-gdm-qa.service /new/etc/systemd/system/graphical.target.wants/spacewar-gdm-qa.service
+# Only the board-specific growth/clock policy is irrelevant to this virtual disk.
+ln -sf /dev/null /new/etc/systemd/system/spacewar-swap.service
+for n in sys proc dev; do mount -o move "/$n" "/new/$n"; done
+exec switch_root /new /sbin/init
