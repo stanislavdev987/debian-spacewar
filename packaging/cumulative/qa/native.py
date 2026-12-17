@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess as sp
 import tarfile
 sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
-import baseline, offline_install, payload, stage
+import baseline, generation, mount_generation, offline_install, payload, prepare_generations, stage
 
 def build_capsule(work):
     src=work/'signed'
@@ -57,21 +57,50 @@ def main(w,old):
     sp.run(['mount','-t','tmpfs','-o','size=100m,mode=0700','tmpfs',ram],check=True)
     try:
         with raw.open('rb') as fd: verified=payload.consume(fd.fileno(),ram,key)
-        change={}
-        def mutate(inactive):
-            change['manifest']=offline_install.apply(inactive,verified,key,w/'jail')
-        def validate(inactive):
-            got=offline_install.statuses(inactive)
-            want=payload.expected_names()
-            assert all(got[(n,'arm64')]==('install ok installed',v) for n,v in want.items())
-            assert (inactive/'usr/lib/modules'/payload.ABI/'modules.dep').is_file()
-            assert payload.h((inactive/'usr/lib/spacewar/boot'/payload.ABI/'boot.img').read_bytes())==              '98aa709dc474d98c125c7a9a6633a2b09213cb311aee6d423f28484fa0faa009'
-            assert not any((inactive/'home').iterdir()) and not any((inactive/'root').iterdir())
-        gid='g-'+payload.h((str(old)+'-fixed-isolated-qa12').encode())
-        child=stage.stage(root,gid,payload.I_HASH,mutate,validate,extra=512<<20)
-        assert child.name==gid and change.get('manifest') and old_boot.is_file()
-        assert stage.inventory(root)[0]==before and home.read_bytes()==b'outer user-data witness' and                original_hash==payload.h(old_boot.read_bytes())
-        print('SPACEWAR_NATIVE_REAL_ISOLATED_APT_CLONE_OK',old,gid,change['manifest'])
+        dev=mounted[1]
+        v=sp.check_output(['/usr/sbin/blkid','-s','UUID','-o','value',dev],text=True).strip()
+        old_status=offline_install.statuses(root)
+        def disposable(expected,uuid):
+            observed=sp.check_output(['findmnt','-rn','--target',root,'-o','FSTYPE,SOURCE,FSROOT'],text=True).split()
+            return (observed==mounted and observed[1].startswith('/dev/loop') and
+                    expected['source_number']==int(old) and uuid==v and root.stat().st_dev!=Path('/').stat().st_dev)
+        info=prepare_generations.prepare(root,v,source,verified,key,w/'jail',disposable)
+        assert info['status']=='prepared-not-activated' and old_boot.is_file()
+        assert stage.inventory(root)[0]==before and home.read_bytes()==b'outer user-data witness' and \
+               original_hash==payload.h(old_boot.read_bytes())
+        rootfd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        view=w/'view';view.mkdir(mode=0o700)
+        sp.run(['mount','-t','tmpfs','-o','size=1m,mode=0700','tmpfs',view],check=True)
+        try:
+            dst=view/'newroot';dst.mkdir()
+            destfd=os.open(view,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+            try:
+                with generation.Selector(rootfd,v,payload.I_HASH,payload.ABI) as controller:
+                    for i,want in enumerate(('candidate','candidate','fallback')):
+                        bid=f'00000000-0000-0000-0000-{i:012d}'
+                        ticket,gfd=controller.choose(bid)
+                        try:
+                            assert ticket.role==want
+                            readyfd=mount_generation.assemble(rootfd,gfd,destfd,'newroot')
+                            os.close(readyfd)
+                            try:
+                                fsroot=sp.check_output(['findmnt','-n','--target',dst,'-o','FSROOT'],text=True).strip()
+                                assert fsroot=='/.__spacewar_deploy/roots/'+ticket.generation
+                                assert (dst/'home/spacewar-qa-persistent').read_bytes()==b'outer user-data witness'
+                                s=offline_install.statuses(dst)
+                                if want=='fallback':
+                                    assert s==old_status
+                                else:
+                                    assert all(s[(n,'arm64')]==('install ok installed',ver) for n,ver in payload.expected_names().items())
+                            finally:
+                                sp.run(['umount','-R',dst],check=True)
+                        finally:os.close(gfd)
+            finally:os.close(destfd)
+        finally:
+            os.close(rootfd)
+            sp.run(['umount',view],check=True)
+        assert stage.inventory(root)[0]==before
+        print('SPACEWAR_NATIVE_REAL_ISOLATED_APT_CLONE_AND_MOUNTED_DUAL_ROOT_OK',old,info['candidate'][0],info['fallback'][0])
     finally:
         sp.run(['umount',ram],check=True)
 if __name__=='__main__':main(Path(sys.argv[1]),sys.argv[2])
