@@ -141,9 +141,12 @@ def fake(d,api,argv):
         if mode=='return-a' and step=='returned':values['current-slot']='a'
         if mode=='return-fastbootd' and step=='returned':values['is-userspace']='yes'
         if mode=='logical-boot':values['is-logical:boot_b']='yes'
-        if mode=='optional-unknown' and q in {'has-slot:boot_b','is-logical:boot_b'}:
-            print("FAILED (remote: 'GetVar Variable Not found')",file=sys.stderr)
-            raise SystemExit(1)
+        if mode in {'optional-unknown','optional-unknown-exit0'} and q in {'has-slot:boot_b','is-logical:boot_b'}:
+            print(f"getvar:{q} FAILED (remote: 'GetVar Variable Not found')",file=sys.stderr)
+            raise SystemExit(0 if mode.endswith('exit0') else 1)
+        if mode=='optional-conflicting' and q in {'has-slot:boot_b','is-logical:boot_b'}:
+            print(f"{q}: yes\ngetvar:{q} FAILED (remote: 'GetVar Variable Not found')",file=sys.stderr)
+            raise SystemExit(0)
         if mode=='optional-io-error' and q in {'has-slot:boot_b','is-logical:boot_b'}:
             raise SystemExit(2)
         value=values[q]
@@ -177,7 +180,7 @@ def run(gpg,gpgv,repo):
     old=exact_old(repo)
     with tempfile.TemporaryDirectory(prefix='sw-honor-abl-host-') as t:
         d=Path(t); temp,kit=configure(d,old,gpg,gpgv)
-        tests={'ok':(0,1,1,1),'no-port':(0,1,1,1),'optional-unknown':(0,1,1,1),'optional-io-error':(1,0,0,0),'cap-only-stage':(1,0,0,0),'logical-boot':(1,0,0,0),
+        tests={'ok':(0,1,1,1),'no-port':(0,1,1,1),'optional-unknown':(0,1,1,1),'optional-unknown-exit0':(0,1,1,1),'optional-io-error':(1,0,0,0),'optional-conflicting':(1,0,0,0),'cap-only-stage':(1,0,0,0),'logical-boot':(1,0,0,0),
             'duplicate-abl':(1,0,0,0),'return-alien-bus':(1,1,1,0),'return-alien-serial':(1,1,1,0),
             'return-alien-port':(1,1,1,0),'return-disconnected':(1,1,1,0),'return-a':(1,1,1,0),'return-fastbootd':(1,1,1,0),
             'wrong-nonce':(1,1,1,0),'wrong-serial-receipt':(1,1,1,0),'wrong-target-receipt':(1,1,1,0),

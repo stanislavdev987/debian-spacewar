@@ -185,16 +185,24 @@ list_fastboot() {
 getvar() {
     local selected=$1 k=$2 rc=0
     limited "$SHELL_WAIT" "$root/termux-fastboot" -s "$selected" getvar "$k" >"$work/var.log" 2>&1 || rc=$?
-    if (( rc != 0 )); then
-        # Distinguish ABL's documented unknown variable from other I/O failures.
-        if (( rc == 1 )) && "$root/awk" '
-            /FAILED \(remote: / && /(GetVar Variable Not found|unknown variable|Unknown variable|Variable not found)/ { ++n }
-            END { exit(n!=1) }' "$work/var.log"; then return 22; fi
-        return 11
-    fi
+    # Google Fastboot 37.0.3 can print an ordinary remote getvar FAIL
+    # and still exit 0. Recognize only the selected requested variable, a
+    # known exact "not found" reason and a single unambiguous error. Timeout
+    # or any other nonzero status is never the optional-variable fallback.
+    if (( rc == 0 || rc == 1 )) && "$root/awk" -v expected="getvar:$k" '
+        { sub(/\r$/, ""); sub(/^\(bootloader\)[[:space:]]*/, "") }
+        index($0,substr(expected,8) ":")==1 { bad=1 }
+        /FAILED \(remote: / {
+            if (index($0,expected)==1 &&
+                substr($0,length(expected)+1) ~ /^[[:space:]]+FAILED \(remote: / &&
+                /\(remote: [^)]*(GetVar Variable Not found|unknown variable|Unknown variable|Variable not found)[^)]*\)$/) ++n
+            else bad=1
+        }
+        END { exit(n!=1 || bad) }' "$work/var.log"; then return 22; fi
+    if (( rc != 0 )); then return 11; fi
     "$root/awk" -v p="$k:" '
         { sub(/\r$/, ""); sub(/^\(bootloader\)[[:space:]]*/, "") }
-        /^[[:space:]]*FAILED/ { bad=1 }
+        /FAILED \(remote: |^[[:space:]]*FAILED/ { bad=1 }
         index($0,p)==1 {
             a=substr($0,length(p)+1); sub(/^[ \t]+/,"",a); sub(/[ \t]+$/,"",a);
             if (a=="" || a !~ /^[A-Za-z0-9_.-]+$/ || length(a)>64) bad=1;
