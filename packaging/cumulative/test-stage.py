@@ -114,10 +114,10 @@ class FsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'mutable'):
             self.invoke()
         (missing/'data').unlink()
-        (self.r/'etc/spacewar-grow-userdata').touch()
+        (self.r/'etc/spacewar-growth-in-progress').touch()
         with self.assertRaisesRegex(ValueError,'growth'):
             self.invoke()
-        (self.r/'etc/spacewar-grow-userdata').unlink()
+        (self.r/'etc/spacewar-growth-in-progress').unlink()
         os.link(self.r/'usr/bin/orig',self.r/'home/user/cross')
         with self.assertRaisesRegex(ValueError,'crosses'):
             self.invoke()
@@ -126,6 +126,20 @@ class FsTest(unittest.TestCase):
         with self.assertRaisesRegex(ValueError,'special'):
             self.invoke()
         self.assertFalse((self.r/'.__spacewar_deploy').exists())
+
+    @unittest.skipUnless(os.geteuid()==0,'canonical on-device marker must be root-owned')
+    def test_empty_original_growth_intent_is_only_copied(self):
+        marker=self.r/'etc/spacewar-grow-userdata'
+        marker.write_bytes(b'changed')
+        marker.chmod(0o644)
+        with self.assertRaisesRegex(ValueError,'growth'):
+            self.invoke()
+        marker.write_bytes(b'')
+        place=self.invoke()
+        self.assertEqual(marker.read_bytes(),b'')
+        self.assertEqual((place/'etc/spacewar-grow-userdata').read_bytes(),b'')
+        self.assertEqual(os.stat(marker).st_mode&0o777,0o644)
+        self.assertNotEqual(os.stat(marker).st_ino,os.stat(place/'etc/spacewar-grow-userdata').st_ino)
 
     def test_reentry_discards_only_interrupted_clone(self):
         def partial(p):

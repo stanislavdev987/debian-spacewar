@@ -103,7 +103,7 @@ def boot_normal():
         parentfd=os.open('/',early_media.READ|os.O_DIRECTORY)
         Path('/newroot').mkdir(mode=0o755,exist_ok=True)
         with normal_shim.select_root(outerfd,uuid,boot_id,parentfd) as next_root:
-            normal_shim.handoff_pid1(next_root,outerfd)
+            normal_shim.handoff_pid1(next_root,outerfd,uuid)
     finally:
         for f in (outerfd,parentfd,uf,mfd,bf):
             if f is not None:os.close(f)

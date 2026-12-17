@@ -53,6 +53,13 @@ def main(w,old):
     assert r['source_number']==int(old) and r['update_needed']
     home=root/'home/spacewar-qa-persistent'
     assert not home.exists();home.write_bytes(b'outer user-data witness')
+    # Honor personalization adds exactly this empty file. Exercise it
+    # separately from the RAW original hash already verified by the runner.
+    growth=root/'etc/spacewar-grow-userdata'
+    if not growth.exists():
+        growth.write_bytes(b'')
+        growth.chmod(0o644)
+    assert growth.stat().st_uid==0 and growth.stat().st_size==0
     before=stage.inventory(root)[0]
     old_boot=root/'usr/lib/spacewar/boot'/r['abi']/'boot.img'
     original_hash=payload.h(old_boot.read_bytes())
@@ -99,6 +106,9 @@ def main(w,old):
                                 assert s==old_status
                             else:
                                 assert all(s[(n,'arm64')]==('install ok installed',ver) for n,ver in payload.expected_names().items())
+                                assert (dst/'etc/xdg/autostart/spacewar-keep-generation.desktop').is_file()
+                                assert (dst/'etc/spacewar-grow-userdata').read_bytes()==b''
+                                assert growth.read_bytes()==b''
                     finally:
                         if attached:sp.run(['umount','-R',dst],check=True)
             finally:os.close(destfd)

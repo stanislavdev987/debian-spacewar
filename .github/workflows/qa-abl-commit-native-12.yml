@@ -24,7 +24,7 @@ jobs:
         run: |
           umask 077
           /usr/bin/python3 -IB packaging/cumulative/test_generation.py
-          (cd packaging/cumulative && /usr/bin/python3 -B -m unittest -v test_ffs_stage test_install_status test_abl_wire test_abl_receipt)
+          (cd packaging/cumulative && /usr/bin/python3 -B -m unittest -v test_ffs_stage test_install_status test_abl_wire test_abl_receipt test_accept_generation)
           sudo unshare --mount --propagation private env SPACEWAR_DISPOSABLE_NAMESPACE=yes /usr/bin/python3 -IB packaging/cumulative/test_mount_generation.py
           sudo /usr/bin/python3 -IB packaging/cumulative/test_offline_control.py
           /usr/bin/python3 -B packaging/cumulative/test_prepare_durability.py

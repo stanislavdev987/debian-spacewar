@@ -95,8 +95,17 @@ def preflight(root):
         need(directory(root/a).st_dev==dev,'unexpected source filesystem')
     s=(root/'var/lib/dpkg/status').lstat()
     need(stat.S_ISREG(s.st_mode) and s.st_nlink==1,'noncanonical dpkg state')
-    for label in ('etc/spacewar-grow-userdata','etc/spacewar-growth-in-progress'):
-        need(not os.path.lexists(root/label),'pending ext4 growth')
+    # The canonical empty original marker only states a future intention.
+    # It is preserved in the original and clone and never executed here. A
+    # failed/in-progress resize marker can mean unknown media geometry.
+    growth=root/'etc/spacewar-growth-in-progress'
+    need(not os.path.lexists(growth),'interrupted ext4 growth')
+    requested=root/'etc/spacewar-grow-userdata'
+    if os.path.lexists(requested):
+        g=requested.lstat()
+        need(stat.S_ISREG(g.st_mode) and g.st_dev==dev and g.st_uid==0 and
+             stat.S_IMODE(g.st_mode)==0o644 and g.st_nlink==1 and g.st_size==0,
+             'unsupported ext4 growth marker')
     for a in LARGE_STATE:
         p=root/'var/lib'/a
         if os.path.lexists(p):

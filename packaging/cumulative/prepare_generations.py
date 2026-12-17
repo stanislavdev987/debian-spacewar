@@ -126,6 +126,8 @@ def prepare(outer,uuid,base_profile,verified_ram,key,jail,authorize):
         def candidate_apply(n):
             need(authorize(base,uuid) is True,'Power/identity denied before offline APT')
             ready_plan['candidate']=offline_install.apply(n,verified_ram,key,jail)
+            import accept_runtime
+            accept_runtime.install_desktop(n)
             durable_file(n,'APT-SIGNED-SET.sha256',(ready_plan['candidate']+'\n').encode())
         c=stage.stage(outer,generation_id['candidate'],authority,candidate_apply,candidate_check,extra=512<<20,replicas=1)
         secretless=offline_install.read_file(c/'APT-SIGNED-SET.sha256',128).decode('ascii').strip()

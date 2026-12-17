@@ -28,8 +28,8 @@ NORMAL_NOT_NEEDED={'email','tarfile','zipfile','quopri','calendar','pprint','que
 EXT={'_bisect','_blake2','_bz2','_ctypes','_heapq','_lzma','_md5','_opcode','_posixsubprocess','_random',
      '_sha1','_sha2','_sha3','_socket','_struct','_uuid','array','binascii','fcntl','math','mmap','select',
      'zlib','_datetime','_decimal','unicodedata'}
-NORMAL_CODE=('production_entry.py','carrier.py','normal_shim.py','normal_reconcile.py','authorize_transport.py','abl_receipt.py','early_media.py','early_power.py','generation.py','baseline.py','source-profiles.json','mount_generation.py','runtime_layout.py')
-STAGE_CODE=('carrier.py','authorize_transport.py','abl_receipt.py','early_media.py','early_power.py','ffs_stage.py',
+NORMAL_CODE=('accept_runtime.py','accept_guard.py','accept_ui.py','production_entry.py','carrier.py','normal_shim.py','normal_reconcile.py','authorize_transport.py','abl_receipt.py','early_media.py','early_power.py','generation.py','baseline.py','source-profiles.json','mount_generation.py','runtime_layout.py')
+STAGE_CODE=('accept_runtime.py','carrier.py','authorize_transport.py','abl_receipt.py','early_media.py','early_power.py','ffs_stage.py',
             'generation.py','baseline.py','source-profiles.json','mount_generation.py','runtime_layout.py',
             'offline_install.py','early_controller.py','install_status.py','production_entry.py','persistent_policy.py','stage_ready.py','stage_for_abl.py','payload.py','prepare_generations.py','stage.py','usb_device.py')
 # LAB and PRODUCTION are deliberately not interchangeable. No program below
@@ -155,7 +155,7 @@ def build_initrd(root,modules,original,kit,role,jail,verifier,challenge,config=N
                           " assert str(e)=='Only qualified A063 early PID1 with exact ARM64 kernel'\n"
                           " print('SPACEWAR_ACTUAL_PRODUCTION_ENTRY_REFUSED_MISSING_PHYSICAL_METADATA')\n"
                           "else:\n raise AssertionError('Production hardware gates unexpectedly opened')\n")
-        probe+="a=abl_receipt.fresh_session();assert abl_receipt.verify_ed25519(bytes.fromhex(a.public),b'x',bytes.fromhex(a.sign(b'x')));"
+        probe+=";a=abl_receipt.fresh_session();assert abl_receipt.verify_ed25519(bytes.fromhex(a.public),b'x',bytes.fromhex(a.sign(b'x')));"
         sp=subprocess.run(['/usr/sbin/chroot',d,'/usr/bin/'+PY,'-ISB','-c',probe],
               env=READ_ENV,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=30)
         if sp.returncode:

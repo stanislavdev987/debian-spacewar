@@ -7,6 +7,7 @@ import carrier,generation,mount_generation
 class Selected:
     fd:int
     ticket:generation.BootTicket
+    awaiting_choice:bool
 @contextlib.contextmanager
 def select_root(outer_fd,volume,boot_id,run_dir_fd,target='newroot',*,authority=carrier.TARGET_AUTHORITY,abi=carrier.TARGET_ABI):
     """Outer ext4 FD comes only from a signed admitted media backend.
@@ -20,7 +21,10 @@ def select_root(outer_fd,volume,boot_id,run_dir_fd,target='newroot',*,authority=
         ticket,genfd=sel.choose(boot_id)
         try:
             mounted=mount_generation.assemble(outer_fd,genfd,run_dir_fd,target)
-            try:yield Selected(mounted,ticket)
+            try:
+                with sel.layout() as (dep,_,__):
+                    pending=sel.pair(dep)['pending'] and ticket.role=='candidate'
+                yield Selected(mounted,ticket,pending)
             finally:os.close(mounted)
         finally:os.close(genfd)
 
@@ -39,7 +43,7 @@ def native_root_mount(rows,path,volume):
         raise ValueError('Refuse changing the normal Debian permission model: sudo and executable root must remain available')
     return x[3]
 
-def handoff_pid1(active,real_outer_fd):
+def handoff_pid1(active,real_outer_fd,volume):
     """Real mode only, after trusted signed B/media carrier validation.
 
     The outer root must already be mounted by qualified normal admission.
@@ -63,12 +67,18 @@ def handoff_pid1(active,real_outer_fd):
     src=Path(os.readlink('/proc/self/fd/'+str(real_outer_fd)))
     if src!=Path('/outer') or '/run/' in str(src):
         raise ValueError('Outer source mount must be separate from initramfs /run and selected /newroot')
+    if active.awaiting_choice:
+        import accept_runtime
+        accept_runtime.populate(Path('/run'),active.ticket,volume,carrier.TARGET_AUTHORITY,carrier.TARGET_ABI,
+                                Path('/usr/lib/spacewar-cumulative'))
     for n in ('dev','proc','sys','run'):
         target=Path(path)/n
         if not target.is_dir() or target.is_symlink():raise ValueError('Invalid normal runtime mount holder')
         subprocess.run(['/bin/busybox','mount','--move','/'+n,str(target)],check=True,timeout=15,
                        env={'PATH':'/usr/bin:/bin','LC_ALL':'C'},stdin=subprocess.DEVNULL)
-    outer_holder=Path('/newroot/run/spacewar-outer')
+    root_policy=Path('/newroot/run/spacewar-volume')
+    root_policy.mkdir(mode=0o700)
+    outer_holder=root_policy/'outer'
     outer_holder.mkdir(mode=0o700)
     subprocess.run(['/bin/busybox','mount','--move',str(src),str(outer_holder)],check=True,timeout=15,
                    env={'PATH':'/usr/bin:/bin','LC_ALL':'C'},stdin=subprocess.DEVNULL)

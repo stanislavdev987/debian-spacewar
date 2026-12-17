@@ -71,7 +71,7 @@ if [[ -e $lock || -L $lock ]]; then
         die 'Непроверенный файл приватной блокировки.'
 fi
 exec 8>>"$lock"
-"$root/flock" -xn 8 || die 'Другой запуск уже держит блокировку.' 
+"$root/flock" -xn 8 || die 'Другой запуск уже держит блокировку.'
 work=$("$root/mktemp" -d -- "$base/.spacewar12.XXXXXXXX") || die 'Нет места для приватной копии.'
 [[ -d $work && ! -L $work && -O $work && $("$root/stat" -c %a -- "$work") == 700 ]] ||
     die 'Небезопасная приватная копия.'
