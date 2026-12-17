@@ -41,10 +41,13 @@ def main(w,old):
     mounted=sp.check_output(['findmnt','--raw','-n','--target',root,'-o','FSTYPE,SOURCE,FSROOT'],text=True).split()
     assert mounted[0]=='ext4' and mounted[1].startswith('/dev/loop') and mounted[2]=='/'
     assert root.stat().st_dev!=Path('/').stat().st_dev
+    assert (w/'working.raw').stat().st_size==8<<30
+    backing_size=sp.check_output(['/sbin/blockdev','--getsize64',mounted[1]],text=True).strip()
+    assert int(backing_size)==8<<30 and (8<<30)>os.statvfs(root).f_frsize*os.statvfs(root).f_blocks>(7<<30)
     assert old in {'9','11'}
     source,=[p for p in baseline.catalog() if str(p['number'])==old]
     rootfd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
-    try:r=baseline.check_root(rootfd,source,require_readonly=False) # trusted resized disposable RAW fixture
+    try:r=baseline.check_root(rootfd,source,require_readonly=False) # trusted exact 8 GiB disposable RAW fixture
     finally:os.close(rootfd)
     assert r['source_number']==int(old) and r['update_needed']
     home=root/'home/spacewar-qa-persistent'

@@ -167,10 +167,11 @@ def inventory(root,clone=False):
     return h.hexdigest(),allocated,inodes
 
 
-def budget(source,stats,extra,space):
+def budget(source,stats,extra,space,*,replicas=2):
+    need(type(replicas) is int and replicas in {1,2},'invalid generation space request')
     v=space(source)
-    need(extra>=0 and v.f_bavail*v.f_frsize>=2*stats[1]+extra+(512<<20)
-         and v.f_favail>=2*stats[2]+1024,'insufficient free blocks or inodes')
+    need(extra>=0 and v.f_bavail*v.f_frsize>=replicas*stats[1]+extra+(512<<20)
+         and v.f_favail>=replicas*stats[2]+1024,'insufficient free blocks or inodes')
 
 
 def set_dir(src,dst):
@@ -242,14 +243,14 @@ def lease(store):
     finally:os.close(fd)
 
 
-def stage(source,gid,authority,mutate,verify,*,extra=0,space=os.statvfs,cut=lambda point:None):
+def stage(source,gid,authority,mutate,verify,*,extra=0,space=os.statvfs,cut=lambda point:None,replicas=2):
     """Populate an inactive root. Synthetic callback used by tests; production must sandbox dpkg."""
     need(re.fullmatch('g-'+HEX,gid) and re.fullmatch(HEX,authority),'bad frozen generation identity')
     preflight(source)
     before=inventory(source)
     deploy=source/'.__spacewar_deploy';store=deploy/'roots'
     target=store/gid;partial=store/('.'+gid+'.incoming');j=store/('.'+gid+'.journal')
-    if not os.path.lexists(j): budget(source,before,extra,space)
+    if not os.path.lexists(j): budget(source,before,extra,space,replicas=replicas)
     for path in (deploy,store):
         if not os.path.lexists(path):
             path.mkdir(mode=0o700);syncdir(path.parent)
@@ -283,7 +284,7 @@ def stage(source,gid,authority,mutate,verify,*,extra=0,space=os.statvfs,cut=lamb
             below(partial);directory(partial)
             need(shutil.rmtree.avoids_symlink_attacks,'safe cleanup unsupported')
             shutil.rmtree(partial);syncdir(store)
-        budget(source,before,extra,space)
+        budget(source,before,extra,space,replicas=replicas)
         mark('copying');partial.mkdir(mode=0o700)
         copy(source,partial)
         need(inventory(partial,True)[0]==before[0] and inventory(source)[0]==before[0],'copy lost metadata/source changed')
