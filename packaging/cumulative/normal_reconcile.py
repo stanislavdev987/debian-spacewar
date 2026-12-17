@@ -82,3 +82,47 @@ def attest_held_normal(b_fd,outer_fd,uuid,kit_public,kit_fingerprint,descriptor_
         need(early_media.read_exact(b_fd,offset,n)==bytes(n),'Physical B tail was not canonical')
     need(early_media.parts()[1]==bp,'Normal B physical identity changed across readback')
     return answer
+
+def discover_active_receipt(b_fd,outer_fd,uuid,kit_public,kit_fingerprint):
+    """Resolve exact signed active normal B without embedding its own digest.
+
+    Only the immutable independent signer is pinned in the boot image. A
+    unique current whole-image hash from an authenticated durable descriptor
+    selects the matching recipe; old receipts are never guessed or rewritten.
+    """
+    import early_media
+    import fcntl
+    early_media.ident_boot_environment('normal')
+    st=os.fstat(b_fd)
+    need(stat.S_ISBLK(st.st_mode) and fcntl.fcntl(b_fd,fcntl.F_GETFL)&os.O_ACCMODE==os.O_RDONLY
+         and st.st_rdev==early_media.parts()[1].rdev,'No exact held normal boot_b')
+    origin=os.fstat(outer_fd)
+    need(os.fstatvfs(outer_fd).f_flag&os.ST_RDONLY,'Recipe discovery must mount original read only')
+    found=[]
+    with g.directory(outer_fd,g.DEPLOY,origin.st_dev,os.geteuid(),True) as dep:
+        with g.directory(dep,'signed-boot-transition',origin.st_dev,os.geteuid(),True) as anchors:
+            names=sorted(os.listdir(anchors))
+            need(1<=len(names)<=16 and all(g.HASH.fullmatch(n) for n in names),
+                 'Unexpected durable normal-recipe layout')
+            for n in names:
+                with g.directory(anchors,n,origin.st_dev,os.geteuid(),True) as p:
+                    try:
+                        d=g.read(p,'descriptor.json',origin.st_dev,os.geteuid(),8192,0o600)
+                        sig=g.read(p,'descriptor.sig',origin.st_dev,os.geteuid(),16384,0o600)
+                    except FileNotFoundError:continue  # incomplete staging never authoritative
+                    need(g.digest(d)==n,'Recipe dirname and actual detached payload differ')
+                    carrier.detached(d,sig,kit_public,kit_fingerprint)
+                    x=g.decode(d)
+                    target=x.get('target')
+                    if not (type(target) is dict and target.keys()=={'sha256','bytes'}):
+                        raise ValueError('Wrong signed recipe target')
+                    length=target['bytes']
+                    need(type(length) is int and 4*carrier.PAGE<=length<=authorize_transport.NORMAL_LIMIT and
+                         length%carrier.PAGE==0 and g.HASH.fullmatch(target['sha256']),
+                         'Signed normal target exceeds whole boot region bounds')
+                    prefix=early_media.read_exact(b_fd,0,length)
+                    if g.digest(prefix)!=target['sha256']:continue
+                    authorize_transport.validated_descriptor(d,prefix)
+                    found.append(n)
+    need(len(found)==1,'No uniquely signed exact currently active B recipe')
+    return found[0],attest_held_normal(b_fd,outer_fd,uuid,kit_public,kit_fingerprint,found[0])

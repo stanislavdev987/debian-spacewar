@@ -50,7 +50,7 @@ def data(root,p,*,empty_python=False):
 def arm64(blob,n):
     need(len(blob)>=64 and blob[:6]==b'\x7fELF\x02\x01' and blob[18:20]==b'\xb7\x00',
          'Non-ARM64 runtime object '+n)
-def build_initrd(root,modules,original,kit,role,jail,verifier,config=None):
+def build_initrd(root,modules,original,kit,role,jail,verifier,challenge,config=None):
     need(role in {'normal','stage'} and os.uname().machine=='aarch64','Use native ARM64 exact root package fixture')
     need(root.resolve(strict=True)==root and root!=Path('/'),'Offline verified raw root only')
     items={}
@@ -65,10 +65,12 @@ def build_initrd(root,modules,original,kit,role,jail,verifier,config=None):
     def binary(n,b):
         arm64(b,n);add(n,b,0o100755);elf.append((n,b))
     add('init',LAB_INIT,0o100755)
+    add('tmp',b'',0o040755)
     add('etc/spacewar-lab-not-for-device',b'No device writer; never publish or use as installation.\n',0o100444)
     add('etc/spacewar-wrapper-key.asc',kit,0o100444)
     binary('bin/busybox',data(root,'usr/bin/busybox'))
     binary('usr/bin/'+PY,data(root,'usr/bin/'+PY))
+    binary('usr/bin/sqv',verifier.read_bytes())
     libroot=root/'usr/lib/aarch64-linux-gnu'
     loader=data(root,'usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1')
     binary('lib/ld-linux-aarch64.so.1',loader)
@@ -91,7 +93,6 @@ def build_initrd(root,modules,original,kit,role,jail,verifier,config=None):
                            'dpkg-deb':('usr/bin/dpkg-deb',)}.items():
             match=next(x for x in paths if (root/x).is_file())
             binary('usr/bin/'+name,data(root,match))
-        binary('usr/bin/sqv',verifier.read_bytes())
         binary('usr/libexec/spacewar-dpkg-jail',jail.read_bytes())
         add('etc/spacewar-apt-release-key.asc',
             (C.parent/'apt'/'archive-key.asc').read_bytes(),0o100444)
@@ -141,6 +142,15 @@ def build_initrd(root,modules,original,kit,role,jail,verifier,config=None):
         if sp.returncode:
             raise ValueError('Genuine bundled ARM64 runtime dependency check failed: '+sp.stderr[-3000:]+sp.stdout[-1000:])
         print(sp.stdout.strip(),flush=True)
+        data,sig,fingerprint=challenge
+        (p/'challenge').write_bytes(data)
+        (p/'challenge.sig').write_bytes(sig)
+        tool=subprocess.run(['/usr/sbin/chroot',d,'/usr/bin/sqv','--keyring','/etc/spacewar-wrapper-key.asc',
+                             '--signature-file','/challenge.sig','/challenge'],check=True,
+                            env=READ_ENV,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,
+                            text=True,timeout=25)
+        need(tool.stdout.strip()==fingerprint,'Exact packed ARM64 OpenPGP runtime did not authenticate challenge')
+        print('SPACEWAR_ARM64_BUNDLED_DETACHED_SIGNATURE_OK',role,flush=True)
     rd=carrier.canonical_initrd((n,m,b) for n,(m,b) in items.items())
     print('SPACEWAR_FULL_ARM64_LAB_INITRD_MEASURED',role,len(rd),len(items),len(elf),flush=True)
     ans=carrier.build_boot(original,rd,role)
@@ -165,11 +175,13 @@ class LabSigner:
         path.write_bytes(data)
         return self.gpg('--output','-','--detach-sign',str(path))
 def pack(root,modules,original,cap,jail,verifier,signer):
-    normal=build_initrd(root,modules,original,signer.pub,'normal',jail,verifier)
+    plain=('verified exact #12 original boot sha256 '+carrier.OFFICIAL_HASH+'\n').encode()
+    challenge=(plain,signer.sign(plain,'runtime-challenge'),signer.fpr)
+    normal=build_initrd(root,modules,original,signer.pub,'normal',jail,verifier,challenge)
     desc=auth.descriptor(normal)
     wire=carrier.pack_transport(cap,normal,desc,signer.sign(desc,'b-descriptor'))
     cfg=auth.configure(wire,signer.fpr,signer.pub,original,purpose='lab')
-    stage=build_initrd(root,modules,original,signer.pub,'stage',jail,verifier,cfg)
+    stage=build_initrd(root,modules,original,signer.pub,'stage',jail,verifier,challenge,cfg)
     meta=carrier.make_manifest(stage,normal,wire,purpose='lab',release_key=payload.PRIMARY,kit_signer=signer.fpr)
     sig=signer.sign(meta,'wrapper-manifest')
     carrier.verify_artifacts(meta,sig,signer.pub,'lab',payload.PRIMARY,signer.fpr,stage,normal,wire,original)
