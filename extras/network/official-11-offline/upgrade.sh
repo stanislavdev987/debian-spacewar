@@ -43,7 +43,12 @@ chmod -R u=rwX,go=rX "$repo"
 dist=$repo/dists/trixie-spacewar
 r=/run/offline-11-verified-release
 [[ $(sqv --keyring "$oldsource" --output "$r" --cleartext "$dist/InRelease") == "$pin" ]]
-cmp "$r" "$dist/Release"
+# sqv's installed version may omit the one terminal LF when streaming
+# verified text. Allow only that exact serialization, not normalized content.
+check_cleartext() {
+  cmp -s "$r" "$dist/Release" || cmp -s <(cat "$r"; printf '\n') "$dist/Release"
+}
+check_cleartext
 grep -Fx 'X-Spacewar-Generation: 50020025288' "$r"
 # Feed the unchanged canonical guard the SAME production-signed snapshot APT
 # will read locally. Do not replace the real pinned certificate or its hooks.
@@ -79,7 +84,7 @@ apt-get "${opts[@]}" -s full-upgrade > /run/spacewar11.plan
 grep -Fx '9 upgraded, 4 newly installed, 0 to remove and 0 not upgraded.' /run/spacewar11.plan
 [[ $(grep -c '^Inst ' /run/spacewar11.plan) == 13 ]]
 if grep -q '^Remv ' /run/spacewar11.plan; then exit 1; fi
-cmp "$r" "$dist/Release"
+check_cleartext
 mapfile -t selection < <(awk '{split($2,s,"_");print s[1] "=" s[2]}' "$fixture/current-debs.sha256")
 [[ ${#selection[@]} == 13 ]]
 install -d -m0755 -o _apt /run/spacewar11-download
