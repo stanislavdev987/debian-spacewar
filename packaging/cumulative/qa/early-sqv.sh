@@ -30,5 +30,7 @@ printf '%s  %s\n' c008fc48f348ed54d5663ec5fd17d862ac28795756c47edb4764a256e69f7c
 printf '%s  %s\n' 69f385856b8e37541e5d22a999b76a4945f24bfbe9de0abd79a1598cd3484045 packaging/apt/archive-key.asc | sha256sum --strict -c -
 [[ $("$d/bin/sqv" --keyring packaging/apt/archive-key.asc "$d/SHA256SUMS.asc" "$d/SHA256SUMS") == E0AB4F64B60CFA4B852043FB3F385C19F7ECAB9A ]]
 sudo chown -R root:root "$d"
+sudo chmod 0755 "$d"
+[[ -x "$d/bin/sqv" && $("$d/bin/sqv" --version) == *1.3.0* ]]
 printf 'SW_QA_SQV_DIR=%s\n' "$d" >>"$GITHUB_ENV"
 echo SPACEWAR_NATIVE_QA_PINNED_TRIXIE_SQV_SELF_CHECK_OK

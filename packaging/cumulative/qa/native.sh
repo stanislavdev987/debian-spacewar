@@ -8,7 +8,7 @@ q="$PWD/packaging/cumulative"
     $(uname -m) == aarch64 && $EUID != 0 &&
     ! -v GH_TOKEN && ! -v GITHUB_TOKEN && ! -v APT_SIGNING_SUBKEY_B64 ]]
 case "$1" in 9|11) ;; *) exit 64;; esac
-[[ "${SW_QA_SQV_DIR:-}" =~ ^/tmp/sw-cumulative-sqv\.[a-zA-Z0-9]+$ && -x "$SW_QA_SQV_DIR/bin/sqv" ]]
+[[ "${SW_QA_SQV_DIR:-}" =~ ^/tmp/sw-cumulative-sqv\.[a-zA-Z0-9]+$ && -x "$SW_QA_SQV_DIR/bin/sqv" ]] || { echo "Pinned public verifier directory cannot be traversed by QA runner" >&2; exit 1; }
 export PATH="$SW_QA_SQV_DIR/bin:$PATH"
 sudo apt-get -qq update
 sudo apt-get -yq --no-install-recommends install build-essential e2fsprogs util-linux zstd sqv
