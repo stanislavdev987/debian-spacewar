@@ -27,10 +27,10 @@ PY_LEAF={'__future__','abc','argparse','ast','base64','bisect','bz2','calendar',
 EXT={'_bisect','_blake2','_bz2','_ctypes','_heapq','_lzma','_md5','_opcode','_posixsubprocess','_random',
      '_sha1','_sha2','_sha3','_socket','_struct','_uuid','array','binascii','fcntl','math','mmap','select',
      'zlib','_datetime','_decimal','unicodedata'}
-NORMAL_CODE=('carrier.py','normal_shim.py','normal_reconcile.py','authorize_transport.py','activation_file.py','early_media.py','early_power.py','generation.py','baseline.py','source-profiles.json','mount_generation.py','runtime_layout.py')
+NORMAL_CODE=('production_entry.py','carrier.py','normal_shim.py','normal_reconcile.py','authorize_transport.py','activation_file.py','early_media.py','early_power.py','generation.py','baseline.py','source-profiles.json','mount_generation.py','runtime_layout.py')
 STAGE_CODE=('carrier.py','authorize_transport.py','activation_file.py','early_media.py','early_power.py','ffs_stage.py',
             'generation.py','baseline.py','source-profiles.json','mount_generation.py','runtime_layout.py',
-            'offline_install.py','early_controller.py','persistent_policy.py','stage_ready.py','physical_activation.py','block_lease.py','payload.py','prepare_generations.py','stage.py','usb_device.py')
+            'offline_install.py','early_controller.py','install_status.py','production_entry.py','persistent_policy.py','stage_ready.py','physical_activation.py','block_lease.py','payload.py','prepare_generations.py','stage.py','usb_device.py')
 # LAB and PRODUCTION are deliberately not interchangeable. No program below
 # reads process input or calls a hardware adapter from the generated PID1.
 LAB_INIT=(b'#!/bin/busybox sh\n'
@@ -82,8 +82,9 @@ def build_initrd(root,modules,original,kit,role,jail,verifier,challenge,config=N
         leaf=rel.parts[0].removesuffix('.py')
         if q.is_file() and (role=='stage' or leaf in PY_LEAF) and '__pycache__' not in q.parts:
             add(q.relative_to(root).as_posix(),data(root,q.relative_to(root),empty_python=True),0o100644)
+    ext=(EXT if role=='stage' else EXT-{'_bz2','_lzma','_decimal','_uuid','unicodedata','_blake2','_sha3'})
     for p in sorted((root/'usr/lib'/PY/'lib-dynload').glob('*.so')):
-        if p.name.split('.')[0] in EXT:binary(p.relative_to(root).as_posix(),data(root,p.relative_to(root)))
+        if p.name.split('.')[0] in ext:binary(p.relative_to(root).as_posix(),data(root,p.relative_to(root)))
     if role=='stage':
         need(config is not None and len(config)<8000,'Missing exact authenticated runtime transfer pins')
         add('etc/spacewar-stage.json',config,0o100444)
@@ -104,6 +105,10 @@ def build_initrd(root,modules,original,kit,role,jail,verifier,challenge,config=N
             arm64(b,rel)
             need(len(b)==sz and carrier.h(b)==want,'Signed hardware module bytes differ')
             add(rel,b,0o100644)
+    if role=='normal':
+        for name,paths in {'blkid':('usr/sbin/blkid','usr/bin/blkid'),'e2fsck':('usr/sbin/e2fsck',)}.items():
+            match=next(x for x in paths if (root/x).is_file())
+            binary('usr/bin/'+name,data(root,match))
     for n in (STAGE_CODE if role=='stage' else NORMAL_CODE):
         add('usr/lib/spacewar-cumulative/'+n,(C/n).read_bytes(),0o100644)
     # Resolve the actual ARM64 ELF DT_NEEDED closure using the verified parent
@@ -135,13 +140,25 @@ def build_initrd(root,modules,original,kit,role,jail,verifier,challenge,config=N
         probe=("import sys;sys.path.insert(0,'/usr/lib/spacewar-cumulative');"
                "import carrier,generation,mount_generation,runtime_layout,hashlib,uuid,array,mmap;assert hashlib.sha256(b'a').hexdigest()=='ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb';")
         if role=='stage':
-            probe+="import early_controller,authorize_transport,activation_file,physical_activation,stage_ready;print('SPACEWAR_ARM64_STAGE_BUNDLED_PYTHON_OK')"
-        else:probe+="import normal_shim,normal_reconcile;print('SPACEWAR_ARM64_NORMAL_BUNDLED_PYTHON_OK')"
+            probe+="import early_controller,authorize_transport,activation_file,physical_activation,stage_ready,production_entry;print('SPACEWAR_ARM64_STAGE_BUNDLED_PYTHON_OK')"
+        else:probe+="import normal_shim,normal_reconcile,production_entry;print('SPACEWAR_ARM64_NORMAL_BUNDLED_PYTHON_OK')"
+        chosen='permanent_activation' if role=='stage' else 'boot_normal'
+        metadata_absence=("import sys;sys.path.insert(0,'/usr/lib/spacewar-cumulative')\n"
+                          "from production_entry import "+chosen+"\n"
+                          "try:\n "+chosen+"()\n"
+                          "except ValueError as e:\n"
+                          " assert str(e)=='Only qualified A063 early PID1 with exact ARM64 kernel'\n"
+                          " print('SPACEWAR_ACTUAL_PRODUCTION_ENTRY_REFUSED_MISSING_PHYSICAL_METADATA')\n"
+                          "else:\n raise AssertionError('Production hardware gates unexpectedly opened')\n")
         sp=subprocess.run(['/usr/sbin/chroot',d,'/usr/bin/'+PY,'-ISB','-c',probe],
               env=READ_ENV,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=30)
         if sp.returncode:
             raise ValueError('Genuine bundled ARM64 runtime dependency check failed: '+sp.stderr[-3000:]+sp.stdout[-1000:])
         print(sp.stdout.strip(),flush=True)
+        prod=subprocess.run(['/usr/sbin/chroot',d,'/usr/bin/'+PY,'-ISB','-c',metadata_absence],
+              env=READ_ENV,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=30)
+        if prod.returncode:raise ValueError('Genuine production-entry refusal failed: '+prod.stderr[-3000:])
+        print(prod.stdout.strip(),role,flush=True)
         challenge_body,sig,fingerprint=challenge
         (p/'challenge').write_bytes(challenge_body)
         (p/'challenge.sig').write_bytes(sig)
@@ -151,6 +168,11 @@ def build_initrd(root,modules,original,kit,role,jail,verifier,challenge,config=N
                             text=True,timeout=25)
         need(tool.stdout.strip()==fingerprint,'Exact packed ARM64 OpenPGP runtime did not authenticate challenge')
         print('SPACEWAR_ARM64_BUNDLED_DETACHED_SIGNATURE_OK',role,flush=True)
+        if role=='normal':
+            for binary,flag in (('blkid','-V'),('e2fsck','-V')):
+                subprocess.run(['/usr/sbin/chroot',d,'/usr/bin/'+binary,flag],env=READ_ENV,
+                    check=True,timeout=20,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
+            print('SPACEWAR_ARM64_BUNDLED_NORMAL_MEDIA_TOOLS_OK',flush=True)
     rd=carrier.canonical_initrd((n,m,b) for n,(m,b) in items.items())
     print('SPACEWAR_FULL_ARM64_LAB_INITRD_MEASURED',role,len(rd),len(items),len(elf),flush=True)
     ans=carrier.build_boot(original,rd,role)

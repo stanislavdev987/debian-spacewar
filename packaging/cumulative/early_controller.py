@@ -1,8 +1,8 @@
 """Actual closed early admission + verified import; no writes to userdata or B."""
-import os,time,subprocess
+import contextlib,os,time,subprocess
 from pathlib import Path
 from dataclasses import dataclass
-import authorize_transport,early_media,early_power,usb_device
+import authorize_transport,carrier,early_media,early_power,ffs_stage,install_status,usb_device
 
 @dataclass(frozen=True)
 class Admitted:
@@ -36,7 +36,8 @@ def load_usb_chain(ramfd):
         name=path.rsplit('/',1)[-1]
         early_power.bounded(lambda:early_power.load_one(name,data),15)
 
-def authenticate_packages():
+@contextlib.contextmanager
+def authenticated_transport():
     """Production-only PID1 preflight. No feature switch for labs/other devices.
 
     A genuine separately authorized hardware adapter must issue a renewable
@@ -63,18 +64,22 @@ def authenticate_packages():
     subprocess.run(['/usr/bin/mount','-n','-t','configfs','configfs',cf],env=early_media.COMMAND_ENV,check=True,timeout=20,
                    stdin=subprocess.DEVNULL)
     try:
-        td=usb_device.stage_once(config,kit)
-        try:
-            ram=Path('/run/spacewar-received')
-            ram.mkdir(mode=0o700)
-            package=authorize_transport.receive(td,config,kit,apt,ram)
-        finally:os.close(td)
+        params=authorize_transport.read_config(config,kit,required_purpose='production')
+        with usb_device.gadget() as (ep_out,ep_in):
+            td=ffs_stage.supervised_receive(ep_out,ep_in,expected_sha256=bytes.fromhex(params['transfer_sha256']),
+                                           length=params['transfer_length'],timeout_s=180)
+            try:
+                ram=Path('/run/spacewar-received')
+                ram.mkdir(mode=0o700)
+                package=authorize_transport.receive(td,config,kit,apt,ram)
+            finally:os.close(td)
+            # Keep the same verified gadget after transport. The separate
+            # thread cannot start a command; it reports only fixed status.
+            with install_status.emit(ep_out,ep_in,carrier.h(package.normal)) as status:
+                hw.reattest(source)
+                newer=early_power.bounded(early_power.genuine_power,9)
+                refreshed=early_power.PowerReceipt(source['boot_sha256'],**newer,sampled_monotonic=time.monotonic())
+                yield Admitted(package,source,ext4,uuid,b_uuid,refreshed),status
     finally:
         subprocess.run(['/usr/bin/umount','-n',cf],env=early_media.COMMAND_ENV,check=True,timeout=20,
                        stdin=subprocess.DEVNULL)
-    hw.reattest(source)
-    newer=early_power.bounded(early_power.genuine_power,9)
-    refreshed=early_power.PowerReceipt(source['boot_sha256'],**newer,sampled_monotonic=time.monotonic())
-    # No media operations after receiving bytes until correctly attested
-    # fixed-layout production storage is independently qualified and renewed.
-    return Admitted(package,source,ext4,uuid,b_uuid,refreshed)
