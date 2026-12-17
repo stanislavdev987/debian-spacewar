@@ -13,7 +13,9 @@ PY
 )
 [[ "$n" -lt "$GITHUB_RUN_ID" ]]
 if [[ $n == 0 ]]; then
-    [[ "$OPERATION" == publish && "$BOOTSTRAP" == true ]] || { echo 'First signed release requires explicit bootstrap'; exit 1; }
+    [[ "$OPERATION" == publish ]]
+    [[ $GITHUB_EVENT_NAME == workflow_run || $BOOTSTRAP == true ]]
+    python3 -IB packaging/apt/automation.py bootstrap
 else
     [[ $BOOTSTRAP != true ]] || { echo 'History exists: cannot bootstrap'; exit 1; }
     gh release download "apt-$n" --repo "$GITHUB_REPOSITORY" -p apt-state.tar -p apt-state.tar.asc -D last

@@ -122,8 +122,9 @@ def publish(args):
             src.mkdir()
             for name in state["kept"][0]:
                 shutil.copyfile(old / POOL / name, src / name)
-            require({p.name for p in src.iterdir()} == expected,
-                    "renewal requires the same approved package set; publish a new build instead")
+            # A failed newer build must not prevent renewal of the last authenticated set.
+            # build() still checks the exact historical hashes and package policy.
+            expected = set(state["kept"][0])
         else:
             src = args.input
             sources = validate_input(src, expected)

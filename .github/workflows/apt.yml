@@ -6,6 +6,10 @@ on:
       - 'packaging/apt/**'
       - 'packaging/boot/**'
       - '.github/workflows/apt.yml'
+  workflow_run:
+    workflows: ['Debian 13 • Spacewar']
+    types: [completed]
+    branches: [main]
   workflow_dispatch:
     inputs:
       operation:
@@ -25,12 +29,21 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: spacewar-apt-${{ (github.event_name == 'push' || inputs.operation == 'test') && 'test' || 'publish' }}
+  group: >-
+    spacewar-apt-${{ (github.event_name == 'push' || inputs.operation == 'test' ||
+    (github.event_name == 'workflow_run' && (github.event.workflow_run.event != 'push' ||
+    github.event.workflow_run.conclusion != 'success' || github.event.workflow_run.head_sha != github.sha ||
+    github.event.workflow_run.head_repository.full_name != github.repository))) && 'test' || 'publish' }}
   cancel-in-progress: false
 
 jobs:
   verify:
-    if: github.event_name != 'schedule' || (vars.SPACEWAR_APT_ENABLED == 'yes' && vars.SPACEWAR_APT_REFRESH == 'yes')
+    if: >-
+      github.event_name != 'workflow_run' ||
+      (github.event.workflow_run.event == 'push' && github.event.workflow_run.head_branch == 'main' &&
+       github.event.workflow_run.head_repository.full_name == github.repository &&
+       github.event.workflow_run.head_sha == github.sha &&
+       github.event.workflow_run.conclusion == 'success')
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -48,25 +61,57 @@ jobs:
               apt-get update
               apt-get install -y --no-install-recommends gpg gpgv gpg-agent sqv python3 util-linux
               cd /tmp
+              runuser -u nobody -- /usr/bin/python3 -B /src/packaging/apt/test-automation.py
               runuser -u nobody -- /usr/bin/python3 -B /src/packaging/apt/test.py
               runuser -u nobody -- /usr/bin/python3 -IB /src/packaging/boot/test.py
               runuser -u nobody -- /usr/bin/python3 -IB /src/packaging/boot/test-apt.py
               runuser -u nobody -- bash /src/packaging/apt/test-signer.sh
             '
-  sign:
+  gate:
     needs: verify
     if: >-
       github.repository == 'stanislavdev987/debian-spacewar' && github.ref == 'refs/heads/main' &&
-      vars.SPACEWAR_APT_ENABLED == 'yes' &&
-      ((github.event_name == 'workflow_dispatch' && (inputs.operation == 'publish' || inputs.operation == 'refresh')) ||
-       (github.event_name == 'schedule' && vars.SPACEWAR_APT_REFRESH == 'yes'))
+      (vars.SPACEWAR_APT_ENABLED == '' || vars.SPACEWAR_APT_ENABLED == 'yes') &&
+      ((github.event_name == 'workflow_run' && github.event.workflow_run.event == 'push' &&
+        github.event.workflow_run.conclusion == 'success' && github.event.workflow_run.head_sha == github.sha &&
+        github.event.workflow_run.head_repository.full_name == github.repository) ||
+       (github.event_name == 'workflow_dispatch' && (inputs.operation == 'publish' || inputs.operation == 'refresh')) ||
+       (github.event_name == 'schedule' && (vars.SPACEWAR_APT_REFRESH == '' || vars.SPACEWAR_APT_REFRESH == 'yes')))
+    runs-on: ubuntu-24.04-arm
+    permissions: {actions: read, contents: read}
+    env:
+      OPERATION: ${{ github.event_name == 'schedule' && 'refresh' || github.event_name == 'workflow_run' && 'publish' || inputs.operation }}
+      BUILD_RUN: ${{ github.event.workflow_run.id || inputs.build_run }}
+    outputs:
+      operation: ${{ steps.collect.outputs.operation }}
+      build_run: ${{ steps.collect.outputs.build_run }}
+      image: ${{ steps.collect.outputs.image }}
+      debs: ${{ steps.collect.outputs.debs }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Проверка источника без доступа к окружению подписи
+        id: collect
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [[ $OPERATION == publish ]]; then
+            python3 -IB packaging/apt/automation.py source
+            echo "build_run=$BUILD_RUN" >> "$GITHUB_OUTPUT"
+          else
+            [[ $OPERATION == refresh ]]
+            python3 -IB packaging/apt/automation.py guard
+          fi
+          echo "operation=$OPERATION" >> "$GITHUB_OUTPUT"
+  sign:
+    needs: gate
     runs-on: ubuntu-24.04-arm
     environment: spacewar-apt-signing
-    permissions:
-      actions: read
-      contents: read
+    permissions: {actions: read, contents: read}
     env:
-      OPERATION: ${{ github.event_name == 'schedule' && 'refresh' || inputs.operation }}
+      OPERATION: ${{ needs.gate.outputs.operation }}
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
@@ -78,36 +123,17 @@ jobs:
           BOOTSTRAP: ${{ inputs.bootstrap || false }}
         run: |
           set -euo pipefail
-          test -s packaging/apt/archive-key.asc
-          test -s packaging/apt/archive-key.fingerprint
           mkdir -p "$RUNNER_TEMP/test-key/etc/apt"
           bash packaging/apt/client.sh "$RUNNER_TEMP/test-key"
-          test "$(gh api 'repos/{owner}/{repo}/git/ref/heads/main' --jq .object.sha)" = "$GITHUB_SHA"
+          python3 -IB packaging/apt/automation.py guard
           bash packaging/apt/previous.sh
-      - name: Допуск только успешного ARM64 main с тем же SHA
-        id: source
+      - name: Только ZIP успешной полной сборки с тем же SHA, ID и digest
         if: env.OPERATION == 'publish'
         env:
           GH_TOKEN: ${{ github.token }}
-          BUILD_RUN: ${{ inputs.build_run }}
-        run: |
-          set -euo pipefail
-          [[ "$BUILD_RUN" =~ ^[1-9][0-9]+$ ]]
-          gh api "repos/$GITHUB_REPOSITORY/actions/runs/$BUILD_RUN" > "$RUNNER_TEMP/build.json"
-          n=$(jq -er --arg repo "$GITHUB_REPOSITORY" --arg sha "$GITHUB_SHA" '
-              select(.head_repository.full_name == $repo and .repository.full_name == $repo and
-              .head_sha == $sha and .head_branch == "main" and .path == ".github/workflows/spacewar.yml" and
-              (.event == "push" or .event == "workflow_dispatch") and
-              .status == "completed" and .conclusion == "success") | .run_number' "$RUNNER_TEMP/build.json")
-          [[ "$n" =~ ^[1-9][0-9]+$ ]]
-          echo "number=$n" >> "$GITHUB_OUTPUT"
-      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
-        if: env.OPERATION == 'publish'
-        with:
-          name: spacewar-apt-${{ steps.source.outputs.number }}
-          github-token: ${{ github.token }}
-          run-id: ${{ inputs.build_run }}
-          path: input-debs
+          BUILD_RUN: ${{ needs.gate.outputs.build_run }}
+          EXPECTED: ${{ needs.gate.outputs.debs }}
+        run: python3 -IB packaging/apt/automation.py debs
       - name: Подпись и проверка офлайн, без права публикации
         env:
           APT_PRIMARY_FINGERPRINT: ${{ vars.APT_PRIMARY_FINGERPRINT }}
@@ -149,6 +175,7 @@ jobs:
           GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
+          test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
           cd assets
           sha256sum --quiet --check SHA256SUMS
           gh release create "apt-$GITHUB_RUN_ID" ./* --repo "$GITHUB_REPOSITORY" \
@@ -161,9 +188,32 @@ jobs:
       name: github-pages
       url: ${{ steps.deploy.outputs.page_url }}
     permissions:
+      contents: read
       pages: write
       id-token: write
     steps:
+      - name: Запретить откат на старый main перед Pages
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: test "$(gh api "repos/$GITHUB_REPOSITORY/git/ref/heads/main" --jq .object.sha)" = "$GITHUB_SHA"
       - name: Размещение подписанного APT
         id: deploy
         uses: actions/deploy-pages@d6db90164ac5ed86f2b6aed7e0febac5b3c0c03e
+  delivery:
+    needs: [gate, pages]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    permissions: {actions: read, contents: read}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Сверка публикации с отдельным ARM64-образом той же сборки
+        if: needs.gate.outputs.operation == 'publish'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          BUILD_RUN: ${{ needs.gate.outputs.build_run }}
+          EXPECTED: ${{ needs.gate.outputs.image }}
+        run: python3 -IB packaging/apt/automation.py image
+      - name: Проверка подписей, поколения и доставки по HTTPS через Pages
+        run: bash packaging/apt/live.sh "${{ needs.gate.outputs.operation }}"
