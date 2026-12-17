@@ -60,8 +60,14 @@ def update(root, prefix, mode, files=()):
         if mode != "record":
             require(high.is_file() and high.read_text() == stamp, "run sudo apt update first")
         if mode == "install":
-            index, = [p for p in directory.glob(prefix + "main_binary-arm64_Packages*")
-                      if p.suffix in ("", ".lz4", ".xz", ".gz", ".zst")]
+            # APT often stores Packages uncompressed. For that file, Path.suffix
+            # starts at the last dot of the hostname (e.g. ".io_debian-...").
+            base = prefix + "main_binary-arm64_Packages"
+            indexes = [directory / (base + ext) for ext in ("", ".lz4", ".xz", ".gz", ".zst")]
+            indexes = [p for p in indexes if os.path.lexists(p)]
+            require(len(indexes) == 1 and not indexes[0].is_symlink() and indexes[0].is_file(),
+                    "missing, ambiguous or invalid Spacewar index")
+            index, = indexes
             raw = subprocess.check_output(["/usr/lib/apt/apt-helper", "cat-file", index])
             expected, = [x.split()[:2] for x in fields["SHA256"].splitlines()
                          if x.split()[2:] == ["main/binary-arm64/Packages"]]

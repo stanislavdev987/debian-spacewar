@@ -28,6 +28,18 @@ for file,expected in original.items():
     data[file]=read(file)
 data['ci/release']=read('extras/ci/release')
 data['boot/sources.sh']=read('extras/ci/sources.sh')
+# Make security corrections to the client guard deliverable via ordinary APT.
+# The initial enrollment step follows dpkg and must not hide a missing payload.
+if full:
+    system='cp -a memory/. "$root/"\n'
+    client='bash packaging/apt/client.sh "$root"\n'
+    if data['ci/overlay'].count(system)!=1 or data['ci/build-root'].count(client)!=1:
+        sys.exit('Требуется одна точка установки и проверки apt-guard')
+    data['ci/overlay']=data['ci/overlay'].replace(system,
+        system+'install -Dm755 packaging/apt/apt-guard "$root/usr/lib/spacewar/apt-guard"\n')
+    data['ci/build-root']=data['ci/build-root'].replace(client,
+        'chroot "$root" dpkg-query -L spacewar-system | grep -Fx /usr/lib/spacewar/apt-guard\n'
+        'cmp packaging/apt/apt-guard "$root/usr/lib/spacewar/apt-guard"\n'+client)
 build=data['ci/build-root'].replace('cleanup(){','cleanup() (').replace('}\ntrap cleanup EXIT',')\ntrap cleanup EXIT')
 build=build.split('e2fsck -fn "$out/rootfs.img"')[0]+'bash extras/ci/finish-image "$out"\n'
 code='cp extras/test-desktop.sh "$t/job/"\nchroot "$root" /bin/bash /run/image/test-desktop.sh'+('' if full else ' --base')
