@@ -5,6 +5,7 @@ from pathlib import Path
 import subprocess as sp
 import tarfile
 sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
+sys.path.insert(0,str(Path(__file__).resolve().parent))
 import baseline, generation, normal_shim, offline_install, payload, prepare_generations, stage
 
 def build_capsule(work):
@@ -84,9 +85,11 @@ def main(w,old):
             try:
                 for i,want in enumerate(('candidate','candidate','fallback')):
                     bid=f'00000000-0000-0000-0000-{i:012d}'
-                    with normal_shim.select_root(rootfd,v,bid,destfd) as next_root:
-                        ticket=next_root.ticket
-                        try:
+                    attached=False
+                    try:
+                        with normal_shim.select_root(rootfd,v,bid,destfd) as next_root:
+                            attached=True
+                            ticket=next_root.ticket
                             assert ticket.role==want
                             fsroot=sp.check_output(['findmnt','-n','--target',dst,'-o','FSROOT'],text=True).strip()
                             assert fsroot=='/.__spacewar_deploy/roots/'+ticket.generation
@@ -96,8 +99,8 @@ def main(w,old):
                                 assert s==old_status
                             else:
                                 assert all(s[(n,'arm64')]==('install ok installed',ver) for n,ver in payload.expected_names().items())
-                        finally:
-                            sp.run(['umount','-R',dst],check=True)
+                    finally:
+                        if attached:sp.run(['umount','-R',dst],check=True)
             finally:os.close(destfd)
         finally:
             os.close(rootfd)

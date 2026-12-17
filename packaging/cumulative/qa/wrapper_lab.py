@@ -16,12 +16,14 @@ PY='python3.13'
 READ_ENV={'PATH':'/usr/bin:/bin','LC_ALL':'C'}
 MINIMUM_PY={'abc','argparse','ast','base64','binascii','bisect','bz2','codecs','collections','contextlib',
             'copy','copyreg','ctypes','dataclasses','dis','encodings','enum','errno','fnmatch','functools',
-            'genericpath','gettext','gzip','hashlib','heapq','hmac','inspect','io','ipaddress','itertools',
+            'genericpath','gettext','glob','gzip','hashlib','heapq','hmac','inspect','io','ipaddress','itertools',
             'json','keyword','linecache','lzma','ntpath','numbers','opcode','operator','os','pathlib',
             'pickle','posixpath','random','reprlib','re','select','selectors','secrets','shutil','signal',
             'socket','stat','string','struct','subprocess','sysconfig','tarfile','tempfile','threading',
             'time','token','tokenize','types','typing','warnings','weakref','_weakrefset','_collections_abc',
-            '_opcode_metadata','_compression','_compat_pickle','_threading_local','_pyio','email','calendar'}
+            '_opcode_metadata','_compression','_compat_pickle','_threading_local','_pyio','email','calendar',
+            '_pyrepl','textwrap','difflib','traceback','code','pprint','queue','types','_strptime','csv','abc',
+            '_sitebuiltins','importlib','collections','builtins','atexit','platform','runpy','zipfile'}
 EXT={'_bisect','_bz2','_ctypes','_hashlib','_lzma','_opcode','_posixsubprocess','_random','_socket','_struct',
      'array','binascii','fcntl','math','select','zlib','_datetime','_decimal','unicodedata'}
 NORMAL_CODE=('carrier.py','payload.py','normal_shim.py','generation.py','baseline.py','source-profiles.json','mount_generation.py','runtime_layout.py')
@@ -117,6 +119,26 @@ def build_initrd(root,modules,original,kit,role,jail,verifier,config=None):
                 if lib=='ld-linux-aarch64.so.1':continue
                 rel=(libroot/lib).relative_to(root)
                 binary('usr/lib/aarch64-linux-gnu/'+lib,data(root,rel))
+    # Exercise the exact packaged ARM64 interpreter/loader and Python
+    # dependency projection in an empty chroot. Do not invoke any user
+    # startup, read host devices/FS, or run the qualified hardware entry.
+    with tempfile.TemporaryDirectory(prefix='sw-lab-runtime-') as d:
+        p=Path(d)
+        for item,(m,b) in sorted(items.items()):
+            x=p/item
+            if stat.S_ISDIR(m):x.mkdir()
+            else:x.write_bytes(b)
+            x.chmod(stat.S_IMODE(m))
+        probe=("import sys;sys.path.insert(0,'/usr/lib/spacewar-cumulative');"
+               "import carrier,generation,payload,mount_generation,runtime_layout;")
+        if role=='stage':
+            probe+="import early_controller,authorize_transport,activation_file;print('SPACEWAR_ARM64_STAGE_BUNDLED_PYTHON_OK')"
+        else:probe+="import normal_shim;print('SPACEWAR_ARM64_NORMAL_BUNDLED_PYTHON_OK')"
+        sp=subprocess.run(['/usr/sbin/chroot',d,'/usr/bin/'+PY,'-ISB','-c',probe],
+              env=READ_ENV,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=30)
+        if sp.returncode:
+            raise ValueError('Genuine bundled ARM64 runtime dependency check failed: '+sp.stderr[-3000:]+sp.stdout[-1000:])
+        print(sp.stdout.strip(),flush=True)
     rd=carrier.canonical_initrd((n,m,b) for n,(m,b) in items.items())
     print('SPACEWAR_FULL_ARM64_LAB_INITRD_MEASURED',role,len(rd),len(items),len(elf),flush=True)
     ans=carrier.build_boot(original,rd,role)
