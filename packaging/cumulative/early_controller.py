@@ -33,7 +33,8 @@ def load_usb_chain(ramfd):
     )
     for path,size,sha in required:
         data=early_power.exact_file(ramfd,early_power.MODPATH+path+'.ko',size,sha)
-        early_power.bounded(lambda:early_power.load_one(path,data),15)
+        name=path.rsplit('/',1)[-1]
+        early_power.bounded(lambda:early_power.load_one(name,data),15)
 
 def authenticate_packages():
     """Production-only PID1 preflight. No feature switch for labs/other devices.
