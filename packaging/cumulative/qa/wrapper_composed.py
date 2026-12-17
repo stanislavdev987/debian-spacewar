@@ -46,6 +46,10 @@ def receive_full(work,root,cap,ram,verified,actual_key,old):
     verifier=Path(os.environ['SW_EXACT_VERIFIER'])
     assert verifier.is_absolute() and verifier.name=='sqv'
     temporary,normal,wire,cfg,_,_=pack(root,kernel,original,cap.read_bytes(),work/'jail',verifier,signer)
+    if len(os.environ.get('SPACEWAR_QA_COMPLETE_PRIVATE_ARCHIVE',''))==3 and os.environ.get('SPACEWAR_QA_COMPLETE_PRIVATE_ARCHIVE')=='yes':
+        import assembled_lab
+        assembled_lab.prepare(work,temporary,normal,wire,signer,actual_key)
+
     release_b,recipe=production_recipe.unsigned_normal(original,carrier.parse_boot(normal).ramdisk,signer.pub,signer.fpr)
     recipe_sig=signer.sign(recipe,'private-unsigned-recipe')
     release_stage,release_wire,release_manifest=production_recipe.stage_after_external_signature(

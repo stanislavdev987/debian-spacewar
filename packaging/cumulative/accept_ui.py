@@ -2,12 +2,23 @@
 import os,socket,threading
 import gi
 gi.require_version('Gtk','4.0')
-from gi.repository import GLib,Gtk
+from gi.repository import Gio,GLib,Gtk
 
 ROOT='/run/spacewar-generation'
 class Accept(Gtk.Application):
     def __init__(self):
         super().__init__(application_id='org.debian.Spacewar.KeepGeneration')
+        self.controls=None
+        self.choice=Gio.SimpleAction.new('keep',None)
+        self.choice.set_enabled(False)
+        self.choice.connect('activate',self.activated)
+        self.add_action(self.choice)
+
+    def activated(self,*_):
+        if self.controls is None:return
+        window,line,keep=self.controls
+        self.choice.set_enabled(False)
+        threading.Thread(target=self.confirm,args=(window,line,keep),daemon=True).start()
     def do_activate(self):
         if self.get_active_window():
             self.get_active_window().present();return
@@ -18,10 +29,17 @@ class Accept(Gtk.Application):
         row=Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL,spacing=10)
         keep=Gtk.Button(label='Оставить эту версию');keep.add_css_class('suggested-action')
         close=Gtk.Button(label='Не сейчас')
-        keep.connect('clicked',lambda _:(keep.set_sensitive(False),
-                 threading.Thread(target=self.confirm,args=(window,line,keep),daemon=True).start()))
+        keep.set_action_name('app.keep')
+        self.controls=(window,line,keep)
+        window.connect('close-request',self.close_window)
+        self.choice.set_enabled(True)
         close.connect('clicked',lambda _:window.close())
         row.append(keep);row.append(close);box.append(line);box.append(row);window.set_child(box);window.set_default_widget(keep);window.present();keep.grab_focus()
+    def close_window(self,*_):
+        self.controls=None
+        self.choice.set_enabled(False)
+        return False
+
     def confirm(self,window,line,keep):
         try:
             with socket.socket(socket.AF_UNIX) as s:
@@ -31,7 +49,7 @@ class Accept(Gtk.Application):
         if ok:GLib.idle_add(window.close);return
         def display():
             line.set_text('Debian не смог сохранить выбор. Предыдущая версия осталась доступна.')
-            keep.set_sensitive(True)
+            if self.controls is not None:self.choice.set_enabled(True)
             return False
         GLib.idle_add(display)
 

@@ -128,8 +128,10 @@ def geometry(fd,part):
     need(state==1 and not flags&0x4 and not ro&0x10000 and orphan==0,
          'Original ext4 needs journal/orphan recovery; no implicit replay')
     blocks=(hi<<32)|lo
-    need(sb[0x38:0x3a]==b'\x53\xef' and bs==2 and flags&0x80 and
-         8<<30<=blocks*LOGICAL<=part.bytes,'Unsupported ext4 block geometry')
+    full=part.bytes//LOGICAL
+    need(part.bytes==DATA_SIZE and not part.bytes%LOGICAL and sb[0x38:0x3a]==b'\x53\xef' and
+         bs==2 and flags&0x80 and blocks in {8*(1<<30)//LOGICAL,full},
+         'Unsupported or partially expanded ext4; refuse without writing')
     return sb
 @dataclasses.dataclass(frozen=True)
 class Lease:

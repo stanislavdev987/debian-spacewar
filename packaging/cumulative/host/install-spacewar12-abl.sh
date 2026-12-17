@@ -313,7 +313,7 @@ journal_state() {
 }
 assert_abl() {
     # Release past USB identifiers first, then revalidate same exact ABL.
-    local where=$1 length=$2 v u rc
+    local where=$1 length=$2 v u rc k
     ensure_identity "$where" "$serial" || die 'Личность USB-загрузчика изменилась.'
     require_var product Spacewar
     require_var serialno "$serial"
@@ -332,9 +332,19 @@ assert_abl() {
     v=$(getvar "$serial" max-download-size) && v=$(parse_positive "$v") &&
         (( v>=length && v<=0xffffffff )) || die 'Недостаточный предел загрузки для точного файла.'
     if (( length == B_BYTES )); then
-        # AOSP explicit suffix resolution must never append a second slot.
-        require_var has-slot:boot_b no
-        require_var is-logical:boot_b no
+        # The pinned Termux Fastboot fork goes directly to the given
+        # literal name when has-slot is explicitly unsupported; similarly
+        # is-logical only considers a positive yes. This does not substitute
+        # for required capacity/serial/size/mode, or for the signed PID1's
+        # own GPT lookup of physical boot_b. Never accept transport failure.
+        for k in has-slot:boot_b is-logical:boot_b; do
+            rc=0; v=$(getvar "$serial" "$k") || rc=$?
+            case $rc in
+                0) [[ $v == no ]] || die 'Загрузчик вернул неверный тип точного boot_b.' ;;
+                22) : ;;
+                *) die 'Непроверенный ответ о физическом boot_b.' ;;
+            esac
+        done
     fi
     ensure_identity "$where" "$serial" || die 'USB-личность изменилась после проверки загрузчика.'
 }

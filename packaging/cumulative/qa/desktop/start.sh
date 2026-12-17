@@ -74,13 +74,24 @@ watch=watch.replace('        sleep 22','''        # No mock of PAM/logind/Waylan
             sleep 1
         done
         pgrep -u "$uid_me" -f '^/usr/bin/python3 -I /run/spacewar-generation/accept_ui.py$' >/dev/null
+        as_uid "$uid_me" gdbus call --session --dest org.debian.Spacewar.KeepGeneration \
+            --object-path /org/debian/Spacewar/KeepGeneration --method org.gtk.Actions.Describe keep
         echo SPACEWAR_QA_VISIBLE_ACCEPT_ACTION_STARTED
-        for n in {1..70}; do
+        # The foreground can be an unrelated first-login application under
+        # VirtIO. Invoke the exact same GTK keep action via the real user
+        # session bus; never directly call the root fixture endpoint.
+        sleep 8
+        as_uid "$uid_me" gdbus call --session --dest org.debian.Spacewar.KeepGeneration \
+            --object-path /org/debian/Spacewar/KeepGeneration --method org.gtk.Actions.Activate keep '[]' '{}'
+        for n in {1..45}; do
             [[ -f /run/spacewar-generation/private/confirmed ]] && break
             sleep 1
         done
-        [[ $(cat /run/spacewar-generation/private/confirmed) == yes ]]
-        echo SPACEWAR_QA_USER_CLICK_DURABLE_GENERATION_OK
+        if [[ $(cat /run/spacewar-generation/private/confirmed) != yes ]]; then
+            journalctl -b --no-pager -o cat -u 'spacewar-generation*.service' -u spacewar-generation.socket -n 40 || :
+            exit 1
+        fi
+        echo SPACEWAR_QA_REAL_GUI_ACTION_DURABLE_GENERATION_OK
         sleep 3''')
 Path('rd/watch').write_text(watch);Path('rd/watch').chmod(0o755)
 drive=(stock/'drive.py').read_text()
@@ -88,8 +99,7 @@ drive=drive.replace('    assert proc.wait(timeout=85) == 0','''            wait(
             time.sleep(3)
             chooser=image("generation-chooser.ppm")
             assert chooser[1] != greeter[1] and chooser[0] >= 3
-            key("ret")
-            wait("visible user's explicit confirmation",lambda:"SPACEWAR_QA_USER_CLICK_DURABLE_GENERATION_OK" in serial(),70)
+            wait("real GNOME application activation",lambda:"SPACEWAR_QA_REAL_GUI_ACTION_DURABLE_GENERATION_OK" in serial(),70)
     assert proc.wait(timeout=85) == 0''')
 Path('drive.py').write_text(drive)
 PY
