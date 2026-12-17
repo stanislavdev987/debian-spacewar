@@ -26,6 +26,7 @@ class Common(unittest.TestCase):
         ref=self.d/'minimal'
         for name in ('root','etc','usr/lib','usr/share/doc'): (ref/name).mkdir(parents=True)
         (ref/'root').chmod(0o700)
+        self.ref = ref
         (ref/'etc/spacewar-release').write_text('SPACEDEB13\n')
         self.img=self.d/'rootfs.img'
         sp.run(['mkfs.ext4','-q','-L','SPACEDEB13','-b','4096','-d',str(ref),str(self.img),'16M'],check=True)
@@ -81,6 +82,57 @@ class Common(unittest.TestCase):
                 self.assertRegex(info,rb'User:\s+0\s+Group:\s+0\b')
                 self.assertRegex(info,rb'\bSize:\s+'+str(size).encode()+rb'\b')
                 self.assertRegex(info,rb'\bLinks:\s+1\b')
+
+    def reset_test_raw(self):
+        self.img.unlink()
+        sp.run(['mkfs.ext4','-q','-L','SPACEDEB13','-b','4096','-d',str(self.ref),
+                str(self.img),'16M'],check=True)
+        self.want=M['digest'](self.img)
+        self.rawmf.write_text(self.want+'  rootfs.img\n')
+
+    def test_existing_firmware_directory_untouched(self):
+        fw = self.ref/'usr/lib/firmware'
+        fw.mkdir(mode=0o750)
+        (fw/'existing').write_text('appointed mode and ownership\n')
+        self.reset_test_raw()
+        name='/usr/lib/firmware'
+        before=self.core['stat_paths'](self.d,self.img,[name])[name]
+        self.go(parts=False)
+        new=self.d/'out/rootfs.img'
+        after=self.core['stat_paths'](self.d,new,[name])[name]
+        self.assertEqual(before[:5],after[:5])
+        self.assertEqual(self.core['batch'](self.d,new,['cat '+name+'/existing']).splitlines()[-1],
+                         'appointed mode and ownership')
+
+    def test_wrong_type_and_symlink_paths_fail_closed(self):
+        fw = self.ref/'usr/lib/firmware'
+        for fixture in ('regular','symlink'):
+            with self.subTest(fixture=fixture):
+                if fixture=='regular':
+                    fw.write_text('was not a directory')
+                else:
+                    fw.symlink_to('../share/doc')
+                self.reset_test_raw()
+                a=self.make_args(parts=False)
+                with patch.dict(G,{'load_upstream':lambda env:self.core}),patch.dict(os.environ,{'CI':'','GITHUB_ACTIONS':''}),patch.object(M['shutil'],'disk_usage',return_value=SimpleNamespace(free=2**34)),contextlib.redirect_stdout(io.StringIO()),self.assertRaises(ValueError):
+                    M['make'](a)
+                self.assertFalse(a.out.exists())
+                self.assertEqual(M['digest'](self.img),self.want)
+                fw.unlink()
+
+    def test_real_debugfs_error_is_not_treated_as_existing_directory(self):
+        for command,token in [('not-a-debugfs-command','not-a-debugfs-command'),
+                              ('stat /not-a-real-ext4-path','not-a-real-ext4-path')]:
+            with self.subTest(command=command),self.assertRaises((ValueError,sp.CalledProcessError)) as caught:
+                self.core['batch'](self.d,self.img,[command])
+            error=caught.exception
+            if isinstance(error,sp.CalledProcessError):
+                self.assertNotEqual(error.returncode,0)
+                self.assertIn(token,error.stderr)
+            else:
+                self.assertIn('debugfs:',str(error))
+                self.assertIn(token,str(error))
+            self.assertEqual(M['digest'](self.img),self.want)
 
     def test_full_raw(self): self.go(parts=False)
     def test_full_split(self): self.go(parts=True,grow=True)
