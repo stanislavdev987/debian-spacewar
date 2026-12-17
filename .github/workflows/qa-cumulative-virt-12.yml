@@ -1,0 +1,20 @@
+name: Spacewar • cold mounted-root ARM64 QA
+on:
+  push:
+    branches: [qa/cumulative-virt-12]
+permissions:
+  contents: read
+jobs:
+  cold:
+    if: github.repository == 'stanislavdev987/debian-spacewar' && github.ref == 'refs/heads/qa/cumulative-virt-12'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Cold fixture boots only inside generic virt machine
+        run: |
+          sudo apt-get -qq update
+          sudo apt-get -yq --no-install-recommends install qemu-system-arm kmod e2fsprogs cpio
+          bash packaging/cumulative/qa/cold_handoff.sh
