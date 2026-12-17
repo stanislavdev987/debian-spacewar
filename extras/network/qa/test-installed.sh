@@ -6,6 +6,9 @@ export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 [[ $EUID == 0 && "$(uname -m)" == aarch64 && -f /run/spacewar-disposable-vm ]]
 [[ $(systemd-detect-virt) == qemu || $(systemd-detect-virt) == kvm ]]
 test -d /sys/module/veth
+reject() {
+    if "$@"; then printf 'Недопустимый успех: %s\n' "$1" >&2; return 1; fi
+}
 deb=/root/network-candidate.deb
 [[ $(dpkg-query -W -f='${Version}' spacewar-workstation) == 0.1.1-1+ci49972059687 ]]
 test -f /etc/spacewar/ssh/host_ed25519.pub
@@ -23,8 +26,8 @@ grep -Fxq sentinel /home/swsmoke/network-qa-keep
 test ! -e /etc/spacewar/ssh/network.uuid
 systemctl daemon-reload
 for unit in ssh.service ssh.socket spacewar-sshd.service; do
-  ! systemctl is-active --quiet "$unit"
-  ! systemctl is-enabled --quiet "$unit"
+  reject systemctl is-active --quiet "$unit"
+  reject systemctl is-enabled --quiet "$unit"
 done
 printf 'SPACEWAR_WORKSTATION_INPLACE_OK no_reflash preserved_apt_key_source_boot_hostkey_home\n'
 # Simulate only the L2-to-SSH path, never route to any external network.
@@ -56,8 +59,9 @@ verify_dhcp() {
     nmcli -g IP4.DNS device show swqa-client | grep -Fxq 198.18.0.1
     resolvectl flush-caches
     resolvectl -4 query spacewar-qa.test | grep -Fq 198.18.0.42
-    systemctl is-active --quiet systemd-resolved NetworkManager
-    ! systemctl is-active --quiet display-manager
+    systemctl is-active --quiet systemd-resolved
+    systemctl is-active --quiet NetworkManager
+    reject systemctl is-active --quiet display-manager
 }
 verify_dhcp
 echo SPACEWAR_VETH_DHCP_DNS_HEADLESS_OK
@@ -66,7 +70,7 @@ ssh-keygen -t ed25519 -N '' -q -f "$m/bad"
 addr=198.18.0.40
 port=2222
 spacewar-ssh setup swsmoke "$m/new.pub" "$addr" "$port"
-! systemctl is-active --quiet spacewar-sshd.service
+reject systemctl is-active --quiet spacewar-sshd.service
 spacewar-ssh enable --network "$uuid"
 {
   printf '[%s]:%s ' "$addr" "$port"
@@ -96,15 +100,15 @@ wait_connected() {
     return 1
 }
 wait_connected
-! ssh "${opts[@]}" -p "$port" -i "$m/bad" "swsmoke@$addr" true
-! ssh "${opts[@]}" -p "$port" -i "$m/new" "root@$addr" true
-! ssh "${opts[@]}" -p "$port" -i "$m/new" -o PubkeyAuthentication=no "swsmoke@$addr" true
+reject ssh "${opts[@]}" -p "$port" -i "$m/bad" "swsmoke@$addr" true
+reject ssh "${opts[@]}" -p "$port" -i "$m/new" "root@$addr" true
+reject ssh "${opts[@]}" -p "$port" -i "$m/new" -o PubkeyAuthentication=no "swsmoke@$addr" true
 nmcli con down uuid "$uuid"
 wait_stopped
 nmcli --wait 30 con up uuid "$other"
 sleep 2
-! systemctl is-active --quiet "$service"
-! ssh_test
+reject systemctl is-active --quiet "$service"
+reject ssh_test
 nmcli con down uuid "$other"
 nmcli --wait 30 con up uuid "$uuid"
 verify_dhcp
@@ -114,15 +118,15 @@ spacewar-ssh stop
 nmcli con down uuid "$uuid"
 nmcli --wait 30 con up uuid "$uuid"
 sleep 2
-! systemctl is-active --quiet "$service"
+reject systemctl is-active --quiet "$service"
 spacewar-ssh start
 wait_connected
 spacewar-ssh disable
 nmcli con down uuid "$uuid"
 nmcli --wait 30 con up uuid "$uuid"
 sleep 2
-! systemctl is-active --quiet "$service"
-! systemctl is-enabled --quiet "$service"
+reject systemctl is-active --quiet "$service"
+reject systemctl is-enabled --quiet "$service"
 spacewar-ssh network-off
 test ! -e /etc/spacewar/ssh/network.uuid
 printf 'SPACEWAR_SCOPED_SSH_OPT_OUT_OK\n'
