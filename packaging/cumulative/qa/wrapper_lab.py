@@ -24,6 +24,7 @@ PY_LEAF={'__future__','abc','argparse','ast','base64','bisect','bz2','calendar',
  '_compat_pickle','_threading_local','_pyio','_sitebuiltins','_strptime','zipfile'}
 # The project uses SHA-256/512 via CPython's pinned built-in hashes, not TLS.
 # Do not pull the large libcrypto DSO merely for optional _hashlib.
+NORMAL_NOT_NEEDED={'email','tarfile','zipfile','quopri','calendar','pprint','queue','_pyio','sysconfig'}
 EXT={'_bisect','_blake2','_bz2','_ctypes','_heapq','_lzma','_md5','_opcode','_posixsubprocess','_random',
      '_sha1','_sha2','_sha3','_socket','_struct','_uuid','array','binascii','fcntl','math','mmap','select',
      'zlib','_datetime','_decimal','unicodedata'}
@@ -80,7 +81,7 @@ def build_initrd(root,modules,original,kit,role,jail,verifier,challenge,config=N
     for q in sorted(pyroot.rglob('*.py')):
         rel=q.relative_to(pyroot)
         leaf=rel.parts[0].removesuffix('.py')
-        if q.is_file() and (role=='stage' or leaf in PY_LEAF) and '__pycache__' not in q.parts:
+        if q.is_file() and (role=='stage' or leaf in PY_LEAF-NORMAL_NOT_NEEDED) and '__pycache__' not in q.parts:
             add(q.relative_to(root).as_posix(),data(root,q.relative_to(root),empty_python=True),0o100644)
     ext=(EXT if role=='stage' else EXT-{'_bz2','_lzma','_decimal','_uuid','unicodedata','_blake2','_sha3'})
     for p in sorted((root/'usr/lib'/PY/'lib-dynload').glob('*.so')):

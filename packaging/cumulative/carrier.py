@@ -183,14 +183,14 @@ def row_ok(x,n,lim):
 def make_manifest(stage,normal,wire,*,purpose,release_key,kit_signer):
     need(purpose in {"lab","production"} and SIG_KEY.fullmatch(release_key) and SIG_KEY.fullmatch(kit_signer),
          "authority format rejected")
-    need(purpose!="lab" or kit_signer!=release_key, "lab must never accept production signer")
+    need(kit_signer!=release_key, "keep stock APT authority independent from the wrapper signer")
     data=dict(format=M,purpose=purpose,model="nothing,spacewar",slot="b",authority=TARGET_AUTHORITY,
               abi=TARGET_ABI,official_boot_sha256=OFFICIAL_HASH,official_manifest_sha256=OFFICIAL_MANIFEST,
               release_key=release_key,kit_signer=kit_signer,
               artifacts={r:row(FILES[r],b) for r,b in (("stage",stage),("normal",normal),("transfer",wire))})
     return g.canonical(data)
 def check_manifest(data,*,purpose,release_key,kit_signer):
-    need(purpose in {"lab","production"} and (purpose!="lab" or kit_signer!=release_key),"wrong expected trust edition")
+    need(purpose in {"lab","production"} and kit_signer!=release_key,"wrong expected trust edition")
     x=g.decode(data)
     need(x.keys()=={"format","purpose","model","slot","authority","abi","official_boot_sha256",
                     "official_manifest_sha256","release_key","kit_signer","artifacts"} and
