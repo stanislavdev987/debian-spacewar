@@ -8,7 +8,7 @@ genuine tmpfs; never opens a block device, service, ABL or external network.
 from __future__ import annotations
 import dataclasses, fcntl, os, stat
 from pathlib import Path
-import baseline, carrier, generation, payload
+import baseline, carrier, generation
 
 SEALS=(fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_GROW|fcntl.F_SEAL_WRITE|fcntl.F_SEAL_SEAL)
 CFG="spacewar-cumulative-stage-config-v1"
@@ -29,11 +29,11 @@ def need(condition,msg):
 
 def configure(transfer,build_fpr,kitkey,original,*,purpose):
     need(purpose in {"lab","production"} and carrier.SIG_KEY.fullmatch(build_fpr) and
-         (purpose!="lab" or build_fpr!=payload.PRIMARY) and 0<len(kitkey)<=65536,
+         (purpose!="lab" or build_fpr!=carrier.RELEASE_PRIMARY) and 0<len(kitkey)<=65536,
          "invalid trusted updater edition/key pin")
     x=carrier.official(original)
     return generation.canonical(dict(format=CFG,purpose=purpose,builder_fingerprint=build_fpr,
-        builder_certificate_sha256=carrier.h(kitkey),signed_release_primary=payload.PRIMARY,
+        builder_certificate_sha256=carrier.h(kitkey),signed_release_primary=carrier.RELEASE_PRIMARY,
         abi=carrier.TARGET_ABI,authority=carrier.TARGET_AUTHORITY,
         transfer_length=len(transfer),transfer_sha256=carrier.h(transfer),
         kernel_sha256=carrier.h(x.kernel),dtb_sha256=carrier.h(x.dtb)))
@@ -60,10 +60,10 @@ def read_config(raw,kitkey,*,required_purpose):
             "abi","authority","transfer_length","transfer_sha256","kernel_sha256","dtb_sha256"}
     need(required_purpose in {"lab","production"} and obj.keys()==fields and
          (obj["format"],obj["purpose"],obj["signed_release_primary"],obj["authority"],obj["abi"])==
-         (CFG,required_purpose,payload.PRIMARY,carrier.TARGET_AUTHORITY,carrier.TARGET_ABI),
+         (CFG,required_purpose,carrier.RELEASE_PRIMARY,carrier.TARGET_AUTHORITY,carrier.TARGET_ABI),
          "unsupported effective immutable mode or release")
     need(carrier.SIG_KEY.fullmatch(obj["builder_fingerprint"]) and
-         (required_purpose!="lab" or obj["builder_fingerprint"]!=payload.PRIMARY) and
+         (required_purpose!="lab" or obj["builder_fingerprint"]!=carrier.RELEASE_PRIMARY) and
          carrier.h(kitkey)==obj["builder_certificate_sha256"],
          "updater key does not match immutable boot configuration")
     need(type(obj["transfer_length"]) is int and carrier.OFFICIAL_CAPSULE_SIZE<obj["transfer_length"]<=carrier.TRANSFER_MAX and
@@ -100,6 +100,9 @@ def sealed(data):
         raise
 
 def receive(fd,config,kitkey,release_key,private_ram,*,required_purpose="production"):
+    import payload
+    need((carrier.TARGET_ABI,carrier.TARGET_AUTHORITY,carrier.RELEASE_PRIMARY)==
+         (payload.ABI,payload.I_HASH,payload.PRIMARY),'Independently pinned capsule and wrapper identities diverge')
     cfg=read_config(config,kitkey,required_purpose=required_purpose)
     raw=sealed_bytes(fd,cfg["transfer_length"],cfg["transfer_sha256"])
     cap,normal,d,sd=carrier.unpack_transport(raw)

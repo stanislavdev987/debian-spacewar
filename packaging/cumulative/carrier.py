@@ -10,7 +10,6 @@ from __future__ import annotations
 import dataclasses, gzip, hashlib, os, re, stat, struct, subprocess, tempfile, zlib
 from pathlib import Path,PurePosixPath
 import generation as g
-import payload
 
 PAGE=4096
 RD_CAP=0xf00000
@@ -22,8 +21,9 @@ OFFICIAL_HASH="98aa709dc474d98c125c7a9a6633a2b09213cb311aee6d423f28484fa0faa009"
 OFFICIAL_MANIFEST="2188d064d41ba50618820f84046a079e3848faf6a767e8d36cb5f10b1ded1889"
 OFFICIAL_CAPSULE_SIZE=34830552
 OFFICIAL_CAPSULE_HASH="dd62e8a225a52325f7127cb0d39bafafbf592eaf05458bba4a43078d7714de18"
-TARGET_ABI=payload.ABI
-TARGET_AUTHORITY=payload.I_HASH
+TARGET_ABI="7.2.9-spacewar50091843569"
+TARGET_AUTHORITY="3ff773cc4c9e3b68c8e8326b114298ac7fd16ff603c0ec5dd187d95b05d4da49"
+RELEASE_PRIMARY="E0AB4F64B60CFA4B852043FB3F385C19F7ECAB9A"
 M="spacewar-cumulative-wrapper-v1"
 MODE={"stage":"cumulative-stage12","normal":"cumulative-normal12"}
 FILES={"stage":"temporary-v2.img","normal":"normal-b-v2.img","transfer":"transfer-12.bin"}
