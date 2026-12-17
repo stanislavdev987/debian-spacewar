@@ -24,19 +24,24 @@ def permanent_activation():
     active slot, writes a companion partition or marks boot successful.
     """
     early_media.ident_boot_environment('stage')
-    import physical_activation,stage_ready
-    with stage_ready.prepare_qualified() as (ready,binding,holder,proof,memo):
-        need(proof.is_dir() and ready['status']=='prepared-not-activated','No actual durable ready proof')
-        driver=physical_activation.bind(binding,holder,memo)
-        result=driver.apply(holder)
+    import early_controller,physical_activation,stage_ready
+    with early_controller.authenticated_transport() as (bundle,notify):
+        with stage_ready.prepare_qualified(bundle) as (ready,binding,holder,proof,memo):
+            need(proof.is_dir() and ready['status']=='prepared-not-activated','No actual durable ready proof')
+            driver=physical_activation.bind(binding,holder,memo)
+            result=driver.apply(holder)
+        if result not in {'verified-not-accepted','already-current-no-write'}:
+            notify.finish('refused')
+            raise ValueError('Persistent B did not verify; no automatic action')
+        notify.finish(result)
         return dict(status=result,source=binding.source_number,descriptor=binding.descriptor_sha256,
                     candidate=binding.candidate,fallback=binding.fallback)
 
 def mount_control(fd,path,opts):
-    subprocess.run(['/usr/bin/mount','-n','-t','ext4','-o',opts,'/proc/self/fd/'+str(fd),str(path)],pass_fds=(fd,),
+    subprocess.run(['/bin/busybox','mount','-n','-t','ext4','-o',opts,'/proc/self/fd/'+str(fd),str(path)],pass_fds=(fd,),
                    check=True,timeout=60,env=early_media.COMMAND_ENV,stdin=subprocess.DEVNULL)
 def detach(path,part):
-    subprocess.run(['/usr/bin/umount','-n',str(path)],check=True,timeout=60,env=early_media.COMMAND_ENV,
+    subprocess.run(['/bin/busybox','umount',str(path)],check=True,timeout=60,env=early_media.COMMAND_ENV,
                    stdin=subprocess.DEVNULL)
     early_media.no_aliases(part)
 

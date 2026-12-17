@@ -30,13 +30,14 @@ def store_boot_proof(outer,prepared,memo):
     return path
 
 @contextlib.contextmanager
-def prepare_qualified():
+def prepare_qualified(bundle):
     """Real approved code up to readiness; never auto-write B or reboot.
 
     Hardware PMIC and Device role are real and forcibly unavailable in lab.
     Completion still requires independently qualified direct-I/O transaction.
     """
-    bundle=early_controller.authenticate_packages()
+    early_media.ident_boot_environment('stage')
+    if type(bundle) is not early_controller.Admitted:raise ValueError('Signed functional transfer must complete first')
     with persistent_policy.coherent_staging_volume(bundle) as (outer,holder):
         apt=early_controller.fixed_leaf('/etc/spacewar-apt-release-key.asc',65536)
         reader,boot=early_media.parts()

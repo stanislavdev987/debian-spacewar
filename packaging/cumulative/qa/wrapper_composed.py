@@ -4,7 +4,7 @@ import contextlib,hashlib,os,stat,subprocess as sp,sys
 from pathlib import Path
 import activation_file as a
 import authorize_transport as auth
-import carrier,payload
+import carrier,payload,production_recipe
 from wrapper_lab import LabSigner,pack
 from stage_ready import store_boot_proof
 
@@ -45,7 +45,19 @@ def receive_full(work,root,cap,ram,verified,actual_key,old):
     signer=LabSigner(signer_root)
     verifier=Path(os.environ['SW_EXACT_VERIFIER'])
     assert verifier.is_absolute() and verifier.name=='sqv'
-    _,normal,wire,cfg,_,_=pack(root,kernel,original,cap.read_bytes(),work/'jail',verifier,signer)
+    temporary,normal,wire,cfg,_,_=pack(root,kernel,original,cap.read_bytes(),work/'jail',verifier,signer)
+    release_b,recipe=production_recipe.unsigned_normal(original,carrier.parse_boot(normal).ramdisk,signer.pub,signer.fpr)
+    recipe_sig=signer.sign(recipe,'private-unsigned-recipe')
+    release_stage,release_wire,release_manifest=production_recipe.stage_after_external_signature(
+        original,carrier.parse_boot(temporary).ramdisk,release_b,recipe,recipe_sig,cap.read_bytes(),signer.pub,signer.fpr)
+    try:production_recipe.confirm_release_control(release_manifest,b'',signer.pub,release_stage,release_b,release_wire,original)
+    except ValueError:pass
+    else:raise AssertionError('Private stand-in signature obtained release authority')
+    for part in (release_stage,release_b):
+        idx=carrier.inspect_initrd(carrier.parse_boot(part).ramdisk)
+        assert 'etc/spacewar-lab-not-for-device' not in idx and 'init' in idx
+    print('SPACEWAR_EXACT_PRODUCTION_RECIPE_PRIVATE_UNSIGNED_MEASURED_RELEASE_BLOCKED',
+          len(release_stage),len(release_b),len(release_wire),flush=True)
     bad=auth.sealed(wire[:-1]+bytes([wire[-1]^1]))
     try:
         try:auth.receive(bad,cfg,signer.pub,actual_key,ram,required_purpose='lab')
