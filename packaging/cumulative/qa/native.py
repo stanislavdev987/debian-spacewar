@@ -5,7 +5,7 @@ from pathlib import Path
 import subprocess as sp
 import tarfile
 sys.path.insert(0,str(Path(__file__).resolve().parent.parent))
-import baseline, generation, mount_generation, offline_install, payload, prepare_generations, stage
+import baseline, generation, normal_shim, offline_install, payload, prepare_generations, stage
 
 def build_capsule(work):
     src=work/'signed'
@@ -60,6 +60,9 @@ def main(w,old):
     sp.run(['mount','-t','tmpfs','-o','size=100m,mode=0700','tmpfs',ram],check=True)
     try:
         with raw.open('rb') as fd: verified=payload.consume(fd.fileno(),ram,key)
+        from wrapper_composed import receive_full,activate_copy
+        whole=receive_full(w,root,raw,ram,verified,key,old_boot)
+        verified=whole.packages
         dev=mounted[1]
         v=sp.check_output(['/usr/sbin/blkid','-s','UUID','-o','value',dev],text=True).strip()
         old_status=offline_install.statuses(root)
@@ -72,32 +75,29 @@ def main(w,old):
         assert stage.inventory(root)[0]==before and home.read_bytes()==b'outer user-data witness' and \
                original_hash==payload.h(old_boot.read_bytes())
         rootfd=os.open(root,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
+        activate_copy(w,rootfd,v,old_boot.read_bytes(),whole,info)
         view=w/'view';view.mkdir(mode=0o700)
         sp.run(['mount','-t','tmpfs','-o','size=1m,mode=0700','tmpfs',view],check=True)
         try:
             dst=view/'newroot';dst.mkdir()
             destfd=os.open(view,os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW)
             try:
-                with generation.Selector(rootfd,v,payload.I_HASH,payload.ABI) as controller:
-                    for i,want in enumerate(('candidate','candidate','fallback')):
-                        bid=f'00000000-0000-0000-0000-{i:012d}'
-                        ticket,gfd=controller.choose(bid)
+                for i,want in enumerate(('candidate','candidate','fallback')):
+                    bid=f'00000000-0000-0000-0000-{i:012d}'
+                    with normal_shim.select_root(rootfd,v,bid,destfd) as next_root:
+                        ticket=next_root.ticket
                         try:
                             assert ticket.role==want
-                            readyfd=mount_generation.assemble(rootfd,gfd,destfd,'newroot')
-                            os.close(readyfd)
-                            try:
-                                fsroot=sp.check_output(['findmnt','-n','--target',dst,'-o','FSROOT'],text=True).strip()
-                                assert fsroot=='/.__spacewar_deploy/roots/'+ticket.generation
-                                assert (dst/'home/spacewar-qa-persistent').read_bytes()==b'outer user-data witness'
-                                s=offline_install.statuses(dst)
-                                if want=='fallback':
-                                    assert s==old_status
-                                else:
-                                    assert all(s[(n,'arm64')]==('install ok installed',ver) for n,ver in payload.expected_names().items())
-                            finally:
-                                sp.run(['umount','-R',dst],check=True)
-                        finally:os.close(gfd)
+                            fsroot=sp.check_output(['findmnt','-n','--target',dst,'-o','FSROOT'],text=True).strip()
+                            assert fsroot=='/.__spacewar_deploy/roots/'+ticket.generation
+                            assert (dst/'home/spacewar-qa-persistent').read_bytes()==b'outer user-data witness'
+                            s=offline_install.statuses(dst)
+                            if want=='fallback':
+                                assert s==old_status
+                            else:
+                                assert all(s[(n,'arm64')]==('install ok installed',ver) for n,ver in payload.expected_names().items())
+                        finally:
+                            sp.run(['umount','-R',dst],check=True)
             finally:os.close(destfd)
         finally:
             os.close(rootfd)

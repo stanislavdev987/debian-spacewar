@@ -11,7 +11,7 @@ case "$1" in 9|11) ;; *) exit 64;; esac
 [[ "${SW_QA_SQV_DIR:-}" =~ ^/tmp/sw-cumulative-sqv\.[a-zA-Z0-9]+$ && -x "$SW_QA_SQV_DIR/bin/sqv" ]] || { echo "Pinned public verifier directory cannot be traversed by QA runner" >&2; exit 1; }
 export PATH="$SW_QA_SQV_DIR/bin:$PATH"
 sudo apt-get -qq update
-sudo apt-get -yq --no-install-recommends install build-essential e2fsprogs util-linux zstd sqv
+sudo apt-get -yq --no-install-recommends install build-essential e2fsprogs util-linux zstd sqv gnupg
 d=$(mktemp -d /tmp/sw-cumulative-arm64.XXXXXXXX)
 trap 'sudo umount "$d/old" 2>/dev/null || :; sudo rm -rf -- "$d"' EXIT
 mkdir "$d"/{old,signed}
@@ -47,5 +47,6 @@ mount --bind "$rt/bin/sqv" /usr/bin/sqv
 [[ $(/usr/bin/sqv --version) == *1.3.0* ]]
 mount -o loop,nodev,nosuid "$d/working.raw" "$d/old"
 trap 'umount "$d/old"' EXIT
+export SW_EXACT_VERIFIER="$rt/rt/usr/bin/sqv"
 python3 -IB "$q/qa/native.py" "$d" "$old"
 ROOT
