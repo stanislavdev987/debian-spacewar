@@ -145,12 +145,19 @@ def prepare():
             (dst/'fingerprint').write_text(fp+'\n')
             with (dst/'archive.asc').open('xb') as target:
                 target.write(gpgrun(throwaway,'--armor','--export',fp))
+            # Noble's sqv 1.1 cannot emit the verified cleartext. Independently
+            # use only the QA public key with host gpgv; the Debian guest still
+            # exercises its installed sqv and the real Spacewar APT guard.
+            qa_public=tmp/'qa-public.gpg'
+            qa_public.write_bytes(gpgrun(throwaway,'--export',fp))
             signed_output=tmp/'verified-QA-Release'
-            identity=subprocess.check_output(['sqv','--keyring',str(dst/'archive.asc'),'--output',
-                                              str(signed_output),'--cleartext',str(dst/'InRelease')],
-                                             timeout=45).decode().splitlines()
-            require(identity==[fp] and signed_output.read_bytes()==(site/archive.DIST/'Release').read_bytes(),
-                    'Independent signature verifier declined disposable proof')
+            status=subprocess.check_output(['gpgv','--keyring',str(qa_public),'--status-fd','1',
+                                            '--output',str(signed_output),str(dst/'InRelease')],
+                                           stderr=subprocess.PIPE,timeout=45).decode().splitlines()
+            vals=[row.split() for row in status if row.startswith('[GNUPG:] VALIDSIG ')]
+            require(len(vals)==1 and fp in (vals[0][2],vals[0][-1])
+                    and signed_output.read_bytes()==(site/archive.DIST/'Release').read_bytes(),
+                    'Independent host signature verifier declined disposable proof')
             print('SPACEWAR_COMBINED_QA_SIGNED_WITH_DISPOSABLE_KEY_ONLY both=13+13')
         finally:
             for ring in (tmp/'disposable-gnupg',home):

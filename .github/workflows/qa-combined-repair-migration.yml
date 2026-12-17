@@ -31,7 +31,7 @@ jobs:
       - name: Build a private repository with a disposable signer only
         run: |
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends kmod zstd cpio qemu-system-arm sqv gnupg gpg-agent
+          sudo apt-get install -y -qq --no-install-recommends kmod zstd cpio qemu-system-arm gpgv gnupg gpg-agent
           bash extras/network/repair-upgrade/prepare.sh
       - name: Install all 13 actual ARM64 packages and exercise a dedicated seeded virtio boot disk
         run: bash extras/network/repair-upgrade/qemu-image.sh input-image cache fixture extras/network/repair-upgrade/upgrade.sh
