@@ -1,0 +1,27 @@
+name: Spacewar • QA official 12 signed offline APT
+on:
+  push:
+    branches: [qa/official-12-apt-offline]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  official-offline-upgrade:
+    if: github.repository == 'stanislavdev987/debian-spacewar' && github.ref == 'refs/heads/qa/official-12-apt-offline'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Fetch frozen official original 11 only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB extras/network/official-12-offline/collect.py
+      - name: Confirm exact official signer and all 13 actual package bytes
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends kmod zstd cpio qemu-system-arm gpgv gnupg
+          bash extras/network/official-12-offline/prepare.sh
+      - name: Real signed APT transaction on isolated ARM64 copy-on-write image
+        run: bash extras/network/official-12-offline/qemu-image.sh input-image cache fixture extras/network/official-12-offline/upgrade.sh
