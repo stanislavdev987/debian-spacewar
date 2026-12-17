@@ -1,0 +1,47 @@
+#!/bin/sh
+# Pure QEMU fixture only, generated inside a labeled independent COW.
+set -eu
+export PATH=/bin
+/bin/busybox --install -s /bin
+mount -t devtmpfs devtmpfs /dev
+mount -t proc proc /proc
+mount -t sysfs sysfs /sys
+mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs /run
+grep -aq linux,dummy-virt /proc/device-tree/compatible
+grep -q 'spacewar.qemu-gdm-qa=1' /proc/cmdline
+while read -r mod; do insmod "$mod"; done </mods
+for i in 1 2 3 4 5; do [ ! -b /dev/vda ] || break; sleep 1; done
+test -b /dev/vda && test ! -b /dev/vdb
+mount -t ext4 -o rw,noatime /dev/vda /outer
+[ "$(cat /outer/etc/spacewar-release)" = SPACEDEB13 ]
+gen=$(cat /generation)
+[ "${#gen}" = 66 ]
+case "$gen" in g-*) ;; *) exit 70;; esac
+[ -d "/outer/.__spacewar_deploy/roots/$gen" ]
+mount --bind "/outer/.__spacewar_deploy/roots/$gen" /new
+for q in home root srv; do mount --bind "/outer/$q" "/new/$q"; done
+[ "$(cat /new/home/spacewar-qa-persistent)" = 'outer user-data witness' ]
+umask 077
+cp /secret /new/root/spacewar-login.hash
+cp /secret /new/root/spacewar-gdm-qa.expected
+chmod 600 /new/root/spacewar-login.hash /new/root/spacewar-gdm-qa.expected
+cp /watch /new/root/spacewar-gdm-qa
+chmod 0700 /new/root/spacewar-gdm-qa
+cp /watch.service /new/etc/systemd/system/spacewar-gdm-qa.service
+mkdir -p /new/etc/systemd/system/graphical.target.wants
+ln -s ../spacewar-gdm-qa.service /new/etc/systemd/system/graphical.target.wants/spacewar-gdm-qa.service
+ln -sf /dev/null /new/etc/systemd/system/spacewar-swap.service
+ln -sf /dev/null /new/etc/systemd/system/serial-getty@ttyAMA0.service
+mkdir -p /run/spacewar-generation/private /run/spacewar-volume/outer /run/systemd/system/sockets.target.wants
+chmod 0755 /run/spacewar-generation /run/systemd /run/systemd/system /run/systemd/system/sockets.target.wants
+for f in generation.py runtime_layout.py mount_generation.py accept_guard.py server.py generation; do cp "/qa/$f" /run/spacewar-generation/private/; done
+cp /qa/accept_ui.py /run/spacewar-generation/
+chmod 0644 /run/spacewar-generation/accept_ui.py
+cp /qa/spacewar-generation.socket /run/systemd/system/
+cp /qa/spacewar-generation@.service /run/systemd/system/
+chmod 0644 /run/systemd/system/spacewar-generation*
+ln -s ../spacewar-generation.socket /run/systemd/system/sockets.target.wants/spacewar-generation.socket
+mount --move /outer /run/spacewar-volume/outer
+for q in sys proc dev run; do mount --move "/$q" "/new/$q"; done
+echo SPACEWAR_QA_BASELINE_STAGE_OK
+exec switch_root /new /sbin/init

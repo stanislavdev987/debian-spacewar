@@ -50,3 +50,7 @@ trap 'umount "$d/old"' EXIT
 export SW_EXACT_VERIFIER="$rt/rt/usr/bin/sqv"
 python3 -IB "$q/qa/native.py" "$d" "$old"
 ROOT
+if [[ $1 == 11 ]]; then
+    sudo apt-get -yq --no-install-recommends install qemu-system-arm qemu-utils cpio xz-utils openssl kmod
+    bash "$q/qa/desktop/start.sh" "$d/working.raw" "$(cat "$d/candidate-id")"
+fi

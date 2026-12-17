@@ -21,7 +21,7 @@ class Accept(Gtk.Application):
         keep.connect('clicked',lambda _:(keep.set_sensitive(False),
                  threading.Thread(target=self.confirm,args=(window,line,keep),daemon=True).start()))
         close.connect('clicked',lambda _:window.close())
-        row.append(keep);row.append(close);box.append(line);box.append(row);window.set_child(box);window.present()
+        row.append(keep);row.append(close);box.append(line);box.append(row);window.set_child(box);window.set_default_widget(keep);window.present();keep.grab_focus()
     def confirm(self,window,line,keep):
         try:
             with socket.socket(socket.AF_UNIX) as s:

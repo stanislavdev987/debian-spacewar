@@ -116,6 +116,9 @@ def main(w,old):
             os.close(rootfd)
             sp.run(['umount',view],check=True)
         assert stage.inventory(root)[0]==before
+        target=w/'candidate-id'
+        target.write_text(info['candidate'][0]+'\n',encoding='ascii')
+        target.chmod(0o644)
         print('SPACEWAR_NATIVE_REAL_ISOLATED_APT_CLONE_AND_MOUNTED_DUAL_ROOT_OK',old,info['candidate'][0],info['fallback'][0])
     finally:
         sp.run(['umount',ram],check=True)
