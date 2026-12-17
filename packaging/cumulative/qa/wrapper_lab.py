@@ -14,22 +14,12 @@ import carrier,payload,early_power
 C=Path(__file__).resolve().parent.parent
 PY='python3.13'
 READ_ENV={'PATH':'/usr/bin:/bin','LC_ALL':'C'}
-MINIMUM_PY={'abc','argparse','ast','base64','binascii','bisect','bz2','codecs','collections','contextlib',
-            'copy','copyreg','ctypes','dataclasses','dis','encodings','enum','errno','fnmatch','functools',
-            'genericpath','gettext','glob','gzip','hashlib','heapq','hmac','inspect','io','ipaddress','itertools',
-            'json','keyword','linecache','lzma','ntpath','numbers','opcode','operator','os','pathlib',
-            'pickle','posixpath','random','reprlib','re','select','selectors','secrets','shutil','signal',
-            'socket','stat','string','struct','subprocess','sysconfig','tarfile','tempfile','threading',
-            'time','token','tokenize','types','typing','warnings','weakref','_weakrefset','_collections_abc',
-            '_opcode_metadata','_compression','_compat_pickle','_threading_local','_pyio','email','calendar',
-            '_pyrepl','textwrap','difflib','traceback','code','pprint','queue','types','_strptime','csv','abc',
-            '_sitebuiltins','importlib','collections','builtins','atexit','platform','runpy','zipfile'}
 EXT={'_bisect','_bz2','_ctypes','_hashlib','_lzma','_opcode','_posixsubprocess','_random','_socket','_struct',
      'array','binascii','fcntl','math','select','zlib','_datetime','_decimal','unicodedata'}
 NORMAL_CODE=('carrier.py','payload.py','normal_shim.py','generation.py','baseline.py','source-profiles.json','mount_generation.py','runtime_layout.py')
 STAGE_CODE=('carrier.py','authorize_transport.py','activation_file.py','early_media.py','early_power.py','ffs_stage.py',
             'generation.py','baseline.py','source-profiles.json','mount_generation.py','runtime_layout.py',
-            'offline_install.py','early_controller.py','payload.py','prepare_generations.py','stage.py','usb_device.py')
+            'offline_install.py','early_controller.py','persistent_policy.py','stage_ready.py','physical_activation.py','block_lease.py','payload.py','prepare_generations.py','stage.py','usb_device.py')
 # LAB and PRODUCTION are deliberately not interchangeable. No program below
 # reads process input or calls a hardware adapter from the generated PID1.
 LAB_INIT=(b'#!/bin/busybox sh\n'
@@ -71,14 +61,12 @@ def build_initrd(root,modules,original,kit,role,jail,verifier,config=None):
     libroot=root/'usr/lib/aarch64-linux-gnu'
     loader=data(root,'usr/lib/aarch64-linux-gnu/ld-linux-aarch64.so.1')
     binary('lib/ld-linux-aarch64.so.1',loader)
-    for p in sorted((root/'usr/lib'/PY).iterdir()):
-        rel=p.relative_to(root).as_posix()
-        if p.name.removesuffix('.py') not in MINIMUM_PY:continue
-        if p.is_dir():
-            for q in sorted(p.rglob('*.py')):
-                if q.is_file() and '__pycache__' not in q.parts:
-                    add(q.relative_to(root).as_posix(),data(root,q.relative_to(root),empty_python=True),0o100644)
-        elif p.name.endswith('.py'):add(rel,data(root,rel,empty_python=True),0o100644)
+    # Keep the full pinned pure-Python stdlib. Selective static import
+    # enumeration misses lazy imports ('__future__' and codecs, among others).
+    # No dist-packages, data packages, native plugins or Python bytecode.
+    for q in sorted((root/'usr/lib'/PY).rglob('*.py')):
+        if q.is_file() and '__pycache__' not in q.parts:
+            add(q.relative_to(root).as_posix(),data(root,q.relative_to(root),empty_python=True),0o100644)
     for p in sorted((root/'usr/lib'/PY/'lib-dynload').glob('*.so')):
         if p.name.split('.')[0] in EXT:binary(p.relative_to(root).as_posix(),data(root,p.relative_to(root)))
     if role=='stage':
