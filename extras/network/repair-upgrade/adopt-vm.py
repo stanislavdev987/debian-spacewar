@@ -20,7 +20,8 @@ OLD = "7.2.9-spacewar49972059687"
 OLD_BOOT = "6296dcf65266da4c92c515d1e76cf4890355554b7febca6427a286cf8558225a"
 FIXED = "bf1043479253d3b499517ff4c7dd7c9eafdec2f6bebb25107c4a4751891e8dc9"
 PROD = "E0AB4F64B60CFA4B852043FB3F385C19F7ECAB9A"
-TARGET = Path("/dev/vdb")
+SYS_BLOCK = Path("/sys/class/block")
+SEED_SERIAL = "SPACEWARQA10B"
 STATE = Path("/var/lib/spacewar-boot")
 
 def require(value, text):
@@ -40,12 +41,19 @@ def is_disposable():
             "This fixture cannot run on a real device")
 
 def fixture_pair():
-    st = TARGET.lstat()
-    serial = output("/usr/bin/lsblk", "-dn", "-o", "SERIAL", str(TARGET))
+    matches = [p.parent for p in SYS_BLOCK.glob("vd*/serial")
+               if p.read_text(encoding="ascii").rstrip("\n") == SEED_SERIAL]
+    require(len(matches) == 1, "Expected exactly one labeled seed virtio disk")
+    sysdev, = matches
+    target = Path("/dev") / sysdev.name
+    st = target.lstat()
     require(stat.S_ISBLK(st.st_mode) and st.st_rdev != Path("/").stat().st_dev
-            and TARGET.resolve() == TARGET and serial == "SPACEWARQA10B",
-            "Refusing any device other than the labeled second virtio disk")
-    return str(TARGET), st.st_rdev
+            and target.resolve() == target
+            and (sysdev/"size").read_text(encoding="ascii").strip() == str(LIMIT // 512)
+            and (sysdev/"dev").read_text(encoding="ascii").strip()
+                == f"{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}",
+            "Refusing any device other than the labeled separate 96 MiB virtio disk")
+    return str(target), st.st_rdev
 
 @contextmanager
 def seed_handle(writing=False):

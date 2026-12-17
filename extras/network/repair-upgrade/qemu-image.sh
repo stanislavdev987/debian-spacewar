@@ -70,8 +70,31 @@ mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 grep -aq linux,dummy-virt /proc/device-tree/compatible
 while read -r mod; do insmod "$mod"; done </modules
-for i in 1 2 3 4 5; do [ -b /dev/vda ] && break; sleep 1; done
-mount -t ext4 -o rw,noatime /dev/vda /new
+disk_by_serial() {
+    expected="$1"
+    sectors="$2"
+    match=
+    for attr in /sys/class/block/vd*/serial; do
+        [ -r "$attr" ] || continue
+        [ "$(cat "$attr")" = "$expected" ] || continue
+        root="${attr%/serial}"
+        [ "$(cat "$root/size")" = "$sectors" ] || return 2
+        [ -z "$match" ] || return 2
+        match="/dev/${root##*/}"
+    done
+    [ -n "$match" ] && [ -b "$match" ] || return 1
+    printf '%s
+' "$match"
+}
+rootdisk= seed=
+for i in 1 2 3 4 5 6 7 8; do
+    rootdisk="$(disk_by_serial SPACEWARQAROOT 16777216)" || [ "$?" = 1 ] || exit 2
+    seed="$(disk_by_serial SPACEWARQA10B 196608)" || [ "$?" = 1 ] || exit 2
+    if [ -n "$rootdisk" ] && [ -n "$seed" ]; then break; fi
+    sleep 1
+done
+[ -n "$rootdisk" ] && [ -n "$seed" ] && [ "$rootdisk" != "$seed" ]
+mount -t ext4 -o rw,noatime "$rootdisk" /new
 [ "$(cat /new/etc/spacewar-release)" = SPACEDEB13 ]
 # These writes are to QEMU's temporary overlay. Never install a test on the phone.
 mkdir -p /new/usr/lib/modules
@@ -146,9 +169,9 @@ timeout --kill-after=20s 840s qemu-system-aarch64 \
     -nodefaults -nic none -display none -monitor none -serial stdio -no-reboot \
     -machine virt,gic-version=3 -accel tcg -cpu cortex-a72 -m 3072 -smp 4 \
     -kernel "cloud/boot/vmlinuz-$v" -initrd vm.gz \
-    -drive "file=$raw,if=none,id=guest,format=raw,snapshot=on" -device virtio-blk-device,drive=guest \
+    -drive "file=$raw,if=none,id=guest,format=raw,snapshot=on" -device virtio-blk-device,drive=guest,serial=SPACEWARQAROOT \
     -drive file=boot-b.qa.raw,if=none,id=bootfixture,format=raw -device virtio-blk-device,drive=bootfixture,serial=SPACEWARQA10B \
-    -append 'console=ttyAMA0 rdinit=/init root=/dev/vda rw panic=4 systemd.unit=spacewar-ci.target systemd.show_status=no' \
+    -append 'console=ttyAMA0 rdinit=/init root=LABEL=SPACEDEB13 rw panic=4 systemd.unit=spacewar-ci.target systemd.show_status=no' \
     2>&1 | tee serial
 tr -d '\r' <serial >log
 verify

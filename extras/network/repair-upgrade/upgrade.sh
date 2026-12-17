@@ -17,7 +17,6 @@ new_generation=${new_abi##*spacewar}
 test_index=$fixture/proofs/test
 archive_pin=$(cat "$test_index/fingerprint")
 [[ $archive_pin =~ ^[0-9A-F]{40}$ && $archive_pin != E0AB4F64B60CFA4B852043FB3F385C19F7ECAB9A ]]
-test -b /dev/vdb
 grep -aq linux,dummy-virt /proc/device-tree/compatible
 [[ $(cat /usr/lib/spacewar-initramfs/candidate) == "$old_abi" ]]
 [[ $(dpkg-query -W -f='${Version}' spacewar-workstation) == 0.1.1-1+ci49972059687 ]]
