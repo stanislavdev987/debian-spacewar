@@ -58,9 +58,20 @@ for p in assets:
 print(f'DESKTOP_ELF_AARCH64_OK {len(assets)}')
 PY
 gnome-shell --version | grep -Eq '^GNOME Shell 48([. ]|$)'
-test -e /usr/share/wayland-sessions/gnome.desktop
-test "$(readlink -f /etc/systemd/system/display-manager.service)" = "$(readlink -f /usr/lib/systemd/system/gdm3.service)"
+# readlink -f permits a missing last component. Check nonempty units and
+# matching inodes so a dangling display-manager alias cannot pass CI.
+test -s /usr/lib/systemd/system/gdm3.service
+test /etc/systemd/system/display-manager.service -ef /usr/lib/systemd/system/gdm3.service
+test /etc/systemd/system/default.target -ef /usr/lib/systemd/system/graphical.target
+test /etc/systemd/system/multi-user.target.wants/spacewar-enrol.service -ef /usr/lib/systemd/system/spacewar-enrol.service
+test -x /usr/libexec/spacewar-enrol
+test -x /usr/sbin/chpasswd
+test -x /usr/share/gdm/generate-config
 test -x /usr/libexec/gdm-wayland-session
+test -s /usr/share/wayland-sessions/gnome.desktop
+test -x /usr/bin/gnome-session
+test -x /usr/libexec/gnome-session-binary
+test -s /usr/lib/systemd/user/org.gnome.Shell@wayland.service
 test -x /usr/bin/gdctl
 test -s /usr/share/vulkan/icd.d/freedreno_icd.json
 test -s /usr/share/glib-2.0/schemas/gschemas.compiled

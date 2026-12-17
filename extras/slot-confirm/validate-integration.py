@@ -11,7 +11,8 @@ import subprocess
 import tarfile
 
 NAME="spacewar-bootctrl"
-VERSION="0.2.2-3"
+import runpy
+VERSION=dict(runpy.run_path(str(Path(__file__).resolve().parents[1]/"ci/public.py"))["expected"]("full").values())[NAME]
 ARCH="arm64"
 DEB=f"{NAME}_{VERSION}_{ARCH}.deb"
 LIB="usr/lib/spacewar-bootctrl/"
@@ -133,7 +134,7 @@ def main():
     a=p.parse_args()
     files=check_package(a.package)
     if a.image: verify_root_image(a.image,files)
-    print("SPACEWAR_BOOTCTRL_OK (0.2.2-3 arm64, exact payload; no package/service activation)")
+    print(f"SPACEWAR_BOOTCTRL_OK ({VERSION} arm64, exact payload; no package/service activation)")
 
 if __name__=="__main__":
     try:main()

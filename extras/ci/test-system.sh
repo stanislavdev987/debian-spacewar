@@ -11,6 +11,19 @@ export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 [[ "$ID" == debian && "$VERSION_CODENAME" == trixie ]]
 [[ "$(readlink -f /sbin/init)" == /usr/lib/systemd/systemd ]]
 
+# This is the same static binary packed byte-for-byte in the initramfs.
+# Exercise only safe applets. Never call mount, poweroff or switch_root here.
+bb=/usr/bin/busybox
+applets=$("$bb" --list)
+for a in sh mount umount insmod grep uname tr readlink cat sleep ls dd hexdump poweroff switch_root; do
+    grep -Fxq "$a" <<<"$applets"
+done
+"$bb" sh -c 'PATH=/nonexistent; [ -x /usr/lib/systemd/systemd ] && [ -r /etc/spacewar-release ]'
+printf 'nothing,spacewar\0qcom,sm7325\0' | "$bb" tr '\000' '\n' | "$bb" grep -Fxq 'nothing,spacewar'
+label=$(printf 'SPACEDEB13\0\0\0\0\0\0' | "$bb" hexdump -ve '1/1 "%02x"')
+[[ "$label" == 53504143454445423133000000000000 ]]
+echo SPACEWAR_INIT_APPLETS_ARM64_OK
+
 for package in sudo libc6 systemd-sysv apt; do
     [[ "$(dpkg-query -W -f='${db:Status-Status} ${Architecture}' "$package")" == 'installed arm64' ]]
 done

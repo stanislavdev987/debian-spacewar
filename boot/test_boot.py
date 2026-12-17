@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """Проверка формата на целевом DTB и BusyBox без устройства. Тестовые данные не публикуются."""
-import hashlib, gzip, os, shutil, struct, subprocess, sys, tempfile
+import hashlib, gzip, os, shutil, stat, struct, subprocess, sys, tempfile
 from pathlib import Path
 import bootimg as b
+
+INIT_LINKS = set('sh mount umount insmod grep uname tr readlink cat sleep ls dd hexdump poweroff switch_root'.split())
 
 def entries(data):
     data=gzip.decompress(data)
     p=0
     files={}
+    modes={}
     while True:
         assert data[p:p+6]==b'070701'
         sizes=[int(data[p+6+8*i:p+14+8*i],16) for i in range(13)]
@@ -16,7 +19,20 @@ def entries(data):
         p+=110
         name=data[p:p+sizes[11]-1].decode()
         if name=='TRAILER!!!':
+            for path in ('init', 'bin/busybox'):
+                assert modes.get(path)==(stat.S_IFREG|0o755), path
+            for path in ('bin', 'sys', 'proc', 'dev', 'root', 'mod'):
+                assert modes.get(path)==(stat.S_IFDIR|0o755), path
+            for item in INIT_LINKS:
+                link='bin/'+item
+                assert stat.S_ISLNK(modes.get(link,0)) and files[link]==b'busybox', link
+            for name in ('dev/console','dev/null'):
+                expected = 0o600 if name=='dev/console' else 0o666
+                assert modes.get(name)==(stat.S_IFCHR|expected), name
             return files
+        modes[name]=sizes[1]
+        if name in ('dev/console','dev/null'):
+            assert sizes[9:11]==([5,1] if name=='dev/console' else [1,3]), name
         assert name not in files
         p=(p+sizes[11]+3)&~3
         files[name]=data[p:p+sizes[6]]

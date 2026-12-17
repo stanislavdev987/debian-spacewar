@@ -88,7 +88,7 @@ print(f'Сеть: IPv4/IPv6, ESP и раздача; отклонены {len(bad)
 if len(sys.argv)>1:
     p=Path(sys.argv[1])
     cfg=(p/'kernel.config').read_text()
-    required=set(q for q in (HERE/'network.config').read_text().splitlines() if q.startswith('CONFIG_'))
+    required=set(q for q in runpy.run_path(str(HERE.parent/'ci/public.py'))['network_config']().splitlines() if q.startswith('CONFIG_'))
     assert required<=set(cfg.splitlines())
     v=(p/'kernel.release').read_text().strip()
     suffix,=[q.split('"')[1] for q in required if q.startswith('CONFIG_LOCALVERSION=')]

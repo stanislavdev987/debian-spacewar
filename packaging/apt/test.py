@@ -190,6 +190,39 @@ DPkg::Options {{ "--root={root}"; "--admindir={root}/var/lib/dpkg"; "--log={root
         cmd(guard, "record")
         cmd(guard, "check")
         cmd(guard, "install", data=str(repo / POOL / files[0]) + "\n")
+        # The file: fixture can have a dot-free prefix, unlike real GitHub Pages.
+        # Check the production prefix against the exact same signed metadata.
+        native = runpy.run_path(str(DIR / "apt-guard"))
+        prefix_gh, update = native["PREFIX"], native["update"]
+        client = t / "pages-client"
+        lists = client / "var/lib/apt/lists"
+        lists.mkdir(parents=True)
+        key_gh = client / "etc/apt/keyrings/spacewar.asc"
+        key_gh.parent.mkdir(parents=True)
+        shutil.copyfile(keypath, key_gh)
+        shutil.copyfile(release, lists / (prefix_gh + "InRelease"))
+        update(client, prefix_gh, "record")
+        def install():
+            update(client, prefix_gh, "install", [repo / POOL / files[0]])
+        raw = lists / (prefix_gh + "main_binary-arm64_Packages")
+        xz = raw.with_name(raw.name + ".xz")
+        bad_index = "missing, ambiguous or invalid Spacewar index"
+        negative(install, bad_index)
+        shutil.copyfile(repo / DIST / INDEX / "Packages", raw)
+        install()
+        shutil.copyfile(repo / DIST / INDEX / "Packages.xz", xz)
+        negative(install, bad_index)
+        raw.unlink()
+        install()
+        xz.unlink()
+        raw.symlink_to(repo / DIST / INDEX / "Packages")
+        negative(install, bad_index)
+        raw.unlink()
+        shutil.copyfile(repo / DIST / INDEX / "Packages.xz", raw.with_name(raw.name + ".extra.xz"))
+        negative(install, bad_index)
+        raw.write_bytes(b"changed index")
+        negative(install, "untrusted Packages")
+        print("SPACEWAR_PAGES_INDEX_OK: real hostname, raw/xz; refused missing, duplicate, link, extra and altered lists", flush=True)
     else:
         raise RuntimeError("apt-guard test requires Debian trixie sqv")
     loader = DIR.parent / "boot/spacewar-boot"

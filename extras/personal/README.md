@@ -7,7 +7,7 @@
 Нужен современный Termux с рабочим официальным репозиторием. Выполните в самом Termux, не внутри PRoot:
 
 ```bash
-pkg install python e2fsprogs openssl dpkg coreutils curl zstd
+pkg install python e2fsprogs openssl-tool dpkg coreutils curl zstd
 umask 077
 work="$HOME/spacewar-local"
 mkdir -p "$work/debs"
@@ -17,7 +17,7 @@ python3 extras/personal/prepare.py probe --work "$work"
 
 `probe` создаёт временный RAW ext4, правит его копию через debugfs, дважды проверяет e2fsck, проверяет SHA-512 crypt, владельцев и права, сборку/чтение простого .deb с Zstd и прогон Zstd → RAW. Только случайный тестовый пароль; реальный ввод не требуется. После проверки временная копия удаляется. Успех `probe` на телефоне подтвердит работу конкретной версии Termux, а не исправность оборудования Nothing. При ошибке не подменяйте команду отладочным системным бинарником Android: сначала проверьте `command -v python3 debugfs e2fsck dpkg-deb openssl zstd`. Для Termux они должны приходить из `$PREFIX/bin`.
 
-Обычный Debian на ноутбуке, сервере или ARM64: пакеты `python3 e2fsprogs openssl dpkg coreutils curl zstd`, без `sudo` на этапе подготовки образа. Права администратора нужны только если требуется установить недостающие программы. Результаты проверялись на Linux x86-64 с e2fsprogs 1.47.2; на физическом Honor прогон не выполнялся. Доступность Termux ARM64 подтверждена рецептами [e2fsprogs](https://github.com/termux/termux-packages/blob/master/packages/e2fsprogs/build.sh), [dpkg](https://github.com/termux/termux-packages/blob/master/packages/dpkg/build.sh), [openssl](https://github.com/termux/termux-packages/blob/master/packages/openssl/build.sh) и [устройством каталогов Termux](https://github.com/termux/termux-packages/wiki/Termux-file-system-layout).
+Обычный Debian на ноутбуке, сервере или ARM64: пакеты `python3 e2fsprogs openssl dpkg coreutils curl zstd`, без `sudo` на этапе подготовки образа. Права администратора нужны только если требуется установить недостающие программы. Результаты проверялись на Linux x86-64 с e2fsprogs 1.47.2; на физическом Honor прогон не выполнялся. Доступность Termux ARM64 подтверждена рецептами [e2fsprogs](https://github.com/termux/termux-packages/blob/master/packages/e2fsprogs/build.sh), [dpkg](https://github.com/termux/termux-packages/blob/master/packages/dpkg/build.sh), [openssl-tool](https://github.com/termux/termux-packages/blob/17e86bdd15d120aa235e9dfe049ad57a95f9284b/packages/openssl/openssl-tool.subpackage.sh) и [устройством каталогов Termux](https://github.com/termux/termux-packages/wiki/Termux-file-system-layout).
 
 Публичные части и манифест можно прочитать из Downloads после предоставления Termux доступа к хранилищу. **Рабочий каталог, TMPDIR и приватный результат — только внутри `$HOME` Termux**, не `~/storage/shared`, `/sdcard` или FAT/exFAT. Для типичного 8 ГиБ RAW оставьте в закрытом каталоге минимум 10 ГиБ свободными, если вход уже скачан. Поток Zstd не создаёт ещё одну несжатую копию, а нулевые блоки хранятся разреженно, где это поддерживает файловая система. Не полагайтесь на экономию места при копировании на другой носитель. На Honor держите Termux активным при подготовке и проверке, иначе MagicOS может остановить процесс. После принудительной остановки незавершённый временный каталог не использовать; для повтора выбрать новый каталог вывода.
 
@@ -43,16 +43,18 @@ done
 ```bash
 rel="$work/release"
 python3 extras/personal/prepare.py make \
-  --parts "$rel" --parts-manifest "$rel/SHA256SUMS.parts" \
+  --parts "$rel" --parts-manifest "$rel/SHA256SUMS" \
   --raw-manifest "$rel/SHA256SUMS.raw" \
   --owner "$work/firmware-a063" --debs "$work/debs" \
-  --out "$work/personal"
+  --out "$work/personal" --grow
 (cd "$work/personal" && sha256sum -c SHA256SUMS.private)
 ```
 
 Замените пару `--parts … --parts-manifest …` на `--raw "$rel/rootfs.img"`, если RAW уже распакован. Помните: само наличие совпавшего SHA не удостоверяет подлинность релиза, manifest должен прийти из доверенного источника.
 
-Необязательные ключи: `--deb` дополнительно сохраняет персональный пакет `spacewar-firmware-local.deb` для учёта в dpkg на будущем Debian, не для установки в Termux. `--grow` добавляет маркер расширения **только для заранее выбранного внутреннего userdata профиля**. Для пробной/USB-подготовки не нужен. Сам скрипт ничего не переносит на разделы телефона и не расширяет разделы.
+Для установки на внутренний UFS оставьте показанный в примере ключ `--grow`: иначе исходной ФС размером 8 ГиБ не хватит для swap на 16 ГиБ. На первом старте служба `spacewar-swap` расширяет только смонтированную ext4 на `userdata`, проверив модель, метку и контроллер UFS. Разметка разделов не изменяется. Если готовите образ для иного размещения, уберите `--grow`.
+
+`--deb` дополнительно сохраняет персональный пакет `spacewar-firmware-local.deb` для учёта в dpkg на будущем Debian, не для установки в Termux. Сам скрипт ничего не переносит на разделы телефона и не расширяет разделы.
 
 Инструмент проверяет последовательность и SHA частей, затем распаковывает их потоком, сверяя полный RAW и размер из суперблока ext4. Для готового RAW он проверяет контрольную сумму при копировании. Перед записью настроек проверяются целостность ФС и маркер проекта. После проверки микропрограмм скрипт сам попросит в обычном терминале дважды задать новый локальный пароль `spacewar`. Не передавайте пароль в командной строке, в чат или как переменную среды.
 

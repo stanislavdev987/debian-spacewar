@@ -79,12 +79,30 @@ test "$(dpkg --print-architecture)" = arm64
 opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/spacewar.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o APT::Update::Error-Mode=any)
 apt-get "${opts[@]}" update
 /usr/lib/spacewar/apt-guard check
+printf "SPACEWAR_INDEX %s\n" /var/lib/apt/lists/*spacewar*binary-arm64_Packages*
 test "$(awk '{print $1}' /var/lib/spacewar/apt/last)" = "$1"
 apt-cache "${opts[@]}" policy spacewar-initramfs | tee /tmp/policy
 grep -Fq 'https://stanislavdev987.github.io/debian-spacewar/apt' /tmp/policy
-mkdir /tmp/spacewar-check
+# APT displays the host-wide -1 alongside a 500 per-package allowlist.
+# Prove the latter selects an upgrade without changing the actual dpkg status.
+python3 -B - <<'PIN'
+from pathlib import Path
+import re
+s=Path('/var/lib/dpkg/status').read_text()
+s,count=re.subn(r'(^Package: spacewar-system\n(?:[^\n]+\n)*?Version: )[^\n]+',r'\g<1>0~ci-probe',s,flags=re.M)
+assert count==1
+Path('/tmp/spacewar-test.status').write_text(s)
+PIN
+apt-get "${opts[@]}" -o Dir::State::status=/tmp/spacewar-test.status -s full-upgrade > /tmp/plan
+grep -F 'Inst spacewar-system [0~ci-probe]' /tmp/plan
+! grep -q '^Remv ' /tmp/plan || exit 1
+echo SPACEWAR_APT_PIN_UPGRADE_OK
+install -d -o _apt -m755 /tmp/spacewar-check
 cd /tmp/spacewar-check
-mapfile -t selection < <(awk -F'  |_' '{print $2 "=" $3}' /tmp/expected-debs)
+# An isolated /dev lacks fd/63: avoid process substitution and fail on empty input.
+awk -F'  |_' '{print $2 "=" $3}' /tmp/expected-debs > /tmp/selection
+mapfile -t selection < /tmp/selection
+test "${#selection[@]}" = 13
 apt-get "${opts[@]}" download "${selection[@]}"
 sha256sum --strict -c /tmp/expected-debs
 printf '%s\n' "$PWD"/*.deb | /usr/lib/spacewar/apt-guard install

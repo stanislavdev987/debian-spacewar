@@ -7,11 +7,12 @@ here=$(cd -- "$(dirname -- "$0")" && pwd)
 [[ $(dpkg --print-architecture) == arm64 ]] || { echo "A native Debian ARM64 build host is required" >&2; exit 1; }
 [[ $# == 1 ]] || { echo "usage: $0 EXISTING_ARTIFACT_DIR" >&2; exit 2; }
 out=$(realpath -- "$1")
-[[ -d "$out" && ! -e "$out/spacewar-bootctrl_0.2.2-3_arm64.deb" ]] || exit 1
-python3 -B - "$here" "$out" <<'PY'
+version=$(python3 -IB "$here/../ci/public.py" --version spacewar-bootctrl)
+[[ -d "$out" && ! -e "$out/spacewar-bootctrl_${version}_arm64.deb" ]] || exit 1
+python3 -B - "$here" "$out" "$version" <<'PY'
 import hashlib,runpy,subprocess,sys,tempfile
 from pathlib import Path
-srcdir=Path(sys.argv[1]);out=Path(sys.argv[2])
+srcdir=Path(sys.argv[1]);out=Path(sys.argv[2]);version=sys.argv[3]
 helper=runpy.run_path(str(srcdir.parent/'ci/test-spacewar-qbootctl.py'))
 with tempfile.TemporaryDirectory(prefix='spacewar-bootctrl-deb-') as tmp:
     t=Path(tmp);src=t/'upstream'
@@ -51,10 +52,10 @@ with tempfile.TemporaryDirectory(prefix='spacewar-bootctrl-deb-') as tmp:
         b'Source: https://github.com/linux-msm/qbootctl\nVersion: 0.2.2 (39a6e6daaf029fb0a083777679a15ea2c18f72de), with local durability patch\nLicense: GPL-3.0-or-later\n\n'
         +common.read_bytes())
     (root/'DEBIAN/control').write_text(
-        'Package: spacewar-bootctrl\nVersion: 0.2.2-3\nArchitecture: arm64\n'
+        f'Package: spacewar-bootctrl\nVersion: {version}\nArchitecture: arm64\n'
         'Maintainer: Debian Spacewar developers <root@localhost>\n'
         'Depends: libc6, python3, systemd, util-linux, fdisk\n'
         'Description: Manually verify and confirm a healthy Spacewar Debian B boot\n'
         ' No automatic board changes, service, upgrade hook or reboot.\n')
-    subprocess.run(['dpkg-deb','--root-owner-group','--build',str(root),str(out/'spacewar-bootctrl_0.2.2-3_arm64.deb')],check=True)
+    subprocess.run(['dpkg-deb','--root-owner-group','--build',str(root),str(out/f'spacewar-bootctrl_{version}_arm64.deb')],check=True)
 PY
