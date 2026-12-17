@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory(prefix='spacewar-bind-test-') as t:
     subprocess.run(['mount','-t','tmpfs','-o','mode=0700,size=2m','tmpfs',pr],check=True)
     done=False
     try:
-        node=v/'.__spacewar_deploy'/'roots'/g;node.mkdir(parents=True,mode=0o755)
+        node=v/'.__spacewar_deploy'/'roots'/g;node.mkdir(parents=True,mode=0o755);node.chmod(0o755)
         (pr/'newroot').mkdir()
         for f in ('home','root','srv'):(v/f).mkdir();(node/f).mkdir()
         (v/'home/saved').write_bytes(b'owner-home')
@@ -25,6 +25,13 @@ with tempfile.TemporaryDirectory(prefix='spacewar-bind-test-') as t:
         (node/'usr').mkdir();(node/'usr/candidate').write_bytes(b'new')
         a=os.open(v,m['READ']);b=os.open(node,m['READ']);d=os.open(pr,m['READ'])
         try:
+            nested=v/'home'/'nested';nested.mkdir()
+            subprocess.run(['mount','-t','tmpfs','-o','size=1m','tmpfs',nested],check=True)
+            try:
+                try:m['assemble'](a,b,d,'newroot')
+                except m['Refused']:pass
+                else:raise AssertionError('recursive shared mount was silently omitted')
+            finally:subprocess.run(['umount',nested],check=True)
             c=m['assemble'](a,b,d,'newroot')
             done=True
             assert os.fstat(c).st_ino==node.stat().st_ino

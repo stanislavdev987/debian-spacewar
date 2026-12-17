@@ -14,7 +14,20 @@ import tempfile
 SHARED={'home','root','srv'}
 EMPTY=SHARED|{'dev','proc','sys','run','tmp'}
 SKIP={'.__spacewar_deploy','.spacewar.swap'}
-LARGE_STATE=('docker','containers','libvirt','machines','portables','postgresql','mysql','redis','flatpak')
+LARGE_STATE=('docker','containers','libvirt','machines','portables','postgresql','mysql','redis')
+# Debian flatpak.postinst invokes `flatpak remote-list --system` to create
+# a repository without any deployments. These are only the names and data
+# created by that operation and libostree's empty repo initialisation.
+FLATPAK_CORE=('repo/objects','repo/refs','repo/refs/heads','repo/refs/remotes',
+              'repo/refs/mirrors','repo/state','repo/extensions','repo/tmp')
+FLATPAK_DIRS={'repo','repo/tmp/cache',*FLATPAK_CORE,
+             # Some installs leave these standard directories empty.
+             'app','runtime','appstream','exports','overrides'}
+FLATPAK_FILES={'.changed','repo/.lock','repo/config'}
+FLATPAK_CONFIG=(
+    b'[core]\nrepo_version=1\nmode=bare-user-only\nmin-free-space-size=500MB\n',
+    b'[core]\nrepo_version=1\nmode=bare-user-only\n',
+)
 HEX='[0-9a-f]{64}'
 
 
@@ -37,6 +50,43 @@ def below(root):
         need(root not in path.parents,'nested/bind mount: '+str(path))
 
 
+def flatpak_scaffold(p,dev):
+    # No remote refs, commits, installed trees, migration state or opaque files.
+    # Never call flatpak on the existing disk just to determine its layout.
+    uid=os.geteuid()
+    found=set()
+    def walk(node,relative):
+        st=node.lstat()
+        need(st.st_dev==dev and st.st_uid==uid and not st.st_mode&0o022,
+             'unexpected Flatpak repository ownership, mount or permissions')
+        if not relative or relative in FLATPAK_DIRS:
+            need(stat.S_ISDIR(st.st_mode),'unknown Flatpak directory type')
+            for entry in node.iterdir():
+                walk(entry,(relative+'/' if relative else '')+entry.name)
+        elif relative in FLATPAK_FILES:
+            limit=1024 if relative=='repo/config' else 0
+            need(stat.S_ISREG(st.st_mode) and st.st_nlink==1 and st.st_size<=limit,
+                 'unexpected Flatpak scaffold file type, link count or size')
+            if relative=='repo/config':
+                fd=os.open(node,os.O_RDONLY|os.O_CLOEXEC|os.O_NOFOLLOW|os.O_NONBLOCK|os.O_NOATIME)
+                with os.fdopen(fd,'rb') as f:
+                    def same(s):
+                        return (s.st_dev,s.st_ino,s.st_size,s.st_ctime_ns)==(
+                            st.st_dev,st.st_ino,st.st_size,st.st_ctime_ns)
+                    need(same(os.fstat(fd)),'Flatpak config changed')
+                    data=f.read(limit+1)
+                    need(same(os.fstat(fd)) and data in FLATPAK_CONFIG,
+                         'non-stock Flatpak repo config, remotes or parent')
+        else:
+            raise ValueError('system Flatpak deployment/cache or unrecognised entry: '+relative)
+        found.add(relative)
+    walk(p,'')
+    if 'repo' in found:
+        need(set(FLATPAK_CORE)|{'repo/config'}<=found,'incomplete Flatpak OSTree scaffold')
+    else:
+        need('.changed' not in found,'Flatpak marker without a repository')
+
+
 def preflight(root):
     dev=directory(root).st_dev
     need(root.is_absolute() and root.resolve(strict=True)==root,'noncanonical source root')
@@ -52,6 +102,9 @@ def preflight(root):
         if os.path.lexists(p):
             directory(p)
             need(not any(p.iterdir()),'separately mutable application data: '+a)
+    flatpak=root/'var/lib/flatpak'
+    if os.path.lexists(flatpak):
+        flatpak_scaffold(flatpak,dev)
     for a in EMPTY:
         if os.path.lexists(root/a): need(directory(root/a).st_dev==dev,'invalid shared or transient path')
 

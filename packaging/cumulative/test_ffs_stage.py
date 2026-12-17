@@ -39,7 +39,7 @@ class Wire(unittest.TestCase):
     def test_allowlist_and_real_stage_packet(self):
         data = b'A'*65536+b'B'*171
         def step(tx, req):
-            self.assertEqual(req(b'getvar:product'), b'OKAYSpacewar')
+            self.assertEqual(req(b'getvar:product'), b'OKAYspacewar-cumulative-receiver')
             self.assertEqual(req(b'getvar:max-download-size'), b'OKAY0x100ab')
             for v in (b'upload', b'flash:boot_a', b'flash:userdata', b'erase:userdata',
                       b'set_active:a',b'reboot',b'oem shell',b'boot',b'getvar:serialno'):
@@ -83,7 +83,7 @@ class Wire(unittest.TestCase):
     def test_command_limit(self):
         def step(tx, req):
             for _ in range(32):
-                self.assertEqual(req(b'getvar:product'),b'OKAYSpacewar')
+                self.assertEqual(req(b'getvar:product'),b'OKAYspacewar-cumulative-receiver')
         self.assertIsInstance(self.run_receiver(b'ABCD',step),ValueError)
 
 if __name__ == '__main__':

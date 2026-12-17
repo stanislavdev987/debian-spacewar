@@ -51,6 +51,16 @@ def opendir(parent,name):
     fd=os.open(name,READ,dir_fd=parent)
     try:yield fd
     finally:os.close(fd)
+def no_submounts(fd):
+    expected=os.readlink('/proc/self/fd/'+str(fd))
+    need(expected.startswith('/') and not expected.endswith(' (deleted)'),'Unknown mounted directory path')
+    expected=expected.rstrip('/')+'/'
+    with open('/proc/self/mountinfo',encoding='ascii') as f:
+        for row in f:
+            at=row.split()[4]
+            path=re.sub(r'\\([0-7]{3})',lambda m:chr(int(m[1],8)),at)
+            need(not path.startswith(expected) or path==expected.rstrip('/'),'Recursive mount under the selected root or its shared data')
+
 def inspect_paths(outer,generation,parent,name):
     origin=identity(outer)
     need(identity(generation)[0]==origin[0] and identity(generation)!=origin and
@@ -59,9 +69,11 @@ def inspect_paths(outer,generation,parent,name):
     need(mount_id(parent)!=mount_id(outer),'Mount destination must be on separate trusted initramfs')
     with opendir(parent,name) as dest:
         need(not os.listdir(dest) and mount_id(dest)==mount_id(parent),'Destination already mounted or non-empty')
+    no_submounts(generation)
     for n in NAMES:
         with opendir(outer,n) as user,opendir(generation,n) as empty:
             need(mount_id(user)==mount_id(outer) and mount_id(empty)==mount_id(generation),'Unexpected shared/staged submount')
+            no_submounts(user);no_submounts(empty)
             need(not os.listdir(empty) and os.fstat(user).st_uid==os.geteuid(),
                  'Staged shared-data location is not an empty placeholder')
 def assemble(outer,generation,parent,name):
