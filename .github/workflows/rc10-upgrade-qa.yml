@@ -1,0 +1,29 @@
+name: 'Exact #10 to combined RC • unsigned isolated upgrade'
+on:
+  push:
+    branches: [integration/rc10-upgrade-qa]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  image-upgrade:
+    if: github.repository == 'stanislavdev987/debian-spacewar' && github.ref == 'refs/heads/integration/rc10-upgrade-qa'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 24
+    env:
+      SPACEWAR_BUILD_ID: '49995545312'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify exact original image and unsigned RC checksummed GitHub artifact, no production permissions
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB extras/network/rc-upgrade/collect.py
+      - name: Prepare public signed baseline proof and authenticate exact package/source bytes
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends kmod zstd cpio qemu-system-arm
+          bash extras/network/rc-upgrade/prepare.sh
+      - name: ARM64 COW full package upgrade and guard checks without access to partitions or network
+        run: bash extras/network/rc-upgrade/qemu-image.sh input-image cache fixture extras/network/rc-upgrade/upgrade.sh
