@@ -8,6 +8,8 @@ q="$PWD/packaging/cumulative"
     $(uname -m) == aarch64 && $EUID != 0 &&
     ! -v GH_TOKEN && ! -v GITHUB_TOKEN && ! -v APT_SIGNING_SUBKEY_B64 ]]
 case "$1" in 9|11) ;; *) exit 64;; esac
+[[ "${SW_QA_SQV_DIR:-}" =~ ^/tmp/sw-cumulative-sqv\.[a-zA-Z0-9]+$ && -x "$SW_QA_SQV_DIR/bin/sqv" ]]
+export PATH="$SW_QA_SQV_DIR/bin:$PATH"
 sudo apt-get -qq update
 sudo apt-get -yq --no-install-recommends install build-essential e2fsprogs util-linux zstd sqv
 d=$(mktemp -d /tmp/sw-cumulative-arm64.XXXXXXXX)
@@ -37,9 +39,14 @@ sudo install -o root -g root -m 0755 "$d/jail-build" "$d/jail"
 truncate -s 20G "$d/working.raw"
 e2fsck -fy "$d/working.raw"
 resize2fs "$d/working.raw"
-sudo unshare --mount --propagation private bash -euo pipefail -s -- "$d" "$q" "$1" <<'ROOT'
-d=$1;q=$2;old=$3
+sudo unshare --mount --propagation private bash -euo pipefail -s -- "$d" "$q" "$1" "$SW_QA_SQV_DIR" <<'ROOT'
+d=$1;q=$2;old=$3;rt=$4
 [[ $(uname -m) == aarch64 && $EUID == 0 && $d =~ ^/tmp/sw-cumulative-arm64\.[a-zA-Z0-9]+$ && -f "$d/working.raw" ]]
+# Install no packages into the runner OS. The pinned interpreter/loader is
+# used only through this test namespace, preserving hardcoded verifier paths.
+[[ $rt =~ ^/tmp/sw-cumulative-sqv\.[a-zA-Z0-9]+$ && $(stat -c %u "$rt/bin/sqv") == 0 ]]
+mount --bind "$rt/bin/sqv" /usr/bin/sqv
+[[ $(/usr/bin/sqv --version) == *1.3.0* ]]
 mount -o loop,nodev,nosuid "$d/working.raw" "$d/old"
 trap 'umount "$d/old"' EXIT
 python3 -IB "$q/qa/native.py" "$d" "$old"
