@@ -4,7 +4,7 @@ set -euo pipefail
 export LC_ALL=C
 q="$PWD/packaging/cumulative/qa"
 [[ ${GITHUB_REPOSITORY:-} == stanislavdev987/debian-spacewar &&
-    ${GITHUB_REF:-} == refs/heads/qa/cumulative-native-12 &&
+    ${GITHUB_REF:-} == refs/heads/qa/abl-commit-native-12 &&
     $(uname -m) == aarch64 && $EUID != 0 &&
     ! -v GH_TOKEN && ! -v GITHUB_TOKEN && ! -v APT_SIGNING_SUBKEY_B64 ]]
 d=$(mktemp -d /tmp/sw-cumulative-sqv.XXXXXXXX)

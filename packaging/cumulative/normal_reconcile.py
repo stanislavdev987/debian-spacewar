@@ -5,12 +5,13 @@ quarantine. Kernel model and actual read-only volume gate belong to caller.
 """
 import os,stat
 from pathlib import Path
-import authorize_transport,carrier,generation as g,activation_file
+import abl_receipt,authorize_transport,carrier,generation as g
 
 def need(ok,msg):
     if not ok:raise ValueError(msg)
 def verify_commit(outer_fd,uuid,normal_bytes,kit_public,kit_fingerprint,descriptor_pin):
     """Trust anchors are supplied only by the authenticated normal runtime."""
+    import activation_file # previous disposable direct-write QA, absent in ABL carriers
     g.key(descriptor_pin,g.HASH)
     st=os.fstat(outer_fd)
     need(stat.S_ISDIR(st.st_mode) and st.st_uid==os.geteuid() and not st.st_mode&0o022,
@@ -57,7 +58,52 @@ def verify_commit(outer_fd,uuid,normal_bytes,kit_public,kit_fingerprint,descript
                      'Ready source rollback proof disagrees')
     return tuple(witness['candidate']),tuple(witness['fallback'])
 
-def attest_held_normal(b_fd,outer_fd,uuid,kit_public,kit_fingerprint,descriptor_pin):
+def verify_abl_commit(outer_fd,uuid,normal_bytes,kit_public,kit_fingerprint,descriptor_pin,*,boot_guid,data_guid):
+    """Match actual B to detached release and durable staging; never accepts a host ACK as readback."""
+    g.key(descriptor_pin,g.HASH)
+    s=os.fstat(outer_fd)
+    need(stat.S_ISDIR(s.st_mode) and s.st_uid==os.geteuid() and not s.st_mode&0o022,
+         'Need held exact outer volume')
+    with g.directory(outer_fd,g.DEPLOY,s.st_dev,s.st_uid,True) as dep:
+        with g.under(dep,('signed-boot-transition',descriptor_pin),s.st_dev,s.st_uid) as a:
+            rd=lambda n,maxsize=8192:g.read(a,n,s.st_dev,s.st_uid,maxsize,0o600)
+            d,sig=rd('descriptor.json'),rd('descriptor.sig',16384)
+            raw=rd('ready.json')
+            witness=g.decode(raw)
+            row=abl_receipt.check(rd('abl-receipt.json',abl_receipt.LIMIT))
+        need(g.digest(d)==descriptor_pin,'No exact signed currently booted B')
+        carrier.detached(d,sig,kit_public,kit_fingerprint)
+        parsed=authorize_transport.validated_descriptor(d,normal_bytes)
+        fields={'format','generation','volume','descriptor_sha256','candidate','fallback','old_boot'}
+        need(witness.keys()==fields and
+             (witness['format'],witness['generation'],witness['volume'],witness['descriptor_sha256'])==
+             ('spacewar-boot-transition-v1',carrier.TARGET_AUTHORITY,uuid,descriptor_pin),
+             'Wrong volume or signed transition witness')
+        need((row['descriptor_sha256'],row['normal_sha256'],row['normal_bytes'],row['normal_medium_sha256'],
+              row['disk_receipt_sha256'],row['ext4_uuid'],row['boot_b_partuuid'],row['userdata_partuuid'],
+              row['old_boot_sha256'],row['candidate'],row['fallback'])==
+             (descriptor_pin,g.digest(normal_bytes),len(normal_bytes),abl_receipt.medium_digest(normal_bytes),
+              g.digest(raw),uuid,boot_guid,data_guid,witness['old_boot'],witness['candidate'][1],witness['fallback'][1]),
+             'Readying receipt, filesystem, GPT or installed carrier changed')
+        sources=[v for v in parsed['sources'] if (v['sha256'],v['number'],v['authority'],v['bytes'])==
+                 (row['old_boot_sha256'],row['source_number'],row['source_authority'],row['old_boot_bytes'])]
+        need(len(sources)==1,'Old B recovery not present in the immutable signed descriptor')
+        with g.directory(dep,'boot-saves',s.st_dev,s.st_uid,True) as backup:
+            old=g.read(backup,row['old_boot_sha256']+'.img',s.st_dev,s.st_uid,20<<20,0o600)
+        need(len(old)==row['old_boot_bytes'] and g.digest(old)==row['old_boot_sha256'] and
+             abl_receipt.medium_digest(old)==row['old_medium_sha256'],'Exact complete old boot backup is unavailable')
+    with g.Selector(outer_fd,uuid,carrier.TARGET_AUTHORITY,carrier.TARGET_ABI) as sel:
+        with sel.layout() as (dep,roots,receipts):
+            pair=sel.pair(dep)
+            for role in ('candidate','fallback'):
+                need(pair[role]==witness[role],'Ready dual roots changed')
+                record,root=sel.receipt(receipts,roots,pair,role,pinned_pid1=pair['pending'])
+                os.close(root)
+                need(record['original_boot_sha256']==row['old_boot_sha256'] and
+                     record['source_authority']==row['source_authority'],'Ready source profile changed')
+    return tuple(witness['candidate']),tuple(witness['fallback'])
+
+def attest_held_normal(b_fd,outer_fd,uuid,kit_public,kit_fingerprint,descriptor_pin,*,boot_guid,data_guid):
     """Read exact installed Android normal V2 on the actual safe held B."""
     import early_media
     import fcntl
@@ -76,14 +122,14 @@ def attest_held_normal(b_fd,outer_fd,uuid,kit_public,kit_fingerprint,descriptor_
     need(type(size) is int and 4*carrier.PAGE<=size<=authorize_transport.NORMAL_LIMIT and size%carrier.PAGE==0,
          'Current B size out of qualified bounds')
     raw=early_media.read_exact(b_fd,0,size)
-    answer=verify_commit(outer_fd,uuid,raw,kit_public,kit_fingerprint,descriptor_pin)
+    answer=verify_abl_commit(outer_fd,uuid,raw,kit_public,kit_fingerprint,descriptor_pin,boot_guid=boot_guid,data_guid=data_guid)
     for offset in range(size,early_media.baseline.B_SIZE,1<<20):
         n=min(1<<20,early_media.baseline.B_SIZE-offset)
         need(early_media.read_exact(b_fd,offset,n)==bytes(n),'Physical B tail was not canonical')
     need(early_media.parts()[1]==bp,'Normal B physical identity changed across readback')
     return answer
 
-def discover_active_receipt(b_fd,outer_fd,uuid,kit_public,kit_fingerprint):
+def discover_active_receipt(b_fd,outer_fd,uuid,kit_public,kit_fingerprint,*,boot_guid,data_guid):
     """Resolve exact signed active normal B without embedding its own digest.
 
     Only the immutable independent signer is pinned in the boot image. A
@@ -125,4 +171,4 @@ def discover_active_receipt(b_fd,outer_fd,uuid,kit_public,kit_fingerprint):
                     authorize_transport.validated_descriptor(d,prefix)
                     found.append(n)
     need(len(found)==1,'No uniquely signed exact currently active B recipe')
-    return found[0],attest_held_normal(b_fd,outer_fd,uuid,kit_public,kit_fingerprint,found[0])
+    return found[0],attest_held_normal(b_fd,outer_fd,uuid,kit_public,kit_fingerprint,found[0],boot_guid=boot_guid,data_guid=data_guid)

@@ -1,7 +1,7 @@
 """Closed production controller up through the sealed dual-root/boot proof.
 
-No boot-sector write implementation lives here. A separately qualified media
-transaction may request the exact signed B lease after the ready proof.
+No boot-sector write implementation lives here. The exact signed Android
+carrier may only be committed by the authorized host in the original ABL.
 """
 import contextlib,os,time
 from pathlib import Path
@@ -34,7 +34,7 @@ def prepare_qualified(bundle):
     """Real approved code up to readiness; never auto-write B or reboot.
 
     Hardware PMIC and Device role are real and forcibly unavailable in lab.
-    Completion still requires independently qualified direct-I/O transaction.
+    The host must independently observe the exact original ABL before writing.
     """
     early_media.ident_boot_environment('stage')
     if type(bundle) is not early_controller.Admitted:raise ValueError('Signed functional transfer must complete first')

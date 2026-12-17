@@ -1,0 +1,42 @@
+name: Spacewar • ABL-only cumulative native ARM64 QA
+on:
+  push:
+    branches: [qa/abl-commit-native-12]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  disposable-clone:
+    if: github.repository == 'stanislavdev987/debian-spacewar' && github.ref == 'refs/heads/qa/abl-commit-native-12'
+    strategy:
+      fail-fast: false
+      matrix:
+        older: ['9', '11']
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify exact Debian Trixie signature runtime before fetching large images
+        run: bash packaging/cumulative/qa/early-sqv.sh
+      - name: Unit and genuine disposable mount checks before download
+        run: |
+          umask 077
+          /usr/bin/python3 -IB packaging/cumulative/test_generation.py
+          (cd packaging/cumulative && /usr/bin/python3 -B -m unittest -v test_ffs_stage test_install_status test_abl_wire)
+          sudo unshare --mount --propagation private env SPACEWAR_DISPOSABLE_NAMESPACE=yes /usr/bin/python3 -IB packaging/cumulative/test_mount_generation.py
+          sudo /usr/bin/python3 -IB packaging/cumulative/test_offline_control.py
+          /usr/bin/python3 -B packaging/cumulative/test_prepare_durability.py
+          d=$(mktemp -d /tmp/sw-private-jail.XXXXXXXX)
+          trap 'sudo rm -rf -- "$d"' EXIT
+          mkdir -m 0755 "$d/root" "$d/root/"{dev,proc,sys,run,tmp}
+          sudo chown root:root "$d/root" "$d/root/"{dev,proc,sys,run,tmp}
+          cc -O2 -Wall -Wextra -Wconversion -Werror -o "$d/test" packaging/cumulative/qa/test-jail-runtime.c
+          sudo unshare --mount --propagation private "$d/test" "$d/root"
+      - name: Read public exact historical source artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB packaging/cumulative/qa/fetch_old.py ${{ matrix.older }}
+      - name: Verify official target and prove actual APT isolated clone on disposable ext4
+        run: bash packaging/cumulative/qa/native.sh ${{ matrix.older }}

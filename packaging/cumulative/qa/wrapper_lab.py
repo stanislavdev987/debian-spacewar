@@ -28,10 +28,10 @@ NORMAL_NOT_NEEDED={'email','tarfile','zipfile','quopri','calendar','pprint','que
 EXT={'_bisect','_blake2','_bz2','_ctypes','_heapq','_lzma','_md5','_opcode','_posixsubprocess','_random',
      '_sha1','_sha2','_sha3','_socket','_struct','_uuid','array','binascii','fcntl','math','mmap','select',
      'zlib','_datetime','_decimal','unicodedata'}
-NORMAL_CODE=('production_entry.py','carrier.py','normal_shim.py','normal_reconcile.py','authorize_transport.py','activation_file.py','early_media.py','early_power.py','generation.py','baseline.py','source-profiles.json','mount_generation.py','runtime_layout.py')
-STAGE_CODE=('carrier.py','authorize_transport.py','activation_file.py','early_media.py','early_power.py','ffs_stage.py',
+NORMAL_CODE=('production_entry.py','carrier.py','normal_shim.py','normal_reconcile.py','authorize_transport.py','abl_receipt.py','early_media.py','early_power.py','generation.py','baseline.py','source-profiles.json','mount_generation.py','runtime_layout.py')
+STAGE_CODE=('carrier.py','authorize_transport.py','abl_receipt.py','early_media.py','early_power.py','ffs_stage.py',
             'generation.py','baseline.py','source-profiles.json','mount_generation.py','runtime_layout.py',
-            'offline_install.py','early_controller.py','install_status.py','production_entry.py','persistent_policy.py','stage_ready.py','physical_activation.py','block_lease.py','payload.py','prepare_generations.py','stage.py','usb_device.py')
+            'offline_install.py','early_controller.py','install_status.py','production_entry.py','persistent_policy.py','stage_ready.py','stage_for_abl.py','payload.py','prepare_generations.py','stage.py','usb_device.py')
 # LAB and PRODUCTION are deliberately not interchangeable. No program below
 # reads process input or calls a hardware adapter from the generated PID1.
 LAB_INIT=(b'#!/bin/busybox sh\n'
@@ -112,12 +112,16 @@ def build_initrd(root,modules,original,kit,role,jail,verifier,challenge,config=N
             binary('usr/bin/'+name,data(root,match))
     for n in (STAGE_CODE if role=='stage' else NORMAL_CODE):
         add('usr/lib/spacewar-cumulative/'+n,(C/n).read_bytes(),0o100644)
+    # Ed25519 state is local and short-lived. Use the pinned Debian
+    # libhogweed from this exact verified ARM64 root, not a local crypto module.
+    lib='usr/lib/aarch64-linux-gnu/libhogweed.so.6'
+    binary(lib,data(root,lib))
     # Resolve the actual ARM64 ELF DT_NEEDED closure using the verified parent
     # RAW packages; do not populate any host /lib or account credentials.
     import tempfile
     with tempfile.TemporaryDirectory(prefix='sw-inspect-elf-') as t:
         q=Path(t)/'elf'
-        pos=0;seen=set()
+        pos=0;seen={'libhogweed.so.6'}
         while pos<len(elf):
             n,b=elf[pos];pos+=1
             q.write_bytes(b)
@@ -141,9 +145,9 @@ def build_initrd(root,modules,original,kit,role,jail,verifier,challenge,config=N
         probe=("import sys;sys.path.insert(0,'/usr/lib/spacewar-cumulative');"
                "import carrier,generation,mount_generation,runtime_layout,hashlib,uuid,array,mmap;assert hashlib.sha256(b'a').hexdigest()=='ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb';")
         if role=='stage':
-            probe+="import early_controller,authorize_transport,activation_file,physical_activation,stage_ready,production_entry;print('SPACEWAR_ARM64_STAGE_BUNDLED_PYTHON_OK')"
-        else:probe+="import normal_shim,normal_reconcile,production_entry;print('SPACEWAR_ARM64_NORMAL_BUNDLED_PYTHON_OK')"
-        chosen='permanent_activation' if role=='stage' else 'boot_normal'
+            probe+="import early_controller,authorize_transport,abl_receipt,stage_for_abl,stage_ready,production_entry;print('SPACEWAR_ARM64_STAGE_BUNDLED_PYTHON_OK')"
+        else:probe+="import normal_shim,normal_reconcile,production_entry,abl_receipt;print('SPACEWAR_ARM64_NORMAL_BUNDLED_PYTHON_OK')"
+        chosen='stage_for_fastboot' if role=='stage' else 'boot_normal'
         metadata_absence=("import sys;sys.path.insert(0,'/usr/lib/spacewar-cumulative')\n"
                           "from production_entry import "+chosen+"\n"
                           "try:\n "+chosen+"()\n"
@@ -151,6 +155,7 @@ def build_initrd(root,modules,original,kit,role,jail,verifier,challenge,config=N
                           " assert str(e)=='Only qualified A063 early PID1 with exact ARM64 kernel'\n"
                           " print('SPACEWAR_ACTUAL_PRODUCTION_ENTRY_REFUSED_MISSING_PHYSICAL_METADATA')\n"
                           "else:\n raise AssertionError('Production hardware gates unexpectedly opened')\n")
+        probe+="a=abl_receipt.fresh_session();assert abl_receipt.verify_ed25519(bytes.fromhex(a.public),b'x',bytes.fromhex(a.sign(b'x')));"
         sp=subprocess.run(['/usr/sbin/chroot',d,'/usr/bin/'+PY,'-ISB','-c',probe],
               env=READ_ENV,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=30)
         if sp.returncode:

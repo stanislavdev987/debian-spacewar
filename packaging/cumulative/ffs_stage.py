@@ -13,6 +13,26 @@ VERBS = {
     b'getvar:is-userspace': b'OKAYyes',
 }
 DOWNLOAD = re.compile(rb'download:([0-9a-fA-F]{8})\Z')
+NONCE = re.compile(rb'[a-f0-9]{32}\Z')
+PUBLIC = re.compile(rb'[a-f0-9]{64}\Z')
+CHALLENGE = re.compile(rb'getvar:spacewar-challenge:([a-f0-9]{32})\Z')
+KEY_VARS = (b'getvar:spacewar-session-key-1',b'getvar:spacewar-session-key-2')
+EPOCH_VAR = b'getvar:spacewar-epoch'
+
+
+def session_wire(session):
+    """Accept only the public key and epoch, not the signing object."""
+    if session is None:
+        return None
+    if (type(session) is not tuple or len(session) != 2 or
+        any(type(s) is not str for s in session)):
+        raise ValueError('invalid public session contract')
+    pub, epoch = (s.encode('ascii') for s in session)
+    if not (PUBLIC.fullmatch(pub) and NONCE.fullmatch(epoch)):
+        raise ValueError('invalid public session identity')
+    return pub, epoch
+
+
 SEALS = (fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_GROW |
          fcntl.F_SEAL_WRITE | fcntl.F_SEAL_SEAL)
 
@@ -81,7 +101,7 @@ def _reply(fd, data, end):
             continue
 
 
-def receive(ep_out, ep_in, *, expected_sha256, length, timeout_s=180):
+def receive(ep_out, ep_in, *, expected_sha256, length, timeout_s=180, session=None):
     """Return sealed anonymous RAM fd ONLY after exact SHA+length match.
 
     Control is strictly read-only getvar plus the same single termux-fastboot
@@ -94,6 +114,8 @@ def receive(ep_out, ep_in, *, expected_sha256, length, timeout_s=180):
         raise ValueError('unapproved size')
     if not 0 < timeout_s <= 300:
         raise ValueError('duration outside limit')
+    public = session_wire(session)
+    nonce = None
     end = time.monotonic() + timeout_s
     # Argument FDs are private endpoint copies, never sockets from the Internet.
     os.set_blocking(ep_out, False)
@@ -108,6 +130,26 @@ def receive(ep_out, ep_in, *, expected_sha256, length, timeout_s=180):
         if cmd == b'getvar:max-download-size':
             _reply(ep_in, ('OKAY0x%x' % length).encode('ascii'), end)
             continue
+        if public is not None:
+            challenge = CHALLENGE.fullmatch(cmd)
+            if challenge:
+                offered = challenge[1]
+                if nonce is not None and not hmac.compare_digest(nonce, offered):
+                    _reply(ep_in, b'FAILdifferent challenge', end)
+                else:
+                    nonce = offered
+                    _reply(ep_in, b'OKAY' + nonce, end)
+                continue
+            if cmd == EPOCH_VAR:
+                _reply(ep_in, b'OKAY' + public[1], end)
+                continue
+            if cmd in KEY_VARS:
+                pos = KEY_VARS.index(cmd) * 32
+                _reply(ep_in, b'OKAY' + public[0][pos:pos+32], end)
+                continue
+            if want and nonce is None:
+                _reply(ep_in, b'FAILchallenge required', end)
+                continue
         if not want:
             _reply(ep_in, b'FAILunsupported command', end)
             continue
@@ -140,7 +182,7 @@ def receive(ep_out, ep_in, *, expected_sha256, length, timeout_s=180):
         except BaseException:
             os.close(fd)
             raise
-        return fd
+        return fd if public is None else (fd,nonce.decode('ascii'))
     raise ValueError('too many USB requests')
 
 class TransportCleanupError(RuntimeError):
@@ -165,7 +207,7 @@ def _valid_staged(fd, length, expected_sha256, end):
         raise ValueError('staged SHA-256 mismatch')
 
 
-def supervised_receive(ep_out, ep_in, *, expected_sha256, length, timeout_s=180):
+def supervised_receive(ep_out, ep_in, *, expected_sha256, length, timeout_s=180, session=None):
     """Hard deadline with private Unix FD passing. Early single-threaded caller.
 
     FunctionFS bulk endpoint file_operations do not implement poll and synchronous
@@ -177,6 +219,7 @@ def supervised_receive(ep_out, ep_in, *, expected_sha256, length, timeout_s=180)
         type(length) is not int or not 0 < length <= HARD_CAP or
         not 0 < timeout_s <= 300):
         raise ValueError('incorrect import contract')
+    public = session_wire(session)
     # Never return both endpoint FDs and the payload to a worker on a write path.
     sender, receiver = socket.socketpair(type=socket.SOCK_SEQPACKET)
     with sender, receiver:
@@ -193,10 +236,12 @@ def supervised_receive(ep_out, ep_in, *, expected_sha256, length, timeout_s=180)
                     except OSError:
                         pass
             try:
-                fd=receive(ep_out,ep_in,expected_sha256=expected_sha256,
-                           length=length,timeout_s=timeout_s)
+                kwargs={} if public is None else {'session':session}
+                result=receive(ep_out,ep_in,expected_sha256=expected_sha256,
+                               length=length,timeout_s=timeout_s,**kwargs)
+                fd,rec = (result,b'S') if public is None else (result[0],b'S'+result[1].encode('ascii'))
                 try:
-                    sender.sendmsg([b'S'],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,
+                    sender.sendmsg([rec],[(socket.SOL_SOCKET,socket.SCM_RIGHTS,
                                              array.array('i',[fd]))])
                 finally:
                     os.close(fd)
@@ -214,13 +259,15 @@ def supervised_receive(ep_out, ep_in, *, expected_sha256, length, timeout_s=180)
             pfd=os.pidfd_open(pid)
             _poll(receiver.fileno(),select.POLLIN,end)
             packet, ancillary, flags, _=receiver.recvmsg(
-                1,socket.CMSG_SPACE(4),socket.MSG_CMSG_CLOEXEC)
+                1 if public is None else 33,socket.CMSG_SPACE(4),socket.MSG_CMSG_CLOEXEC)
             for level, typ, data in ancillary:
                 if level==socket.SOL_SOCKET and typ==socket.SCM_RIGHTS:
                     a=array.array('i')
                     a.frombytes(data[:len(data)-len(data)%a.itemsize])
                     got.extend(a)
-            if (packet != b'S' or flags & (socket.MSG_CTRUNC|socket.MSG_TRUNC) or
+            valid = packet==b'S' if public is None else (
+                packet[:1]==b'S' and bool(NONCE.fullmatch(packet[1:])))
+            if (not valid or flags & (socket.MSG_CTRUNC|socket.MSG_TRUNC) or
                 len(got) != 1):
                 raise ValueError('USB worker did not produce a sealed staged file')
             _valid_staged(got[0],length,expected_sha256,end)
@@ -231,7 +278,8 @@ def supervised_receive(ep_out, ep_in, *, expected_sha256, length, timeout_s=180)
             worker_exited=True
             if os.waitstatus_to_exitcode(status) != 0:
                 raise ValueError('USB worker failed')
-            return got.pop()
+            fd=got.pop()
+            return fd if public is None else (fd,packet[1:].decode('ascii'))
         finally:
             for fd in got:
                 os.close(fd)

@@ -36,7 +36,7 @@ def full_runtime(rd):
 
 def launcher(role):
     need(role in {'normal','stage'},'Unknown exact role')
-    entry='boot_normal' if role=='normal' else 'permanent_activation'
+    entry='boot_normal' if role=='normal' else 'stage_for_fastboot'
     # Early exec never opens an interactive shell. A stage result can only
     # be delivered by the verified read-only status sideband; no reboot.
     py=("import sys,time\n"
@@ -67,11 +67,15 @@ def materialize(role,rd,key,config):
            'usr/bin/e2fsck','usr/bin/blkid','usr/lib/spacewar-cumulative/production_entry.py'}
     if role=='stage':
         scope.update({'etc/spacewar-apt-release-key.asc','usr/libexec/spacewar-dpkg-jail',
-                      'usr/lib/spacewar-cumulative/physical_activation.py',
+                      'usr/lib/spacewar-cumulative/stage_for_abl.py',
+                      'usr/lib/spacewar-cumulative/abl_receipt.py',
                       'usr/lib/spacewar-cumulative/install_status.py'})
     else:
         scope.update({'usr/lib/spacewar-cumulative/normal_reconcile.py','usr/lib/spacewar-cumulative/normal_shim.py'})
     need(scope<=rows.keys(),'Required exact role runtime tools missing')
+    need(not any('spacewar-cumulative/'+x in n for n in rows for x in
+                 ('physical_activation.py','activation_file.py','block_lease.py')),
+         'Direct B writer must not be in ABL-assisted carriers')
     rows.pop('etc/spacewar-lab-not-for-device',None)
     rows['init']=(0o100755,launcher(role))
     fix_config(rows,key,'spacewar-'+role+'.json',config)

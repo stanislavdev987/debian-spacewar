@@ -1,21 +1,17 @@
-"""A063-only persistent B lease policy.
+"""A063-only staging/data-volume policy; no boot writer.
 
-This source is not a device command and is not installed in main. It grants
-only a short, specific held B descriptor to the separately reviewed direct
-I/O transaction engine. It never writes by itself, accepts no device path or
+This source admits only the existing ext4 filesystem and validates original B
+using exclusively read-only device descriptors. It accepts no device path or
 fixture variable, does not alter slots or protected partitions, and has no
-application script entry point. No physical qualification is implied.
+application entry point.
 """
 from __future__ import annotations
-import contextlib, dataclasses, fcntl, os, stat, subprocess, time
+import contextlib, dataclasses, os, stat, subprocess, time
 from pathlib import Path
 import authorize_transport as auth
 import baseline,carrier,early_controller,early_media,early_power
 import generation as g
 
-BLKGETSIZE64=0x80081272
-BLKSSZGET=0x1268
-BLKPBSZGET=0x127b
 MAX_POWER_AGE=12.0
 READ_MOUNT='/run/spacewar-private-source'
 WRITE_MOUNT='/run/spacewar-staging-outer'
@@ -42,8 +38,6 @@ def inode(fd,*,block=False):
     s=os.fstat(fd)
     need(stat.S_ISBLK(s.st_mode) if block else stat.S_ISDIR(s.st_mode),'wrong leased object type')
     return (s.st_dev,s.st_ino,s.st_rdev)
-def ints(fd,request,n):
-    return int.from_bytes(fcntl.ioctl(fd,request,bytes(n)),'little')
 def read_kernel_birth(fd):
     info=Path('/proc/self/mountinfo').read_text().splitlines()
     location=os.readlink('/proc/self/fd/'+str(fd))
@@ -107,9 +101,7 @@ def qualify(bundle,outer):
     ud,b=early_media.parts()
     data_dev=read_kernel_birth(outer)
     need(data_dev==ud.rdev,'Opened volume does not match authoritative UFS userdata')
-    # Read-only descriptor is released before acquiring any exclusive direct
-    # writer; the eventual direct transaction rereads the whole medium on
-    # that same exclusive writer before performing a single write.
+    # Boot admission and subsequent re-attestation remain read-only.
     fd=early_media.open_ro(b)
     try:
         part_uuid,_=early_media.gpt_uuid(fd,'boot_b')
@@ -135,37 +127,6 @@ def qualify(bundle,outer):
 def payload_generation():
     import payload
     return payload.GEN
-@contextlib.contextmanager
-def exclusive_boot_b(identity,outer,descriptor):
-    """Narrow direct-I/O FD acquire only. A trusted writer must attest again.
-
-    No environment, relative device paths, write, format, erase, reboot or A.
-    """
-    early_media.ident_boot_environment('stage')
-    need(type(identity) is Identity and inode(outer)==identity.outer_inode and
-         early_media.parts()==(identity.userdata,identity.boot) and
-         read_kernel_birth(outer)==identity.userdata.rdev,
-         'Live exact UFS/root lease changed')
-    early_media.no_aliases(identity.boot)
-    check_bound_power(recheck_power(identity.source_sha256),identity)
-    path=Path('/dev')/identity.boot.node
-    flags=os.O_RDWR|os.O_EXCL|os.O_DIRECT|os.O_CLOEXEC|os.O_NOFOLLOW|os.O_NONBLOCK
-    fd=os.open(path,flags)
-    try:
-        need(inode(fd,block=True)==identity.media_inode and os.fstat(fd).st_rdev==identity.boot.rdev and
-             early_media.parts()==(identity.userdata,identity.boot) and
-             ints(fd,BLKGETSIZE64,8)==baseline.B_SIZE and ints(fd,BLKSSZGET,4)==4096 and
-             ints(fd,BLKPBSZGET,4)==4096 and flags&os.O_DIRECT,
-             'Exact 96MiB 4KiB exclusive B descriptor refused')
-        need(carrier.h(descriptor)==identity.descriptor_sha256,'Wrong signed activation scope')
-        d=g.decode(descriptor)
-        c,f,origin=check_pair(outer,identity.ext4_uuid,d)
-        need((c,f,origin)==(identity.candidate,identity.fallback,identity.source_sha256),
-             'Prepared roots changed across lease')
-        check_bound_power(recheck_power(identity.source_sha256),identity)
-        yield fd
-    finally:os.close(fd)
-
 @contextlib.contextmanager
 def coherent_staging_volume(bundle):
     """Explicit, exact verified-A063 filesystem mount; never formats or resizes."""

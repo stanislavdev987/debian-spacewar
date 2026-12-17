@@ -73,46 +73,77 @@ def receive_full(work,root,cap,ram,verified,actual_key,old):
         msg=auth.receive(actual,cfg,signer.pub,actual_key,ram,required_purpose='lab')
     finally:os.close(actual)
     assert msg.normal==normal and len(list(msg.packages.glob('*.deb')))==13 and msg.descriptor==auth.descriptor(normal)
+    shutil.rmtree(msg.packages)
+    # Verify actual production-shaped bytes from independent disposable key;
+    # release control was independently refused above, so cannot publish.
+    release_cfg=auth.configure(release_wire,signer.fpr,signer.pub,original,purpose='production')
+    actual=auth.sealed(release_wire)
+    try:msg=auth.receive(actual,release_cfg,signer.pub,actual_key,ram)
+    finally:os.close(actual)
+    assert msg.normal==release_b and len(list(msg.packages.glob('*.deb')))==13 and msg.descriptor==recipe
     print('SPACEWAR_REAL_SIGNED_WHOLE_CARRIER_TO_PACKAGE_DEPOSIT_OK',flush=True)
     return msg,signer.pub,signer.fpr
 
 def activate_copy(work,outer_fd,volume,old,bundle,prepared):
+    """Emulate HOST ABL commit on isolated loop B, not the removed PID1 writer."""
     verified,key,fpr=bundle
-    import normal_reconcile
-    import block_lease as block
+    import abl_receipt as ar,baseline,generation as g,normal_reconcile
     sys.path.insert(0,str(Path(__file__).resolve().parents[3]/'boot'))
     from test_block_lease import Disposable,EDGE
     assert work.parent==Path('/tmp') and work.name.startswith('sw-cumulative-arm64.')
     assert prepared['status']=='prepared-not-activated'
-    store_boot_proof(work/'old',prepared,verified)
-    p=work/'separate-disposable-gpt';p.mkdir(mode=0o700)
+    proof=store_boot_proof(work/'old',prepared,verified)
     src=hashlib.sha256(old).hexdigest()
+    profile,=[r for r in baseline.catalog() if r['boot_sha256']==src]
+    sess=ar.fresh_session()
+    bg,dg=EDGE['boot_b'][3],EDGE['userdata'][3]
+    assert (work/'old'/g.DEPLOY/'boot-saves'/(src+'.img')).read_bytes()==old
+    old_medium=ar.medium_digest(old)
+    new_medium=ar.medium_digest(verified.normal)
+    raw=ar.sign(sess,dict(nonce='1a'*16,authority=carrier.TARGET_AUTHORITY,abi=carrier.TARGET_ABI,
+        old_boot_sha256=src,old_boot_bytes=len(old),old_medium_sha256=old_medium,
+        source_number=profile['number'],source_authority=profile['signed_manifest_sha256'],
+        descriptor_sha256=verified.descriptor_sha256,normal_sha256=g.digest(verified.normal),
+        normal_bytes=len(verified.normal),normal_medium_sha256=new_medium,boot_b_partuuid=bg,userdata_partuuid=dg,
+        ext4_uuid=volume,candidate=prepared['candidate'][1],fallback=prepared['fallback'][1],
+        disk_receipt_sha256=g.digest((proof/'ready.json').read_bytes()),bootloader_serial_sha256=ar.loader_digest(
+        'androidboot.serialno=fixture-abl')))
+    with open_directory(proof) as d:ar.write_last(d,raw)
+    assert ar.check(raw,nonce='1a'*16,epoch=sess.epoch,key=sess.public)['normal_sha256']==g.digest(verified.normal)
+    p=work/'separate-disposable-gpt';p.mkdir(mode=0o700)
+    assert verified.normal[0:8]==b'ANDROID!'
     with Disposable(p/'disk.raw',old,logical=4096) as disk:
-        with disk.parent() as parent,disk.part(2) as bf:
-            scope=block.inspect(bf,parent,writing=False)
-        assert scope.logical==scope.physical==4096 and scope.boot_b_guid==EDGE['boot_b'][3]
-        binding=a.Binding(a.MODEL,'b',volume,EDGE['userdata'][3],scope.boot_b_guid,scope.gpt_sha256)
-        writes=0
-        def writer(signed,pin):
-            nonlocal writes
-            assert signed==binding.checked() and pin==verified.descriptor_sha256
-            writes+=1
-            return disk.part(2,write=True)
-        def admission():
-            return a.Admission(binding,verified.signed_payload_sha256,src,a.identity(outer_fd),True,True,True)
-        lease=block.BlockLease(scope,disk.parent,lambda:disk.part(2),writer,lambda p:p==scope,admission)
-        worker=block.BlockActivation(verified.descriptor,verified.descriptor_sha256,payload.I_HASH,payload.ABI,
-                                 verified.signed_payload_sha256,verified.normal,lease)
-        worker.apply(outer_fd)
-        assert writes==1
-        worker.apply(outer_fd)
-        assert writes==1
-        with lease.reader() as fd:
-            row,dig,_=a._medium_observe(fd,[{'sha256':carrier.h(verified.normal),'bytes':len(verified.normal)}],io=lease.io)
-        assert row is not None and dig==a.medium_digest(verified.normal) and disk.protected()==disk.before
-        backup=work/'old'/'.__spacewar_deploy/activation-b-v1/old.img'
-        assert backup.read_bytes()==old
-        ready=normal_reconcile.verify_commit(outer_fd,volume,verified.normal,key,fpr,verified.descriptor_sha256)
+        import block_lease as block
+        with disk.parent() as parent,disk.part(2) as fd:
+            scope=block.inspect(fd,parent,writing=False)
+        io=block.BlockIO(scope,disk.parent,lambda x:x==scope)
+        with disk.part(2) as fd,io.enter(fd,False):
+            lookup,found,_=a._medium_observe(fd,[{'sha256':src,'bytes':len(old)}],io=io)
+            assert lookup is not None and found==old_medium and disk.protected()==disk.before
+        for wrong in ((verified.normal,'00000000-0000-0000-0000-000000000033'),(old,bg)):
+            data,guid=wrong
+            try:normal_reconcile.verify_abl_commit(outer_fd,volume,data,key,fpr,verified.descriptor_sha256,
+                                                   boot_guid=guid,data_guid=dg)
+            except ValueError:pass
+            else:raise AssertionError('Refused incorrect ABL result admitted')
+        # Separate explicit FIXTURE behind actual loop-backed 4K GPT. No
+        # production device or raw writer API is invoked by the stage side.
+        with disk.part(2,write=True) as medium,io.enter(medium,True):
+            image=verified.normal+bytes(a.SIZE-len(verified.normal))
+            for offset in range(0,len(image),block.MAXCHUNK):
+                data=image[offset:offset+block.MAXCHUNK]
+                assert io.write(medium,data,offset)==len(data)
+            os.fsync(medium)
+        with disk.part(2) as fd,io.enter(fd,False):
+            row,dig,current=a._medium_observe(fd,[{'sha256':g.digest(verified.normal),'bytes':len(verified.normal)}],io=io)
+        assert row is not None and dig==new_medium and current==verified.normal and disk.protected()==disk.before
+        ready=normal_reconcile.verify_abl_commit(outer_fd,volume,current,key,fpr,verified.descriptor_sha256,
+                                                 boot_guid=bg,data_guid=dg)
         assert ready==(tuple(prepared['candidate']),tuple(prepared['fallback']))
-        print('SPACEWAR_NORMAL_AUTHENTICATED_READY_CARRIER_READONLY_RECONCILE_OK',flush=True)
-        print('SPACEWAR_REAL_SIGNED_NORMAL_WRAPPER_AND_FULL_LEDGER_DIRECT_GPT_BLOCK_B_OK',flush=True)
+        print('SPACEWAR_ABL_STAGING_SIGNATURE_SEPARATE_FROM_DISPOSABLE_B_COMMIT_OK',flush=True)
+
+@contextlib.contextmanager
+def open_directory(path):
+    d=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_DIRECTORY|os.O_CLOEXEC)
+    try:yield d
+    finally:os.close(d)

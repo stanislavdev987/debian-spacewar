@@ -16,30 +16,22 @@ def normal_config(key,fingerprint):
     return g.canonical(dict(format=NORMAL_CFG,abi=carrier.TARGET_ABI,authority=carrier.TARGET_AUTHORITY,
                             purpose='production',signer=fingerprint,key_sha256=carrier.h(key)))
 
-def permanent_activation():
-    """Runs only authenticated production staging with no automatic reboot.
-
-    A real protected B transaction is deliberately absent from lab drivers.
-    After exact uncached readback this returns a durable result, never sets
-    active slot, writes a companion partition or marks boot successful.
-    """
+def stage_for_fastboot():
+    """Stage verified ext4 files and release intent; only Honor can commit B."""
     early_media.ident_boot_environment('stage')
-    import early_controller,physical_activation,stage_ready
+    import abl_receipt
+    import early_controller,stage_for_abl,stage_ready
+    lineage=abl_receipt.loader_digest(early_media.sysread(Path('/proc/cmdline'),4096))
     with early_controller.authenticated_transport() as (bundle,notify):
         if bundle.qualified_original['number']==12:
             stage_ready.verify_installed_current_without_writes(bundle)
             notify.finish('already-current-no-write')
             return dict(status='already-current-no-write',source=12,desktop_validated=False)
         with stage_ready.prepare_qualified(bundle) as (ready,binding,holder,proof,memo):
-            need(proof.is_dir() and ready['status']=='prepared-not-activated','No actual durable ready proof')
-            driver=physical_activation.bind(binding,holder,memo)
-            result=driver.apply(holder)
-        if result not in {'verified-not-accepted','already-current-no-write'}:
-            notify.finish('refused')
-            raise ValueError('Persistent B did not verify; no automatic action')
-        notify.finish(result)
-        return dict(status=result,source=binding.source_number,descriptor=binding.descriptor_sha256,
-                    candidate=binding.candidate,fallback=binding.fallback)
+            result=stage_for_abl.save(bundle,ready,binding,holder,proof,memo,lineage)
+        stage_for_abl.after_clean_unmount(binding,bundle,result)
+        notify.publish(result)
+        return dict(status=abl_receipt.OUTCOME,source=binding.source_number,descriptor=binding.descriptor_sha256)
 
 def mount_control(fd,path,opts):
     subprocess.run(['/bin/busybox','mount','-n','-t','ext4','-o',opts,'/proc/self/fd/'+str(fd),str(path)],pass_fds=(fd,),
@@ -94,7 +86,7 @@ def boot_normal():
         early_power_info=Path('/proc/self/mountinfo').read_text()
         import early_power
         early_power.verify_mountinfo(early_power_info,str(rootdir),up.rdev)
-        canonical,targets=normal_reconcile.discover_active_receipt(bf,outerfd,uuid,key,signer)
+        canonical,targets=normal_reconcile.discover_active_receipt(bf,outerfd,uuid,key,signer,boot_guid=b_uuid,data_guid=u_uuid)
         os.close(outerfd);outerfd=None
         detach(rootdir,up);mounted=False
         need(early_media.parts()==(up,bp) and early_media.geometry(mfd,up)==old and
@@ -103,7 +95,7 @@ def boot_normal():
         mount_control(mfd,rootdir,'rw,nodev,errors=remount-ro');mounted=True
         outerfd=os.open(rootdir,early_media.READ|os.O_DIRECTORY)
         need(os.fstat(outerfd).st_dev==up.rdev and
-             normal_reconcile.attest_held_normal(bf,outerfd,uuid,key,signer,canonical)==targets,
+             normal_reconcile.attest_held_normal(bf,outerfd,uuid,key,signer,canonical,boot_guid=b_uuid,data_guid=u_uuid)==targets,
              'Signed prepared generation changed on remount')
         os.close(bf);bf=None
         os.close(mfd);mfd=None

@@ -4,7 +4,7 @@ umask 077
 export LC_ALL=C
 q="$PWD/packaging/cumulative"
 [[ ${GITHUB_REPOSITORY:-} == stanislavdev987/debian-spacewar &&
-    ${GITHUB_REF:-} == refs/heads/qa/cumulative-native-12 &&
+    ${GITHUB_REF:-} == refs/heads/qa/abl-commit-native-12 &&
     $(uname -m) == aarch64 && $EUID != 0 &&
     ! -v GH_TOKEN && ! -v GITHUB_TOKEN && ! -v APT_SIGNING_SUBKEY_B64 ]]
 case "$1" in 9|11) ;; *) exit 64;; esac
