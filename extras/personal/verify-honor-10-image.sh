@@ -10,6 +10,7 @@ echo "NATIVE_ARM64_UNPRIVILEGED uid=$(id -u) host=$(uname -m)"
 w=$(mktemp -d "$HOME/restore10-qa.XXXXXX")
 printf 'QA only, no firmware or private artifacts uploaded.\n'
 cd "$w"
+export SPACEWAR_BUILD_ID=49972059687
 mkdir -m 700 owner debs
 mv "$ARTIFACT_INPUT" release
 (
@@ -21,7 +22,7 @@ mv "$ARTIFACT_INPUT" release
     grep -Fx '36afe6ac251c63561066d7a2ae1b38fe3d273a94' SOURCE.txt
     grep -E '^[0-9a-f]{64}  rootfs\.img\.zst\.[0-9]{2}$' SHA256SUMS > ../parts.sha256
 )
-tar --no-same-owner -xzf release/port.tar.gz debian-spacewar/extras/personal/prepare.py debian-spacewar/extras/slot-confirm/validate-integration.py debian-spacewar/packaging/apt/archive-key.asc debian-spacewar/packaging/apt/apt-guard debian-spacewar/hw/prepare-private.py debian-spacewar/hw/local-firmware.py debian-spacewar/hw/firmware-tree.lock debian-spacewar/hw/firmware-debian.lock
+tar --no-same-owner -xzf release/port.tar.gz debian-spacewar/kernel/source.lock debian-spacewar/extras/network/network.config debian-spacewar/extras/ci/public.py debian-spacewar/extras/personal/prepare.py debian-spacewar/extras/slot-confirm/validate-integration.py debian-spacewar/packaging/apt/archive-key.asc debian-spacewar/packaging/apt/apt-guard debian-spacewar/hw/prepare-private.py debian-spacewar/hw/local-firmware.py debian-spacewar/hw/firmware-tree.lock debian-spacewar/hw/firmware-debian.lock
 src=$w/debian-spacewar
 test "$(git hash-object "$src/hw/prepare-private.py")" = e94be0445ffd0e851287a19435a6b5e594544d19
 cp -- "$repo/hw/prepare-private.py" "$src/hw/prepare-private.py"

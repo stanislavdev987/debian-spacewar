@@ -1,4 +1,4 @@
-name: Honor #10 • native ARM64 private-image reproduction
+name: 'Honor #10 • native ARM64 private-image reproduction'
 on:
   push:
     branches: [integration/honor-10-image-test]
