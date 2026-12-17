@@ -1,0 +1,35 @@
+name: Read-only ARM64 receipt • signed APT 49971079536
+on:
+  push:
+    branches: [apt/delivery-9]
+permissions: {actions: read, contents: read}
+jobs:
+  delivery:
+    if: github.repository == 'stanislavdev987/debian-spacewar' && github.ref == 'refs/heads/apt/delivery-9'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verify the exact native image and original build, no signing environment
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -IB - <<'PY'
+          import runpy
+          check = runpy.run_path('packaging/apt/automation.py')
+          api = check['api']
+          head = 'e184ff1af2f385f392f188d4ed466dd85497a4a2'
+          build = 49969965503
+          path = f'actions/runs/{build}'
+          signed = api('releases/tags/apt-49971079536')
+          assert not signed['draft'] and signed['target_commitish'] == head
+          files = check['validate'](api(path), api(path+'/artifacts?per_page=100'), build, head, True)
+          assert files['image'] == (17078017787, '4e94f3fc2c002bfc00afcb8f453e61e2915ac52b98800c73f105c548eb8cbfce')
+          assert files['debs'] == (17077838347, 'd50d632c945cab888ead3742a76eeb359b2586d473e2ef005648477bcc779d06')
+          check['download']('image', check['Path']('input-image'), files['image'])
+          PY
+      - name: Verify signatures, 13 exact downloads and simulated candidate upgrade in disposable image
+        run: bash packaging/apt/live.sh publish 49971079536 e184ff1af2f385f392f188d4ed466dd85497a4a2

@@ -5,10 +5,13 @@ set -euo pipefail
 export LC_ALL=C
 operation=${1:?publish or refresh}
 [[ $operation == publish || $operation == refresh ]]
-[[ $GITHUB_RUN_ID =~ ^[1-9][0-9]+$ && $GITHUB_REPOSITORY == stanislavdev987/debian-spacewar ]]
+generation=${2:-$GITHUB_RUN_ID}
+revision=${3:-${GITHUB_SHA:-}}
+[[ $operation == refresh || $revision =~ ^[a-f0-9]{40}$ ]]
+[[ $generation =~ ^[1-9][0-9]+$ && $GITHUB_REPOSITORY == stanislavdev987/debian-spacewar ]]
 d=apt/dists/trixie-spacewar
 url="https://stanislavdev987.github.io/debian-spacewar/$d"
-assets="https://github.com/$GITHUB_REPOSITORY/releases/download/apt-$GITHUB_RUN_ID"
+assets="https://github.com/$GITHUB_REPOSITORY/releases/download/apt-$generation"
 t=$(mktemp -d)
 trap 'rm -rf -- "$t"' EXIT
 fetch() { curl --fail --silent --show-error --retry 3 --max-time 120 --proto '=https' --proto-redir '=https' -L "$1" -o "$2"; }
@@ -28,7 +31,7 @@ verify() { gpgv --keyring "$t/key.gpg" "$@"; }
     done
     cmp signed InRelease
     verify --output Release InRelease
-    grep -Fx "X-Spacewar-Generation: $GITHUB_RUN_ID" Release
+    grep -Fx "X-Spacewar-Generation: $generation" Release
     grep -Fx 'Origin: Debian-Spacewar' Release
     grep -Fx 'Suite: trixie-spacewar' Release
     exp=$(sed -n 's/^Valid-Until: //p' Release)
@@ -45,7 +48,7 @@ verify() { gpgv --keyring "$t/key.gpg" "$@"; }
 [[ $operation == publish ]] || exit 0
 test "$(uname -m)" = aarch64
 cd input-image
-grep -Fx "$GITHUB_SHA" SOURCE.txt
+grep -Fx "$revision" SOURCE.txt
 grep -Fx 'Профиль: full' SOURCE.txt
 grep -E '  rootfs\.img\.zst\.[0-9]{2}$' SHA256SUMS | sha256sum --strict -c -
 cat rootfs.img.zst.* | zstd -qd --sparse -o rootfs.img
@@ -58,7 +61,7 @@ awk '$2 ~ /_arm64\.deb$/ {print}' "$t/SHA256SUMS" | sort > "$t/from-release"
 test -s "$t/from-image"
 cmp "$t/from-image" "$t/from-release"
 mkdir root
-sudo unshare --pid --fork --mount --propagation private bash -euo pipefail -s -- "$GITHUB_RUN_ID" "$t/from-image" <<'INSIDE'
+sudo unshare --pid --fork --mount --propagation private bash -euo pipefail -s -- "$generation" "$t/from-image" <<'INSIDE'
 m=$PWD/root
 mount -o loop,nosuid,nodev rootfs.img "$m"
 trap 'umount -R "$m"' EXIT
@@ -79,12 +82,30 @@ test "$(dpkg --print-architecture)" = arm64
 opts=(-o Dir::Etc::sourcelist=/etc/apt/sources.list.d/spacewar.sources -o Dir::Etc::sourceparts=- -o Acquire::Retries=3 -o APT::Update::Error-Mode=any)
 apt-get "${opts[@]}" update
 /usr/lib/spacewar/apt-guard check
+printf "SPACEWAR_INDEX %s\n" /var/lib/apt/lists/*spacewar*binary-arm64_Packages*
 test "$(awk '{print $1}' /var/lib/spacewar/apt/last)" = "$1"
 apt-cache "${opts[@]}" policy spacewar-initramfs | tee /tmp/policy
 grep -Fq 'https://stanislavdev987.github.io/debian-spacewar/apt' /tmp/policy
+# APT displays the host-wide -1 alongside a 500 per-package allowlist.
+# Prove the latter selects an upgrade without changing the actual dpkg status.
+python3 -B - <<'PIN'
+from pathlib import Path
+import re
+s=Path('/var/lib/dpkg/status').read_text()
+s,count=re.subn(r'(^Package: spacewar-system\n(?:[^\n]+\n)*?Version: )[^\n]+',r'\g<1>0~ci-probe',s,flags=re.M)
+assert count==1
+Path('/tmp/spacewar-test.status').write_text(s)
+PIN
+apt-get "${opts[@]}" -o Dir::State::status=/tmp/spacewar-test.status -s full-upgrade > /tmp/plan
+grep -F 'Inst spacewar-system [0~ci-probe]' /tmp/plan
+! grep -q '^Remv ' /tmp/plan || exit 1
+echo SPACEWAR_APT_PIN_UPGRADE_OK
 mkdir /tmp/spacewar-check
 cd /tmp/spacewar-check
-mapfile -t selection < <(awk -F'  |_' '{print $2 "=" $3}' /tmp/expected-debs)
+# An isolated /dev lacks fd/63: avoid process substitution and fail on empty input.
+awk -F'  |_' '{print $2 "=" $3}' /tmp/expected-debs > /tmp/selection
+mapfile -t selection < /tmp/selection
+test "${#selection[@]}" = 13
 apt-get "${opts[@]}" download "${selection[@]}"
 sha256sum --strict -c /tmp/expected-debs
 printf '%s\n' "$PWD"/*.deb | /usr/lib/spacewar/apt-guard install
