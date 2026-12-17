@@ -6,6 +6,7 @@ import activation_file as a
 import authorize_transport as auth
 import carrier,payload
 from wrapper_lab import LabSigner,pack
+from stage_ready import store_boot_proof
 
 SYS_UUID='b1290000-0000-0000-0000-00005ace0a63'
 B_UUID='b1290000-0000-0000-0000-00005aceb001'
@@ -64,44 +65,36 @@ def receive_full(work,root,cap,ram,verified,actual_key,old):
     return msg
 
 def activate_copy(work,outer_fd,volume,old,verified,prepared):
+    import block_lease as block
+    from test_block_lease import Disposable,EDGE
     assert work.parent==Path('/tmp') and work.name.startswith('sw-cumulative-arm64.')
     assert prepared['status']=='prepared-not-activated'
-    media=work/'confirmed-old-B-disposable.media'
-    with media.open('xb') as f:
-        f.write(old);f.truncate(a.SIZE);f.flush();os.fsync(f.fileno())
-    st=media.stat()
-    source=hashlib.sha256(old).hexdigest()
-    binding=a.Binding(a.MODEL,'b',volume,SYS_UUID,B_UUID,'b'*64)
-    class Lease:
+    store_boot_proof(work/'old',prepared,verified)
+    p=work/'separate-disposable-gpt';p.mkdir(mode=0o700)
+    src=hashlib.sha256(old).hexdigest()
+    with Disposable(p/'disk.raw',old,logical=4096) as disk:
+        with disk.parent() as parent,disk.part(2) as bf:
+            scope=block.inspect(bf,parent,writing=False)
+        assert scope.logical==scope.physical==4096 and scope.boot_b_guid==EDGE['boot_b'][3]
+        binding=a.Binding(a.MODEL,'b',volume,EDGE['userdata'][3],scope.boot_b_guid,scope.gpt_sha256)
         writes=0
-        def admission(self):
-            # This is a strictly disposable hardware surrogate only. All
-            # package/original/descriptor/ledger/mount checks are genuine.
-            return a.Admission(binding,verified.signed_payload_sha256,source,a.identity(outer_fd),True,True,True)
-        @contextlib.contextmanager
-        def reader(self):
-            fd=os.open(media,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
-            try:yield fd
-            finally:os.close(fd)
-        @contextlib.contextmanager
-        def writer(self,expected,pin):
-            assert expected==binding.checked() and pin==verified.descriptor_sha256
-            fd=os.open(media,os.O_RDWR|os.O_NOFOLLOW|os.O_CLOEXEC)
-            s=os.fstat(fd)
-            assert stat.S_ISREG(s.st_mode) and s.st_nlink==1 and s.st_ino==st.st_ino and s.st_dev==st.st_dev
-            self.writes+=1
-            try:yield fd
-            finally:os.close(fd)
-    l=Lease()
-    worker=a.Activation(verified.descriptor,verified.descriptor_sha256,payload.I_HASH,payload.ABI,
-                        verified.signed_payload_sha256,verified.normal,l)
-    worker.apply(outer_fd)
-    assert l.writes==1
-    worker.apply(outer_fd)
-    assert l.writes==1
-    with l.reader() as fd:
-        row,dig,_=a._medium_observe(fd,[{'sha256':carrier.h(verified.normal),'bytes':len(verified.normal)}])
-    assert row is not None and dig==a.medium_digest(verified.normal)
-    backup=work/'old'/'.__spacewar_deploy/activation-b-v1/old.img'
-    assert backup.read_bytes()==old
-    print('SPACEWAR_REAL_SIGNED_NORMAL_WRAPPER_AND_FULL_LEDGER_FILE_B_ACTIVATION_OK',flush=True)
+        def writer(signed,pin):
+            nonlocal writes
+            assert signed==binding.checked() and pin==verified.descriptor_sha256
+            writes+=1
+            return disk.part(2,write=True)
+        def admission():
+            return a.Admission(binding,verified.signed_payload_sha256,src,a.identity(outer_fd),True,True,True)
+        lease=block.BlockLease(scope,disk.parent,lambda:disk.part(2),writer,lambda p:p==scope,admission)
+        worker=block.BlockActivation(verified.descriptor,verified.descriptor_sha256,payload.I_HASH,payload.ABI,
+                                 verified.signed_payload_sha256,verified.normal,lease)
+        worker.apply(outer_fd)
+        assert writes==1
+        worker.apply(outer_fd)
+        assert writes==1
+        with lease.reader() as fd:
+            row,dig,_=a._medium_observe(fd,[{'sha256':carrier.h(verified.normal),'bytes':len(verified.normal)}],io=lease.io)
+        assert row is not None and dig==a.medium_digest(verified.normal) and disk.protected()==disk.before
+        backup=work/'old'/'.__spacewar_deploy/activation-b-v1/old.img'
+        assert backup.read_bytes()==old
+        print('SPACEWAR_REAL_SIGNED_NORMAL_WRAPPER_AND_FULL_LEDGER_DIRECT_GPT_BLOCK_B_OK',flush=True)

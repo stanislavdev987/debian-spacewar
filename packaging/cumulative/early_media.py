@@ -122,7 +122,11 @@ def geometry(fd,part):
     lo,=struct.unpack_from('<I',sb,4)
     hi,=struct.unpack_from('<I',sb,0x150)
     bs,=struct.unpack_from('<I',sb,0x18)
-    flags,=struct.unpack_from('<I',sb,0x60)
+    flags,ro=struct.unpack_from('<II',sb,0x60)
+    state,=struct.unpack_from('<H',sb,0x3a)
+    orphan,=struct.unpack_from('<I',sb,0xe8)
+    need(state==1 and not flags&0x4 and not ro&0x10000 and orphan==0,
+         'Original ext4 needs journal/orphan recovery; no implicit replay')
     blocks=(hi<<32)|lo
     need(sb[0x38:0x3a]==b'\x53\xef' and bs==2 and flags&0x80 and
          8<<30<=blocks*LOGICAL<=part.bytes,'Unsupported ext4 block geometry')

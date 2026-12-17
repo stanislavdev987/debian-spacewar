@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
-"""Trusted internal activation transaction. Disposable regular-file backend ONLY.
+"""Trusted internal activation transaction; default is file-backed only.
 
-Not a CLI, raw-partition backend, hardware admission, signer or reboot path.
-The authenticated upstream runtime supplies the closed lease and release pin.
-Untrusted payloads cannot supply callbacks, arbitrary media paths or an unlock.
+Separate block-only backend requires a checked trusted BlockLease before use.
+Not a CLI, raw-path intake, hardware admission, signer or reboot path.
+Authenticated upstream code supplies the closed lease and release pin.
 """
 import contextlib
 import ctypes
@@ -25,7 +25,7 @@ CAPSULE_BYTES = 34_830_552
 DF = {"format","model","slot","authority","abi","signed_payload_sha256","signed_payload_bytes","target","sources"}
 SOURCE = {"number","sha256","bytes","authority"}
 JOURNAL = {"format","phase","descriptor","authority","abi","binding","source","candidate","fallback",
-           "old_media_sha256","new_media_sha256","observed_sha256","medium_fixture"}
+           "old_media_sha256","new_media_sha256","observed_sha256","medium_lease"}
 PHASES = {"prepared","verified-not-accepted","quarantined"}
 READ = os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK
 
@@ -125,21 +125,35 @@ def _medium(fd,writing=False):
          "Lease did not grant the exact read/write scope")
     return st
 
-def _medium_observe(fd,rows,*,writing=False):
+class RegularIO:
+    def check(self,fd,writing=False):
+        _medium(fd,writing)
+        return ("disposable-regular-v1",*identity(fd))
+    def read(self,fd,n,off):
+        return os.pread(fd,n,off)
+    def write(self,fd,data,off):
+        return os.pwrite(fd,data,off)
+    def flush(self,fd):
+        os.fsync(fd)
+
+def _medium_observe(fd,rows,*,writing=False, io=None):
     """Hash entire 96 MiB and classify only exact known prefix + canonical zero tail."""
-    s=_medium(fd,writing)
+    if io is None:io=RegularIO()
+    identity0=io.check(fd,writing)
+    s=os.fstat(fd)
     largest=max(x["bytes"] for x in rows)
     buf=bytearray()
     allhash=hashlib.sha256()
     zero=True
     for off in range(0,SIZE,1<<20):
         n=min(1<<20,SIZE-off)
-        data=os.pread(fd,n,off)
+        data=io.read(fd,n,off)
         need(len(data)==n, "Incomplete read from held media")
         allhash.update(data)
         if off<largest:buf.extend(data[:largest-off])
         if off+n>largest and data[max(0,largest-off):].count(0)!=n-max(0,largest-off):zero=False
     a=os.fstat(fd)
+    need(io.check(fd,writing)==identity0,"Medium scope changed while it was read")
     need((s.st_dev,s.st_ino,s.st_size,s.st_mtime_ns,s.st_ctime_ns)==
          (a.st_dev,a.st_ino,a.st_size,a.st_mtime_ns,a.st_ctime_ns),"Medium changed while it was read")
     matched=[x for x in rows if zero and buf.count(0,x["bytes"])==largest-x["bytes"]
@@ -203,14 +217,16 @@ def _subdir(parent,name,create):
             d=es.enter_context(g.directory(parent,name,s.st_dev,s.st_uid,True))
         yield d
 
-def _replace_prefix(fd,old,new):
+def _replace_prefix(fd,old,new, *, io=None):
     """A short write is never silently auto-retried. Loss of power is not atomic."""
+    if io is None:io=RegularIO()
+    io.check(fd,True)
     extent=max(len(old),len(new))
     data=new.ljust(extent,b"\0")
     for off in range(0,extent,1<<20):
         p=data[off:off+(1<<20)]
-        if os.pwrite(fd,p,off)!=len(p): raise OSError("short write")
-    os.fsync(fd)
+        if io.write(fd,p,off)!=len(p): raise OSError("short write")
+    io.flush(fd)
 
 class Activation:
     """One generation transition; the constructor is never exposed via CLI/USB."""
@@ -223,18 +239,22 @@ class Activation:
         carrier_image(carrier,target_abi)
         self.carrier=carrier
         self.lease=lease
+        self._io=RegularIO()
 
     def _admit(self,outer,old,*,require_ready=True):
         a=self.lease.admission()
         need(type(a) is Admission and type(a.binding) is Binding, "Missing trusted storage admission")
         b=a.binding.checked()
+        self._lease_agrees(b)
         need(a.signed_payload_sha256==self.desc["signed_payload_sha256"] and a.old_source_sha256==old["sha256"] and
              a.staged_outer_fd_identity==identity(outer) and (not require_ready or a.ready_pair_checked is True) and
              a.power_safe is True and a.exclusive_storage is True,
              "Unsafe power, incomplete signed image, unsealed generations or different storage lease")
         return b
-    def _read_check(self,b,k):
-        need(identity(b)==k,"Reader and write lease do not refer to the same medium")
+    def _lease_agrees(self,b):
+        pass # the original regular-file fixture never confers physical access
+    def _read_check(self,b,k,writing=False):
+        need(self._io.check(b,writing)==k,"Reader and write lease do not refer to the same medium")
     def _journal(self,d,expected):
         try: j=g.decode(_read(d,"journal.json",8192))
         except FileNotFoundError:return None
@@ -256,6 +276,9 @@ class Activation:
         if prefix is not None:need(saved==prefix,"Preserved B does not match the held canonical original")
         return saved
 
+    def _blocked_write(self,fd,old,new):
+        return _replace_prefix(fd,old,new) # preserve independent regular-file test hooks
+
     def apply(self,outer):
         """Apply or resume. No reboot, slot change, userdata rewrite or auto-rollback."""
         desc=self.desc;target=desc["target"]
@@ -267,8 +290,8 @@ class Activation:
              stat.S_ISDIR(outer_st.st_mode) and outer_st.st_uid==os.geteuid() and not outer_st.st_mode&0o022,
              "Outer data volume must be vetted by its trusted owner")
         with self.lease.reader() as readfd:
-            _medium(readfd); mid=identity(readfd)
-            actual,media_hash,buf=_medium_observe(readfd,oldrows+[target,current])
+            mid=self._io.check(readfd)
+            actual,media_hash,buf=_medium_observe(readfd,oldrows+[target,current],io=self._io)
         # An original #12 is already the target package generation; do not
         # create an activation journal or claim that hardware was tested.
         if actual==current:
@@ -292,9 +315,9 @@ class Activation:
             finally:os.close(fa)
             need(all((r["source_authority"],r["original_boot_sha256"])==(old["authority"],old["sha256"]) for r in (a,b)),
                  "Generation receipts do not attest the known original B")
-            expected=dict(format="spacewar-activate-journal-v1",descriptor=self.pin,authority=desc["authority"],
+            expected=dict(format="spacewar-activate-journal-v2",descriptor=self.pin,authority=desc["authority"],
                           abi=desc["abi"],binding=binding,source=old,candidate=s["candidate"],fallback=s["fallback"],
-                          medium_fixture=list(mid))
+                          medium_lease=list(mid))
             obsnew=medium_digest(self.carrier)
             # Unknown medium without a matching already-armed transaction is
             # simply refused; it is never used as a new source or backup.
@@ -323,8 +346,8 @@ class Activation:
                         # On an in-process/power-independent crash the read
                         # could see cached bytes for a failed fsync. Flush the
                         # *regular-file* medium again before accepting replay.
-                        os.fsync(rd)
-                        row,h,_=_medium_observe(rd,[target])
+                        self._io.flush(rd)
+                        row,h,_=_medium_observe(rd,[target],io=self._io)
                         need(row==target and h==obsnew,"Target ceased to verify after flush")
                     if partial:
                         # On interrupted finalization the byte evidence is exact,
@@ -347,14 +370,14 @@ class Activation:
                      "A selector with prior trial history may not start a new write")
                 need(self._admit(outer,old)==binding,"Storage or power binding changed before writer")
                 with self.lease.writer(binding,self.pin) as w:
-                    self._read_check(w,mid)
-                    row,h,_=_medium_observe(w,[old],writing=True)
+                    self._read_check(w,mid,True)
+                    row,h,_=_medium_observe(w,[old],writing=True,io=self._io)
                     need(row==old and h==j["old_media_sha256"] and self._admit(outer,old)==binding,
                          "Original B or power changed before first write")
                     try:
-                        _replace_prefix(w,previous,self.carrier)
+                        self._blocked_write(w,previous,self.carrier)
                     except OSError:
-                        row,h,_=_medium_observe(w,[old,target],writing=True)
+                        row,h,_=_medium_observe(w,[old,target],writing=True,io=self._io)
                         # If initial I/O failed but the bytes look exactly new,
                         # leave it for a subsequent verified lease (possibly
                         # after reboot), never report success before fsync.
@@ -364,7 +387,7 @@ class Activation:
                         raise
                 with self.lease.reader() as rd:
                     self._read_check(rd,mid)
-                    after,h,_=_medium_observe(rd,[target])
+                    after,h,_=_medium_observe(rd,[target],io=self._io)
                 if after!=target or h!=obsnew:
                     _save(d,"journal.json",g.canonical(dict(j,phase="quarantined",observed_sha256=h)),replace=True)
                     return "quarantined-no-retry"
