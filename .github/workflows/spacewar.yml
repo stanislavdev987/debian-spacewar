@@ -20,6 +20,7 @@ concurrency:
   cancel-in-progress: false
 env:
   SOURCE_DATE_EPOCH: '1797033600'
+  SPACEWAR_BUILD_ID: ${{ github.run_id }}
   SPACEWAR_PROFILE: ${{ inputs.baseline && 'base' || 'full' }}
 jobs:
   kernel:
@@ -113,7 +114,7 @@ jobs:
           df -h .
           sudo losetup -f
           bash extras/ci/mkbootimg-ref "$RUNNER_TEMP/ref"
-          sudo env CI=true "PATH=$RUNNER_TEMP/ref/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin" unshare --mount --propagation private bash ci/build-root "$PWD/out" "$HOME/trixie-debs" "$PWD/kernel-out" 2>&1 | tee system.log
+          sudo env CI=true "SPACEWAR_BUILD_ID=$SPACEWAR_BUILD_ID" "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" "PATH=$RUNNER_TEMP/ref/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin" unshare --mount --propagation private bash ci/build-root "$PWD/out" "$HOME/trixie-debs" "$PWD/kernel-out" 2>&1 | tee system.log
           sudo chown -R "$(id -u):$(id -g)" out
           grep -Fx 'True' system.log
           grep -F 'SPACEWAR_BASE_SYSTEM_OK' system.log

@@ -15,7 +15,7 @@ git archive --prefix=debian-spacewar/ HEAD|gzip -n >"$dest/port.tar.gz"
 {
     echo "Профиль: $profile"
     git rev-parse HEAD
-    echo "Подготовка профиля: python3 extras/prepare.py --apply $profile"
+    echo "Подготовка профиля: export SPACEWAR_BUILD_ID=${SPACEWAR_BUILD_ID:-}; python3 extras/prepare.py --apply $profile"
     sha256sum kernel/configure base/{finalize,packages.sha256} ci/{check,build-root,verify-root.py,release,overlay,fetch.py} boot/sources.sh
 } >"$dest/SOURCE.txt"
 (cd "$dest";sha256sum * > ../sums.tmp;mv ../sums.tmp SHA256SUMS)

@@ -5,6 +5,7 @@ export LC_ALL=C SOURCE_DATE_EPOCH=1797033600
 dest=$(realpath -m "${1:?Нужен новый каталог пакетов}")
 mkdir -p "$dest"
 cd "$(dirname "$0")"
+version=$(python3 -IB ci/public.py --version spacewar-workstation)
 root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
 bash touch/install.sh --default "$root"
@@ -14,7 +15,7 @@ install -Dm755 spacewar-accept "$root/usr/bin/spacewar-accept"
 mkdir -p "$root/DEBIAN"
 cat >"$root/DEBIAN/control" <<CONTROL
 Package: spacewar-workstation
-Version: 0.1.1-1
+Version: $version
 Architecture: arm64
 Section: admin
 Priority: optional
@@ -30,4 +31,4 @@ for s in build-server touch network;do install -Dm644 "$s/README.md" "$doc/$s.md
 install -Dm644 README.md "$doc/README.md"
 install -Dm644 ACCEPTANCE.md "$doc/ACCEPTANCE.md"
 test -z "$(find "$root" -name '*.pem' -o -name '*.key' -o -name '*.nmconnection' -o -name '*id_ed25519*')"
-dpkg-deb --root-owner-group -Zxz -z6 -b "$root" "$dest/spacewar-workstation_0.1.1-1_arm64.deb"
+dpkg-deb --root-owner-group -Zxz -z6 -b "$root" "$dest/spacewar-workstation_${version}_arm64.deb"

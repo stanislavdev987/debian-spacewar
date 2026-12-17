@@ -6,7 +6,8 @@ export LC_ALL=C
 [[ $# -eq 1 && -d "$1" && ! -L "$1" ]]
 d=$(cd -- "$(dirname -- "$0")" && pwd)
 out=$(realpath -- "$1")
-name=spacewar-bootctrl_0.2.2-3_arm64.deb
+version=$(python3 -IB "$d/../ci/public.py" --version spacewar-bootctrl)
+name=spacewar-bootctrl_${version}_arm64.deb
 [[ ! -e "$out/$name" && ! -L "$out/$name" ]]
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT

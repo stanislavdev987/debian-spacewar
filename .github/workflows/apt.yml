@@ -136,6 +136,7 @@ jobs:
         run: python3 -IB packaging/apt/automation.py debs
       - name: Подпись и проверка офлайн, без права публикации
         env:
+          SPACEWAR_BUILD_ID: ${{ needs.gate.outputs.build_run }}
           APT_PRIMARY_FINGERPRINT: ${{ vars.APT_PRIMARY_FINGERPRINT }}
           APT_SIGNING_SUBKEY_B64: ${{ secrets.APT_SIGNING_SUBKEY_B64 }}
           PREVIOUS: ${{ steps.history.outputs.previous }}

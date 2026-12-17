@@ -10,10 +10,25 @@ def expect_regular(folder,names):
     check(folder.is_dir() and not folder.is_symlink(),'Нужен обычный каталог')
     check({f.name for f in folder.iterdir()}==set(names),'Неполный комплект или посторонние файлы выпуска')
     check(all(f.is_file() and not f.is_symlink() and f.stat().st_nlink==1 for f in folder.iterdir()),'Недопустимый тип файла')
+def build_id():
+    value=os.environ.get('SPACEWAR_BUILD_ID','')
+    if value:
+        check(re.fullmatch(r'[1-9][0-9]{1,17}',value),'Некорректный ID сборки')
+    return value
+
+def network_config():
+    text=(REPO/'extras/network/network.config').read_text()
+    build=build_id()
+    if build:
+        text,n=re.subn(r'^CONFIG_LOCALVERSION="-spacewar[1-9][0-9]*"$',
+                       'CONFIG_LOCALVERSION="-spacewar'+build+'"',text,flags=re.M)
+        check(n==1,'Требуется одна метка ABI')
+    return text
+
 def expected(profile):
     check(profile in ('base','full'),'Неизвестный профиль')
-    config='extras/network/network.config' if profile=='full' else 'kernel/configure'
-    suffix,=re.findall(r'"(-spacewar[1-9][0-9]*)"',(REPO/config).read_text())
+    config=network_config() if profile=='full' else (REPO/'kernel/configure').read_text()
+    suffix,=re.findall(r'"(-spacewar[1-9][0-9]*)"',config)
     tag,=re.findall(r'^KERNEL_TAG=v([0-9]+\.[0-9]+\.[0-9]+)-sc7280$',(REPO/'kernel/source.lock').read_text(),re.M)
     release=tag+suffix
     version=release.replace('-spacewar','+spacewar')+'-2'
@@ -24,6 +39,10 @@ def expected(profile):
     if profile=='full':
         packages['spacewar-workstation']='0.1.1-1'
         packages['spacewar-bootctrl']='0.2.2-3'
+        if build_id():
+            for name in ('spacewar-system','spacewar-hardware','spacewar-desktop',
+                         'spacewar-workstation','spacewar-bootctrl'):
+                packages[name]+='+ci'+build_id()
     return {f'{p}_{v}_arm64.deb':(p,v) for p,v in packages.items()}
 def private_firmware_paths(repo=REPO):
     # Include the lock-file paths AND the locations used after local packaging.
@@ -90,4 +109,10 @@ def main():
         files=verification['check_package'](src/verification['DEB'])
         verification['verify_root_image'](src/'rootfs.img',files)
     print('Проверен публичный комплект',profile,len(debs),'локальных пакетов')
-if __name__=='__main__':main()
+if __name__=='__main__':
+    if sys.argv[1:]==['--network-config']:
+        sys.stdout.write(network_config())
+    elif len(sys.argv)==3 and sys.argv[1]=='--version':
+        print(dict(expected('full').values())[sys.argv[2]])
+    else:
+        main()

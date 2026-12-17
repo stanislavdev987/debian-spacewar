@@ -26,7 +26,9 @@ with tempfile.TemporaryDirectory() as d:
     f.unlink()
     pack=expected('full')
     assert set(pack)!=set(expected('base'))
-    assert pack['spacewar-bootctrl_0.2.2-3_arm64.deb']==('spacewar-bootctrl','0.2.2-3')
+    num=os.getenv('SPACEWAR_BUILD_ID','')
+    ver='0.2.2-3'+('+ci'+num if num else '')
+    assert pack['spacewar-bootctrl_'+ver+'_arm64.deb']==('spacewar-bootctrl',ver)
     assert not any(n.startswith('spacewar-bootctrl_') for n in expected('base'))
     for profile in ('base','full'):
         items=expected(profile)
@@ -73,3 +75,32 @@ with tempfile.TemporaryDirectory() as d:
     except SystemExit as error:assert 'личная конфигурация' in str(error)
     else:raise AssertionError('Публичный образ пропустил локальный манифест firmware')
 print('GUARDS_OK: проверены варианты размещения локальных прошивок и реальный ext4; отказы не дали SHA')
+
+# A new build must never replace the bytes behind an existing DEB or module tree.
+from public import network_config
+from unittest.mock import patch
+import runpy
+with patch.dict(os.environ):
+    os.environ.pop('SPACEWAR_BUILD_ID',None)
+    prior=expected('full')
+    base=expected('base')
+    for run in ('9999999999','10000000000'):
+        os.environ['SPACEWAR_BUILD_ID']=run
+        cfg=network_config()
+        assert cfg.count('CONFIG_LOCALVERSION=')==1 and f'CONFIG_LOCALVERSION="-spacewar{run}"' in cfg
+        current=expected('full')
+        assert len(current)==len(prior)==13 and not (set(prior) & set(current))
+        assert expected('base')==base
+        assert runpy.run_path(str(REPO/'extras/slot-confirm/validate-integration.py'))['DEB'] in current
+        old,new=dict(prior.values()),dict(current.values())
+        common=set(old)&set(new)
+        assert len(common)==9 and len([p for p in new if p.endswith('-spacewar'+run)])==4
+        for name in common:
+            subprocess.run(['dpkg','--compare-versions',new[name],'gt',old[name]],check=True)
+        prior=current
+    for bad in ('0','-1','01','4','1000000000000000000','42/','23\n','12;id'):
+        os.environ['SPACEWAR_BUILD_ID']=bad
+        try: expected('full')
+        except SystemExit: pass
+        else: raise AssertionError('Invalid build id accepted')
+print('SPACEWAR_ABI_UPGRADE_OK: 13 unique DEBs, 9 monotone upgrades, 4 parallel ABI packages')

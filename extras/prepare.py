@@ -56,18 +56,22 @@ local=dict(matrix.values())
 if len(local)!=len(matrix):sys.exit('Дубликат локального пакета')
 debian_count=879 if full else 824
 if full:
+    overlay=local['spacewar-system']
+    assert overlay==local['spacewar-hardware']==local['spacewar-desktop']
+    assert data['ci/overlay'].count('0.1.0-1')==2
+    data['ci/overlay']=data['ci/overlay'].replace('0.1.0-1',overlay)
     data['kernel/configure']+='\nbash "$p/../extras/network/merge-kernel.sh"\n'
     data['ci/overlay']+='\nbash extras/package.sh "$out"\nbash extras/slot-confirm/package-overlay.sh "$out"\n'
     finish='bash extras/ci/finish-image "$out"\n'
     if data['ci/build-root'].count(finish)!=1:sys.exit('Требуется единственная точка проверки bootctrl')
     data['ci/build-root']=data['ci/build-root'].replace(finish,
-        'python3 -B extras/slot-confirm/validate-integration.py "$out/spacewar-bootctrl_0.2.2-3_arm64.deb" --image "$out/rootfs.img"\n'
+        'python3 -B extras/slot-confirm/validate-integration.py "$out/spacewar-bootctrl_'+local['spacewar-bootctrl']+'_arm64.deb" --image "$out/rootfs.img"\n'
         +finish)
     data['base/packages.sha256']+=read('extras/packages.sha256')
     data['ci/fetch.py']=data['ci/fetch.py'].replace('len(names)==824','len(names)==879')
     data['ci/check']=data['ci/check'].replace("'base/packages.txt']","'base/packages.txt','extras/packages.txt']")
     data['ci/verify-root.py']=data['ci/verify-root.py'].replace("'openssh-server']:","'openssh-server','spacewar-workstation','systemd-resolved','wireguard-tools','strongswan-nm','network-manager-openvpn','tmux','screen']:")
-    data['base/finalize']=data['base/finalize'].replace('dpkg-query -W >',read('extras/finalize')+'\ndpkg-query -W >')
+    data['base/finalize']=data['base/finalize'].replace('dpkg-query -W >',read('extras/finalize').replace('0.1.1-1',local['spacewar-workstation'])+'\ndpkg-query -W >')
 data['ci/verify-root.py']=data['ci/verify-root.py'].replace('>=824','=='+str(debian_count+len(local)))
 data['ci/verify-root.py']+='\nfor name,version in '+repr(local)+'''.items():
     assert re.search(r'^'+re.escape(name)+r'(:arm64)?\\t'+re.escape(version)+r'$',manifest,re.M),(name,version)
