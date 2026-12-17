@@ -59,3 +59,22 @@ def prepare_qualified(bundle):
         binding=persistent_policy.qualify(bundle,holder)
         path=store_boot_proof(outer,ready,bundle.packages)
         yield ready,binding,holder,path,bundle.packages
+
+def verify_installed_current_without_writes(bundle):
+    """Current exact standard #12 may report a no-op, not desktop health."""
+    import baseline,offline_install,payload
+    early_media.ident_boot_environment('stage')
+    if type(bundle) is not early_controller.Admitted or bundle.qualified_original.get('number')!=12:
+        raise ValueError('No exact already-current read-only admission')
+    hw=early_media.ReadOnlyHardware()
+    with hw.ro_media() as lease:
+        if (lease.profile!=bundle.qualified_original or lease.ext4_uuid!=bundle.ext4_uuid or
+            lease.userdata_partuuid!=bundle.userdata_partuuid or lease.boot_partuuid!=bundle.boot_b_partuuid):
+            raise ValueError('Current exact original volume changed')
+        baseline.check_root(lease.source_root_fd,lease.profile)
+        root=Path('/proc/self/fd')/str(lease.source_root_fd)
+        versions=offline_install.statuses(root)
+        wanted=payload.expected_names()
+        if not all(versions.get((n,'arm64'))==('install ok installed',v) for n,v in wanted.items()):
+            raise ValueError('Current loader with mixed installed package state; leave untouched')
+    hw.reattest(bundle.qualified_original)
