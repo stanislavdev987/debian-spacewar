@@ -37,13 +37,14 @@ LAB_INIT=(b'#!/bin/busybox sh\n'
           b'while :; do /bin/busybox sleep 600; done\n')
 def need(ok,reason):
     if not ok:raise ValueError(reason)
-def data(root,p):
+def data(root,p,*,empty_python=False):
     target=root/p
     resolved=target.resolve(strict=True)
     need(resolved.is_relative_to(root),'Runtime source link escaped verified tree')
     s=resolved.lstat()
-    need(stat.S_ISREG(s.st_mode) and s.st_uid==0 and not s.st_mode&0o022 and 0<s.st_size<=24<<20,
-         'Unsafe immutable executable/runtime source')
+    need(stat.S_ISREG(s.st_mode) and s.st_uid==0 and not s.st_mode&0o022 and (1 if not empty_python else 0)<=s.st_size<=24<<20 and
+         (not empty_python or resolved.suffix=='.py'),
+         'Unsafe immutable executable/runtime source: '+str(p))
     return resolved.read_bytes()
 def arm64(blob,n):
     need(len(blob)>=64 and blob[:6]==b'\x7fELF\x02\x01' and blob[18:20]==b'\xb7\x00',
@@ -76,8 +77,8 @@ def build_initrd(root,modules,original,kit,role,jail,verifier,config=None):
         if p.is_dir():
             for q in sorted(p.rglob('*.py')):
                 if q.is_file() and '__pycache__' not in q.parts:
-                    add(q.relative_to(root).as_posix(),data(root,q.relative_to(root)),0o100644)
-        elif p.name.endswith('.py'):add(rel,data(root,rel),0o100644)
+                    add(q.relative_to(root).as_posix(),data(root,q.relative_to(root),empty_python=True),0o100644)
+        elif p.name.endswith('.py'):add(rel,data(root,rel,empty_python=True),0o100644)
     for p in sorted((root/'usr/lib'/PY/'lib-dynload').glob('*.so')):
         if p.name.split('.')[0] in EXT:binary(p.relative_to(root).as_posix(),data(root,p.relative_to(root)))
     if role=='stage':

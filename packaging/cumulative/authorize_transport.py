@@ -20,6 +20,7 @@ class Verified:
     normal:bytes
     descriptor:bytes
     descriptor_sha256:str
+    descriptor_signature:bytes
     packages:Path
     signed_payload_sha256:str
 
@@ -111,4 +112,4 @@ def receive(fd,config,kitkey,release_key,private_ram,*,required_purpose="product
     inner=sealed(cap)
     try:deposit=payload.consume(inner,private_ram,release_key)
     finally:os.close(inner)
-    return Verified(normal,d,carrier.h(d),deposit,carrier.h(cap))
+    return Verified(normal,d,carrier.h(d),sd,deposit,carrier.h(cap))
