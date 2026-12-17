@@ -32,11 +32,11 @@ sudo install -o root -g root -m 0755 "$d/jail-build" "$d/jail"
  read -r sha n < SHA256SUMS.raw
  printf '%s  %s\n' "$sha" "$d/working.raw" | sha256sum --strict -c -
 )
-# Only a disposable ordinary RAW; no format/resize on user storage or original artifacts.
+# Use the same original 8 GiB ext4 geometry and require a clean source.
+# Only a disposable exact RAW copy; no format, resize, or repair.
 [[ -f "$d/working.raw" && ! -L "$d/working.raw" && $(stat -c %h "$d/working.raw") == 1 ]]
-truncate -s 20G "$d/working.raw"
-e2fsck -fy "$d/working.raw"
-resize2fs "$d/working.raw"
+e2fsck -fn "$d/working.raw"
+printf 'SPACEWAR_NATIVE_TEST_EXACT_8GIB_EXT4_NOT_RESIZED\n'
 sudo unshare --mount --propagation private bash -euo pipefail -s -- "$d" "$q" "$1" "$SW_QA_SQV_DIR" <<'ROOT'
 d=$1;q=$2;old=$3;rt=$4
 [[ $(uname -m) == aarch64 && $EUID == 0 && $d =~ ^/tmp/sw-cumulative-arm64\.[a-zA-Z0-9]+$ && -f "$d/working.raw" ]]

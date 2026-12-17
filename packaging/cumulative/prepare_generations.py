@@ -110,6 +110,13 @@ def prepare(outer,uuid,base_profile,verified_ram,key,jail,authorize):
         authority=payload.I_HASH
         ready_plan={}
         expected=payload.expected_names()
+        # Count both whole clones once before creating a deployment. Each
+        # journaled stage thereafter reserves one remaining clone, including
+        # after the candidate already consumes space. Original and user
+        # data remain untouched even if either reservation later fails.
+        if not os.path.lexists(outer/g.DEPLOY):
+            stage.preflight(outer)
+            stage.budget(outer,stage.inventory(outer),768<<20,os.statvfs,replicas=2)
         def candidate_check(n):
             status=offline_install.statuses(n)
             need(all(status.get((p,'arm64'))==('install ok installed',v) for p,v in expected.items()),'Candidate exact APT set not configured')
@@ -120,7 +127,7 @@ def prepare(outer,uuid,base_profile,verified_ram,key,jail,authorize):
             need(authorize(base,uuid) is True,'Power/identity denied before offline APT')
             ready_plan['candidate']=offline_install.apply(n,verified_ram,key,jail)
             durable_file(n,'APT-SIGNED-SET.sha256',(ready_plan['candidate']+'\n').encode())
-        c=stage.stage(outer,generation_id['candidate'],authority,candidate_apply,candidate_check,extra=512<<20)
+        c=stage.stage(outer,generation_id['candidate'],authority,candidate_apply,candidate_check,extra=512<<20,replicas=1)
         secretless=offline_install.read_file(c/'APT-SIGNED-SET.sha256',128).decode('ascii').strip()
         g.key(secretless,g.HASH)
         good=c/'usr/lib/modules'/payload.ABI
@@ -138,7 +145,7 @@ def prepare(outer,uuid,base_profile,verified_ram,key,jail,authorize):
                  'Fallback is not prepared with matched target-kernel modules')
             need(offline_install.statuses(n)==offline_install.statuses(outer),'Fallback old userspace package state changed')
         need(authorize(base,uuid) is True,'Power/identity denied before copying fallback')
-        f=stage.stage(outer,generation_id['fallback'],authority,fallback_apply,fallback_check,extra=512<<20)
+        f=stage.stage(outer,generation_id['fallback'],authority,fallback_apply,fallback_check,extra=512<<20,replicas=1)
         need(authorize(base,uuid) is True,'Power/identity denied before durably sealing records')
         deploy=outer/g.DEPLOY
         receipts=make_private(deploy,'receipts')

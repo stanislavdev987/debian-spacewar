@@ -2,6 +2,7 @@
 """No storage devices: verify exclusive ready/backup creation and interrupted retry."""
 import os,signal,tempfile,unittest
 from pathlib import Path
+from types import SimpleNamespace
 import prepare_generations as p
 from unittest.mock import patch
 
@@ -44,6 +45,15 @@ class Durable(unittest.TestCase):
         self.path.touch(mode=0o600)
         with self.assertRaises(ValueError):p.durable_file(self.root,self.name,self.data)
         self.assertEqual(self.path.stat().st_size,0)
+    def test_resumed_clone_does_not_double_count_committed_generation(self):
+        stats=('digest',2<<30,20000)
+        v=SimpleNamespace(f_bavail=3*1024*1024,f_frsize=1024,f_favail=33000)
+        with self.assertRaises(ValueError):
+            p.stage.budget(self.root,stats,512<<20,lambda _:v,replicas=2)
+        p.stage.budget(self.root,stats,512<<20,lambda _:v,replicas=1)
+        v.f_bavail-=1
+        with self.assertRaises(ValueError):
+            p.stage.budget(self.root,stats,512<<20,lambda _:v,replicas=1)
     def test_destination_not_replaced_on_publication_conflict(self):
         rename=p.publish_generation_object
         def conflict(d,tmp,final):
