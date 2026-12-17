@@ -17,7 +17,7 @@ with tempfile.TemporaryDirectory(prefix='spacewar-bind-test-') as t:
     subprocess.run(['mount','-t','tmpfs','-o','mode=0700,size=2m','tmpfs',pr],check=True)
     done=False
     try:
-        node=v/'.__spacewar_deploy'/'roots'/g;node.mkdir(parents=True,mode=0o755)
+        node=v/'.__spacewar_deploy'/'roots'/g;node.mkdir(parents=True,mode=0o755);node.chmod(0o755)
         (pr/'newroot').mkdir()
         for f in ('home','root','srv'):(v/f).mkdir();(node/f).mkdir()
         (v/'home/saved').write_bytes(b'owner-home')

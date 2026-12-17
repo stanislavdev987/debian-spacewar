@@ -20,8 +20,6 @@ for file in apt-state.tar apt-state.tar.asc archive-key.asc SHA256SUMS SHA256SUM
   curl --proto '=https' --proto-redir '=https' -fLsS --retry 2 --max-time 120 --max-filesize 69724160     "$base/$file" -o "$d/signed/$file"
 done
 python3 -IB "$q/test-official-plan.py" "$d/signed"
-python3 -IB "$q/test_generation.py"
-unshare -Ur -m env SPACEWAR_DISPOSABLE_NAMESPACE=yes python3 -IB "$q/test_mount_generation.py"
 cc -O2 -Wall -Wextra -Wconversion -Werror -o "$d/jail-build" "$q/dpkg_jail.c"
 sudo install -o root -g root -m 0755 "$d/jail-build" "$d/jail"
 (

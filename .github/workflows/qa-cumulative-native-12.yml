@@ -20,6 +20,11 @@ jobs:
           persist-credentials: false
       - name: Verify exact Debian Trixie signature runtime before fetching large images
         run: bash packaging/cumulative/qa/early-sqv.sh
+      - name: Unit and genuine disposable mount checks before download
+        run: |
+          umask 077
+          /usr/bin/python3 -IB packaging/cumulative/test_generation.py
+          unshare -Ur -m env SPACEWAR_DISPOSABLE_NAMESPACE=yes /usr/bin/python3 -IB packaging/cumulative/test_mount_generation.py
       - name: Read public exact historical source artifact
         env:
           GH_TOKEN: ${{ github.token }}

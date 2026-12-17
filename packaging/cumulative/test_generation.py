@@ -24,7 +24,7 @@ class Cases(unittest.TestCase):
         self.b=self.fixture(F,'fallback')
     def file(self,p,data,mode=0o644):p.write_bytes(data);p.chmod(mode)
     def fixture(self,n,role,authority=A,abi=ABI,source=B):
-        r=self.roots/n;r.mkdir(mode=0o755,exist_ok=True)
+        r=self.roots/n;r.mkdir(mode=0o755,exist_ok=True);r.chmod(0o755)
         sys=r/'usr/lib/systemd';sys.mkdir(parents=True,exist_ok=True)
         dep=r/'usr/lib/modules'/abi;dep.mkdir(parents=True,exist_ok=True)
         for name in ('home','root','srv','etc'):(r/name).mkdir(exist_ok=True)
