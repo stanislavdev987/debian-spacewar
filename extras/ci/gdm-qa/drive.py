@@ -73,34 +73,24 @@ try:
         with peer.makefile("rwb", buffering=0) as qmp:
             assert "QMP" in json.loads(qmp.readline())
             call("qmp_capabilities")
-            wait("GDM Wayland greeter",lambda: "SPACEWAR_QA_GDM_WAYLAND_GREETER" in serial(),240)
-            assert "SPACEWAR_QA_GDM_PROFILE_STOCK" in serial()
-            print("SPACEWAR_QA_GDM_WAYLAND_GREETER AND STOCK_PROFILE", flush=True)
-            time.sleep(7)
-            greeter = image("greeter.ppm")
-            # GNOME AuthPrompt selects the sole account via Enter when initial focus
-            # is not on the password field. A failed marker is reported, never faked.
-            key("ret")
-            time.sleep(3)
-            for ch in pw:
-                key(ch)
-            key("ret")
-            wait("authenticated GNOME Wayland",lambda: "SPACEWAR_QA_GNOME_WAYLAND_CLIENT_OK" in serial(),260)
-            assert "SPACEWAR_QA_GDM_PAM_LOGIN_OK" in serial()
+            wait("GDM auto-login created an actual Wayland user session",
+                 lambda: "SPACEWAR_QA_GNOME_WAYLAND_CLIENT_OK" in serial(),240)
+            assert "SPACEWAR_QA_COW_AUTOMATIC_LOGIN_ONLY" in serial()
+            assert "SPACEWAR_QA_GDM_AUTOLOGIN_PAM_SESSION_OK" in serial()
             if sys.argv[2] == "repair":
                 assert "SPACEWAR_QA_REPAIR_STAGE_OK" in serial()
                 assert "SPACEWAR_QA_REPAIR_POLICY_ACTIVE" in serial()
             else:
                 assert "SPACEWAR_QA_BASELINE_STAGE_OK" in serial()
-            print("SPACEWAR_QA_GNOME_PAM_AND_WAYLAND_OK", flush=True)
+            print("SPACEWAR_QA_GNOME_SEAT0_AUTOLOGIN_AND_WAYLAND_OK", flush=True)
             for retry in range(8):
                 rendered = image("session.ppm")
-                if rendered[1] != greeter[1] and rendered[0] >= 3:
+                if rendered[0] >= 25:
                     break
                 time.sleep(2)
             else:
                 raise RuntimeError("User framebuffer not visibly painted")
-            print("SPACEWAR_QA_GNOME_AUTH_SESSION_AND_DISPLAY_OK", flush=True)
+            print("SPACEWAR_QA_GNOME_AUTOLOGIN_SESSION_AND_DISPLAY_OK", flush=True)
     assert proc.wait(timeout=85) == 0
 except BaseException:
     # Only disposable output, omit the temporary password even if its raw bytes

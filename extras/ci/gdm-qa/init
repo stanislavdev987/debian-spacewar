@@ -19,6 +19,11 @@ umask 077
 cp /secret /new/root/spacewar-login.hash
 chown 0:0 /new/root/spacewar-login.hash
 chmod 600 /new/root/spacewar-login.hash
+# TEST ONLY: on COW discarded at VM exit, never the released boot or host.
+test -f /new/etc/gdm3/daemon.conf
+test ! -L /new/etc/gdm3/daemon.conf
+printf '%s\n' '[daemon]' 'AutomaticLoginEnable=true' 'AutomaticLogin=spacewar' >/new/etc/gdm3/daemon.conf
+echo SPACEWAR_QA_COW_AUTOMATIC_LOGIN_ONLY
 cp /watch /new/root/spacewar-gdm-qa
 chmod 0700 /new/root/spacewar-gdm-qa
 cp /watch.service /new/etc/systemd/system/spacewar-gdm-qa.service

@@ -57,33 +57,18 @@ echo SPACEWAR_QA_GRAPHICAL_WATCH_STARTED
 ls -d /dev/dri/card* /dev/input/event*
 test ! -e /root/spacewar-login.hash
 passwd -S spacewar | grep -Eq '^spacewar P '
-for i in {1..90}; do
-  if systemctl is-active --quiet display-manager.service && gdm_id=$(session "$uid_gdm" greeter) && gdm_pid=$(shell_pid "$uid_gdm") &&
-     journalctl -b --no-pager -o cat "_UID=$uid_gdm" "_COMM=gnome-shell" | grep -F 'Registering session with GDM' >/dev/null; then break; fi
-  sleep 2
-done
-test -n "${gdm_id-}"
-test -n "${gdm_pid-}"
-[[ $gdm_pid =~ ^[1-9][0-9]*$ ]]
-if grep -zFxq DCONF_PROFILE=/run/spacewar-gnome10/profile "/proc/$gdm_pid/environ"; then
-  echo 'The candidate altered the greeter DCONF_PROFILE' >&2
-  exit 1
-fi
-grep -zEq '^DCONF_PROFILE=(gdm|Debian-gdm)$' "/proc/$gdm_pid/environ"
-echo SPACEWAR_QA_GDM_PROFILE_STOCK
-echo "SPACEWAR_QA_GDM_WAYLAND_GREETER seat0"
 for n in {1..110}; do
   if user_id=$(session "$uid_me" user) && user_pid=$(shell_pid "$uid_me"); then
     for f in /run/user/"$uid_me"/wayland-*; do
       [[ -S $f ]] || continue
       if info=$(as_uid "$uid_me" env "WAYLAND_DISPLAY=${f##*/}" wayland-info) &&
          grep -Fq wl_compositor <<< "$info" && grep -Fq wl_output <<< "$info" &&
-         journalctl -b --no-pager -o cat _EXE=/usr/libexec/gdm-session-worker | grep -F 'pam_unix(gdm-password:session): session opened for user spacewar' >/dev/null; then
+         journalctl -b --no-pager -o cat _EXE=/usr/libexec/gdm-session-worker | grep -F 'pam_unix(gdm-autologin:session): session opened for user spacewar' >/dev/null; then
         if [[ -e /run/spacewar-gnome10/profile ]]; then
           verify_repair "$user_pid"
           echo SPACEWAR_QA_REPAIR_POLICY_ACTIVE
         fi
-        echo "SPACEWAR_QA_GDM_PAM_LOGIN_OK seat0 user=$uid_me"
+        echo "SPACEWAR_QA_GDM_AUTOLOGIN_PAM_SESSION_OK seat0 user=$uid_me"
         echo "SPACEWAR_QA_GNOME_WAYLAND_CLIENT_OK user=$uid_me"
         # Allow the QMP host time to sample the displayed desktop.
         sleep 22

@@ -1,0 +1,40 @@
+name: GNOME session-control QA on exact Spacewar #10 (ARM64)
+on:
+  push:
+    branches: [repair/gnome10-session-control]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  desktop:
+    if: github.repository == 'stanislavdev987/debian-spacewar' && github.ref == 'refs/heads/repair/gnome10-session-control'
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [baseline, repair]
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Fetch exact full #10 image
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          test "$(uname -m)" = aarch64
+          install -d -m700 qa
+          gh api repos/stanislavdev987/debian-spacewar/actions/artifacts/17080651067/zip >qa/source.zip
+          test "$(stat -c %s qa/source.zip)" = 1034859279
+          echo 'ebfa6a816371ccd25c5ea8c31680ccd92701d6ae29b22c779359e465bdd0328e  qa/source.zip' | sha256sum --strict -c -
+          python3 -IB -c 'import runpy; from pathlib import Path; runpy.run_path("packaging/apt/automation.py")["unpack"](Path("qa/source.zip"), Path("qa/source"), "full")'
+          rm -- qa/source.zip
+      - name: Start Debian graphical target and verify isolated GDM autologin control
+        env:
+          QA_MODE: ${{ matrix.mode }}
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-arm qemu-utils kmod zstd cpio xz-utils e2fsprogs
+          bash extras/ci/gdm-qa/start.sh qa/source "$QA_MODE"
