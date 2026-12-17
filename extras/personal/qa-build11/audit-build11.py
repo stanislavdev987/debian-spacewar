@@ -21,7 +21,10 @@ def fs(op,p,missing=False):
     return r.stdout
 def raw(p): return fs('cat',p)
 def stat(p): return fs('stat',p)
-def absent(p): return fs('stat',p,True)
+core=runpy.run_path(str(src/'hw/prepare-private.py'))
+def absent(p):
+    row=core['stat_paths'](image.parent,image,[p])[p]
+    req(row is None,f'unexpected ext4 entry {p}, type/mode: {row[1:3] if row else None}')
 def exact(root,origin):
     b=raw(root)
     req(b and b==(src/origin).read_bytes(),'rootfs source mismatch: '+root)

@@ -45,6 +45,7 @@ jobs:
           print('SPACEWAR_11_EXACT_ARCHIVE_OK cache-ready ZIP and all release members')
           PY
       - name: Build the same upstream e2fsprogs 1.47.4 version pinned by Termux, Linux ARM64
+        id: termux-tools
         run: |
           set -euo pipefail
           sudo apt-get update -qq
@@ -83,6 +84,8 @@ jobs:
           e2fsck -fn "$raw/rootfs.img"
           python3 -IB extras/personal/qa-build11/audit-build11.py qa-release11 "$raw/rootfs.img"
       - name: Test real e2fs error paths and prepare the already vetted plain-copy cache protocol
+        id: prep-fixtures
+        if: ${{ !cancelled() && steps.termux-tools.outcome == 'success' }}
         run: |
           set -euo pipefail
           b=/data/data/spacewar-qa/files/bin
@@ -91,6 +94,7 @@ jobs:
           git fetch --no-tags --depth=1 origin bc69c0a34548b2d75667ae825c9890bd034803ac
           python3 -IB extras/personal/qa-build11/adapt-r3.py
       - name: Reproduce R2 hard-link denial then exercise exact R3 whole wrapper and reuse
+        if: ${{ !cancelled() && steps.prep-fixtures.outcome == 'success' }}
         run: |
           set -euo pipefail
           w=/data/data/spacewar-qa
