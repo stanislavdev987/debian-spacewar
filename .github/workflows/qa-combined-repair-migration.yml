@@ -1,0 +1,37 @@
+name: Spacewar • QA exact repair adoption and 13-deb migration
+on:
+  push:
+    branches: [qa/combined-repair-migration]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  migration:
+    if: github.repository == 'stanislavdev987/debian-spacewar' && github.ref == 'refs/heads/qa/combined-repair-migration'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 30
+    env:
+      SPACEWAR_BUILD_ID: '50009473046'
+      SPACEWAR_BUILD_HEAD: '31c39553f3085b4de58e4ff11478e227a56e1041'
+      SPACEWAR_BUILD_WORKFLOW_ID: '457640347'
+      SPACEWAR_BUILD_ARTIFACT_ID: '17096945554'
+      SPACEWAR_BUILD_ARTIFACT_SHA256: 'f5dc32d51e0beb76855f85a88e9b61ae1a064be99566c13dd2b968fc27d49da0'
+      SPACEWAR_BUILD_ARTIFACT_SIZE: '397470879'
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Test provenance gates, then fetch the two exact approved public artifacts
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -IB extras/network/repair-upgrade/test-provenance.py
+          python3 -IB extras/network/repair-upgrade/collect.py
+      - name: Build a private repository with a disposable signer only
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends kmod zstd cpio qemu-system-arm sqv gnupg gpg-agent
+          bash extras/network/repair-upgrade/prepare.sh
+      - name: Install all 13 actual ARM64 packages and exercise a dedicated seeded virtio boot disk
+        run: bash extras/network/repair-upgrade/qemu-image.sh input-image cache fixture extras/network/repair-upgrade/upgrade.sh
