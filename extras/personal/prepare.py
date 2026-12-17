@@ -164,6 +164,11 @@ def probe(a):
         ref=d/'tree'
         for p in ('etc','root','usr/lib','usr/share/doc'): (ref/p).mkdir(parents=True)
         (ref/'root').chmod(0o700)
+        firmware=ref/'usr/lib/firmware'
+        firmware.mkdir(mode=0o750)
+        (firmware/'installed.marker').write_bytes(b'preserve-existing-directory\n')
+        (firmware/'installed.marker').chmod(0o644)
+
         (ref/'etc/spacewar-release').write_text('SPACEDEB13\n')
         orig=d/'ext.img'
         img=d/'copy.img'
@@ -173,7 +178,16 @@ def probe(a):
         trial=sp.run(['openssl','passwd','-6','-stdin'],input=os.urandom(24).hex().encode()+b'\n',
                      stdout=sp.PIPE,env=env,check=True).stdout
         check(re.fullmatch(rb'\$6\$[A-Za-z0-9./]{1,16}\$[A-Za-z0-9./]{86}\n',trial),'Нет SHA-512 crypt (-6)')
+        payload=d/'payload/usr/lib/firmware/updates/test-fixture'
+        payload.mkdir(parents=True)
+        (payload/'test.bin').write_bytes(b'FIRMWARE-PROBE\x00\x5a\n')
+        kept=core['stat_paths'](d,img,['/usr/lib/firmware'])['/usr/lib/firmware']
         core['inject'](d,img,False,trial)
+        check(core['stat_paths'](d,img,['/usr/lib/firmware'])['/usr/lib/firmware'][:5]==kept[:5],
+              'Локальная проверка выявила изменение каталога firmware')
+        check(core['batch'](d,img,['cat /usr/lib/firmware/installed.marker']).splitlines()[-1]
+              =='preserve-existing-directory','Изменились исходные данные в каталоге firmware')
+
         check(digest(orig)!=digest(img),'debugfs не записал файл только в копию')
         pkgroot=d/'p'
         (pkgroot/'DEBIAN').mkdir(parents=True)
@@ -265,3 +279,4 @@ def main():
 
 if __name__=='__main__':
     main()
+

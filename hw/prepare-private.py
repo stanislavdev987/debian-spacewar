@@ -40,9 +40,12 @@ def verified_copy(source, target, expected):
 
 def inspect(image):
     subprocess.run(['e2fsck','-f','-n',str(image.resolve())],env=ENV,check=True)
-    tag=subprocess.run(['debugfs','-R','cat /etc/spacewar-release',str(image.resolve())],
-                       env=ENV,capture_output=True,check=True).stdout.splitlines()
-    check(b'SPACEDEB13' in tag,'Нет идентификатора Debian Spacewar в /etc/spacewar-release.')
+    tag='/etc/spacewar-release'
+    paths=stat_paths(image.parent,image,('/etc',tag))
+    check(paths['/etc'] and paths['/etc'][1]=='directory' and
+          paths[tag] and paths[tag][1]=='regular','Идентификатор Debian Spacewar не обычный файл.')
+    check(batch(image.parent,image,['cat '+tag]).splitlines()==['debugfs: cat '+tag,'SPACEDEB13'],
+          'Нет идентификатора Debian Spacewar в /etc/spacewar-release.')
 
 def password():
     with warnings.catch_warnings():
@@ -57,13 +60,49 @@ def password():
           'openssl вернул неожиданный формат. Нужен SHA-512 crypt.')
     return p+b'\n'
 
-def batch(work,image,commands,write=False):
+def _debugfs(work,image,commands,write=False):
     p=subprocess.run(['debugfs']+(['-w'] if write else [])+['-f','-',str(image.resolve())],
                      input='\n'.join(commands)+'\n',text=True,cwd=work,capture_output=True,env=ENV,check=True)
-    errors=[s for s in p.stderr.splitlines() if s.strip() and not s.startswith('debugfs ')
-            and not re.fullmatch(r'(?:ext2fs_mkdir|mkdir): Ext2 directory already exists(?: while creating directory ".*")? *',s)]
+    errors=[s.strip() for s in p.stderr.splitlines() if s.strip() and
+            not re.fullmatch(r'debugfs [0-9][A-Za-z0-9.+_-]* \([^()]+\)',s.strip())]
+    return p.stdout,errors
+
+def batch(work,image,commands,write=False):
+    stdout,errors=_debugfs(work,image,commands,write)
     check(not errors,'debugfs: '+'; '.join(errors[:3]))
-    return p.stdout
+    return stdout
+
+def stat_paths(work,image,names):
+    """Read types by absolute path, never interpreting a write diagnostic as success."""
+    names=list(names)
+    check(len(set(names))==len(names) and all(re.fullmatch(r'/[a-zA-Z0-9._+/-]+',n) for n in names),
+          'Недопустимые или повторные пути ext4')
+    stdout,errors=_debugfs(work,image,['stat '+n for n in names])
+    missing=set()
+    for err in errors:
+        m=re.fullmatch(r'(/[a-zA-Z0-9._+/-]+): File not found by ext2_lookup',err)
+        # A wrong-type parent may make descendants fail stat. That diagnostic
+        # is not ENOENT and must not permit any write.
+        check(m and m[1] in names and m[1] not in missing,'debugfs: '+err)
+        missing.add(m[1])
+    headers=list(re.finditer(r'^debugfs: stat (/[a-zA-Z0-9._+/-]+)[ \t]*$',stdout,re.M))
+    prefix=stdout[:headers[0].start()] if headers else stdout
+    check([m[1] for m in headers]==names and not prefix.strip(),
+          'Неполный или неизвестный вывод debugfs stat')
+    result={}
+    for i,h in enumerate(headers):
+        body=stdout[h.end():headers[i+1].start() if len(headers)>i+1 else len(stdout)].strip()
+        name=h[1]
+        if name in missing:
+            check(not body,'Противоречивый вывод debugfs: '+name)
+            result[name]=None
+            continue
+        meta=re.match(r'Inode:\s+(\d+)\s+Type:\s+(\w+)\s+Mode:\s+([0-7]{4})\b',body)
+        owner=re.search(r'^User:\s+(\d+)\s+Group:\s+(\d+)\b',body,re.M)
+        links=re.search(r'^Links:\s+(\d+)\b',body,re.M)
+        check(meta and owner and links,'Не распознаны атрибуты debugfs: '+name)
+        result[name]=(*meta.groups(),*owner.groups(),links[1])
+    return result
 
 def inject(work,image,grow,hash_bytes):
     # Только наш закрытый временный каталог, не произвольное дерево пользователя.
@@ -71,34 +110,46 @@ def inject(work,image,grow,hash_bytes):
     FW['output'](files,'root/spacewar-login.hash',hash_bytes)
     (files/'root/spacewar-login.hash').chmod(0o600)
     if grow: FW['output'](files,'etc/spacewar-grow-userdata',b'')
-    writes=[]; reads=[]; expected=[]
+    paths={}
     for p in sorted(files.rglob('*')):
         rel=p.relative_to(files).as_posix()
         check(not p.is_symlink() and re.fullmatch('[a-zA-Z0-9._+/-]+',rel),'Недопустимый путь')
-        name='/'+rel
+        check(p.is_dir() or (p.is_file() and p.stat().st_nlink==1),'Требуется каталог или обычный файл без ссылок.')
+        paths['/'+rel]=p
+    before=stat_paths(work,image,paths)
+    writes=[]; dumps=[]; expected=[]
+    dirs={}
+    for name,p in paths.items():
+        old=before[name]
         if p.is_dir():
-            # Не менять режим/владельца существующих системных каталогов.
-            if name not in ('/usr','/usr/lib','/usr/share','/usr/share/doc','/root','/etc'):
+            check(old is None or old[1]=='directory','Путь ext4 не каталог: '+name)
+            if old is None:
                 writes.append('mkdir '+name)
                 for k,v in [('uid',0),('gid',0),('mode','040755')]:
                     writes.append(f'set_inode_field {name} {k} {v}')
+            dirs[name]=old
             continue
-        check(p.is_file(),'Требуется обычный файл.')
+        check(old is None,'Файл в ext4 уже существует; перезапись запрещена: '+name)
+        rel=name[1:]
         perm='0600' if rel=='root/spacewar-login.hash' else '0644'
         writes.append(f'write payload/{rel} {name}')
         for k,v in [('uid',0),('gid',0),('mode','010'+perm)]:
             writes.append(f'set_inode_field {name} {k} {v}')
         dst='check'+str(len(expected))
-        reads.extend([f'stat {name}',f'dump {name} {dst}'])
-        expected.append((perm,work/dst,p))
+        dumps.append(f'dump {name} {dst}')
+        expected.append((name,perm,work/dst,p))
     batch(work,image,writes,True)
-    result=batch(work,image,reads)
-    attrs=re.findall(r'Inode:\s+\d+\s+Type: regular\s+Mode:\s+(\d+)',result)
-    owners=re.findall(r'User:\s+(\d+)\s+Group:\s+(\d+)',result)
-    check(attrs==[perm for perm,_,_ in expected] and owners==[('0','0')]*len(expected),
-          'Ошибка прав или владельца записанных файлов')
-    for _,saved,original in expected:
-        check(saved.is_file() and digest(saved)==digest(original),'Ошибка проверки '+original.name)
+    after=stat_paths(work,image,paths)
+    for name,old in dirs.items():
+        new=after[name]
+        check(new and (new[:5]==old[:5] if old else new[1:5]==('directory','0755','0','0')),
+              'Ошибка проверки каталога ext4: '+name)
+    batch(work,image,dumps)
+    for name,perm,saved,original in expected:
+        row=after[name]
+        check(row and row[1:]==('regular',perm,'0','0','1'),'Ошибка прав или владельца: '+name)
+        check(saved.is_file() and not saved.is_symlink() and digest(saved)==digest(original),
+              'Ошибка проверки '+original.name)
     inspect(image)
 
 def prepare(args):
