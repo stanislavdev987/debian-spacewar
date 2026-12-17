@@ -1,0 +1,64 @@
+name: Honor #10 • native ARM64 private-image reproduction
+on:
+  push:
+    branches: [integration/honor-10-image-test]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  exact-image:
+    if: github.repository == 'stanislavdev987/debian-spacewar' && github.ref == 'refs/heads/integration/honor-10-image-test'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 24
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Verified original public build artefact ZIP, no write tokens
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          python3 -IB - <<'PY'
+          import runpy
+          check = runpy.run_path('packaging/apt/automation.py')
+          api = check['api']
+          head = '36afe6ac251c63561066d7a2ae1b38fe3d273a94'
+          build = 49972059687
+          path = f'actions/runs/{build}'
+          signed = api('releases/tags/apt-49975607627')
+          assert not signed['draft'] and signed['target_commitish'] == head
+          files = check['validate'](api(path), api(path+'/artifacts?per_page=100'), build, head, True)
+          assert files['image'] == (17080651067, 'ebfa6a816371ccd25c5ea8c31680ccd92701d6ae29b22c779359e465bdd0328e')
+          check['download']('full', check['Path']('qa-release10'), files['image'])
+          PY
+      - name: Build the same upstream e2fsprogs 1.47.4 version pinned by Termux, Linux ARM64
+        run: |
+          set -euo pipefail
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends build-essential pkg-config libarchive-dev libblkid-dev uuid-dev zstd
+          d=$(mktemp -d)
+          curl --proto '=https' --proto-redir '=https' -fLsS --retry 2 https://www.kernel.org/pub/linux/kernel/people/tytso/e2fsprogs/v1.47.4/e2fsprogs-1.47.4.tar.xz -o "$d/e2fs.tar.xz"
+          echo "fd5bf388cbdbe006a3d3b318d983b2948382440acc85a87f1e7d108653e8db0b  $d/e2fs.tar.xz" | sha256sum --strict -c -
+          tar -C "$d" --no-same-owner -xf "$d/e2fs.tar.xz"
+          cd "$d/e2fsprogs-1.47.4"
+          if ! ./configure --disable-nls --disable-fsck --disable-defrag --disable-uuidd --disable-e2initrd-helper --disable-libuuid --disable-libblkid --with-libarchive >configure.log 2>&1; then tail -n 50 configure.log; exit 1; fi
+          if ! make -s -j4 >make.log 2>&1; then tail -n 50 make.log; exit 1; fi
+          # Path-layout only. Provisioning uses the runner's sudo to create private
+          # test dirs; image editing thereafter is performed as the ordinary runner.
+          sudo install -d -m 0755 /data/data
+          sudo install -d -m 0700 -o "$(id -u)" -g "$(id -g)" /data/data/spacewar-qa
+          install -d -m 0700 /data/data/spacewar-qa/{home,files/bin}
+          b=/data/data/spacewar-qa/files/bin
+          install -m 0700 debugfs/debugfs e2fsck/e2fsck "$b"
+          install -m 0700 misc/mke2fs "$b/mkfs.ext4"
+          for x in openssl dpkg-deb cat zstd; do install -m 0700 "$(command -v "$x")" "$b/$x"; done
+          test -x "$b/debugfs"
+          "$b/debugfs" -V
+      - name: Run unmodified CLI with disposable OEM inputs, real PTY and verified images; no publication
+        run: |
+          set -euo pipefail
+          w=/data/data/spacewar-qa
+          env -i "HOME=$w/home" "ARTIFACT_INPUT=$PWD/qa-release10" "PREFIX=$w/files" \
+            "PATH=$w/files/bin:/usr/local/bin:/usr/bin:/bin" "TERMUX_VERSION=QA-Linux-ARM64" \
+            LC_ALL=C.UTF-8 LANG=C.UTF-8 /usr/bin/bash extras/personal/verify-honor-10-image.sh
