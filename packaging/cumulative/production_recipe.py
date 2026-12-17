@@ -15,6 +15,11 @@ import production_entry
 # cannot be advertised as a production release without independent approval.
 APPROVED_PRODUCTION_SIGNER=""
 APPROVED_PRODUCTION_CERT_SHA=""
+# Separately reviewed, exact physical persistent-boot evidence is required.
+# 1045 clears SUCCESSFUL on a standard boot_b flash. There is NO accepted
+# mechanism within the current policy to establish durable B after this.
+# Adding a publisher key alone must never turn this work into a release.
+APPROVED_ABL_PERSISTENCE_SHA256=""
 
 def need(ok,msg):
     if not ok:raise ValueError(msg)
@@ -106,5 +111,7 @@ def confirm_release_control(manifest,detached,key,stage,normal,transfer,original
     """
     need(APPROVED_PRODUCTION_SIGNER and APPROVED_PRODUCTION_CERT_SHA and
          carrier.h(key)==APPROVED_PRODUCTION_CERT_SHA,'No approved external production signing authority')
+    need(re.fullmatch(r'[a-f0-9]{64}',APPROVED_ABL_PERSISTENCE_SHA256) and
+         APPROVED_ABL_PERSISTENCE_SHA256!='0'*64,'No independently qualified persistent A063 B boot')
     return carrier.verify_artifacts(manifest,detached,key,'production',carrier.RELEASE_PRIMARY,
                                     APPROVED_PRODUCTION_SIGNER,stage,normal,transfer,original)

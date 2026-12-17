@@ -6,6 +6,7 @@ export LC_ALL=C LANG=C
 unset ANDROID_SERIAL FASTBOOT_SERIAL BASH_ENV ENV GNUPGHOME CDPATH
 readonly APPROVED_KIT_PRIMARY=''
 readonly APPROVED_CERT_SHA256=''
+readonly APPROVED_ABL_PERSISTENCE_SHA256=''
 readonly TERMUX_ROOT='/data/data/com.termux/files'
 readonly SHELL_WAIT=60
 readonly GADGET_WAIT=480
@@ -33,6 +34,11 @@ die() { printf '%s: %s\n' "$phase" "$*" >&2; exit 1; }
 [[ $APPROVED_KIT_PRIMARY =~ ^[A-F0-9]{40}$ && $APPROVED_CERT_SHA256 =~ ^[a-f0-9]{64}$ &&
    $APPROVED_KIT_PRIMARY != "$RELEASE_PRIMARY" ]] ||
    die 'Публичный ключ выпуска этого установщика не утверждён. USB-команд не было.'
+# Independent of signer/key pinning. This build cannot establish indefinite
+# ABL B liveness, so a publisher approving only cryptography cannot arm it.
+[[ $APPROVED_ABL_PERSISTENCE_SHA256 =~ ^[a-f0-9]{64}$ &&
+   $APPROVED_ABL_PERSISTENCE_SHA256 != 0000000000000000000000000000000000000000000000000000000000000000 ]] ||
+   die 'Постоянная загрузка B после записи не подтверждена. USB-команд не было.'
 (( EUID != 0 )) || die 'Сценарий предназначен только для Termux без root.'
 (( $# == 2 )) || die 'Нужны install, resume, status или rollback и каталог подписанного комплекта.'
 readonly action=$1
@@ -356,6 +362,18 @@ assert_abl() {
     fi
     ensure_identity "$where" "$serial" || die 'USB-личность изменилась после проверки загрузчика.'
 }
+assert_b_liveness() {
+    # A filesystem generation preference is not an Android slot flag.
+    # Never ask either host or Linux to set this bit. Limit the update
+    # to a B that ABL already considers bootable and successful. A missing
+    # var or remaining retry count is not evidence that B can keep booting.
+    local where=$1
+    ensure_identity "$where" "$serial" || die 'Личность загрузчика перед проверкой B изменилась.'
+    require_var current-slot b
+    require_var slot-unbootable:b no
+    require_var slot-successful:b yes
+    ensure_identity "$where" "$serial" || die 'Личность загрузчика после проверки B изменилась.'
+}
 load_receipt() {
     local file=$1 sig raw_serial old_number old_hex old_auth
     canon "$file" || die 'Квитанция не является каноническим JSON.'
@@ -479,6 +497,10 @@ flash_once() {
     actual=$(digest "$image")
     [[ $actual == "$expected" && $("$root/stat" -c %s -- "$image") == "$B_BYTES" ]] ||
         die 'Файл полной записи изменился.'
+    # Recheck just before recording an attempt. A separate recovery is
+    # allowed to restore the known previous bytes even if a failed update
+    # left B unconfirmed; its operator still must pass every identity gate.
+    if [[ $kind == update ]]; then assert_b_liveness "$returned"; fi
     # Last action before a command that might write: mark attempted durably.
     # A kill, timeout, lost cable, nonzero status, incomplete ACK or reboot
     # after this line must never cause another attempt automatically.
@@ -496,7 +518,9 @@ flash_once() {
         die 'Не получено полное подтверждение записи именно boot_b. Повтор запрещён.'
     journal_state "$after" "$receipt_hash" "$created"
     if [[ $kind == update ]]; then
-        printf '%s\n' 'ABL подтвердил запись полного boot_b. Фактическое содержимое и запуск Debian пока не подтверждены; перезагрузки не было.'
+        phase='Запись подтверждена ABL; проверка флагов B без записи'
+        assert_b_liveness "$returned"
+        printf '%s\n' 'ABL подтвердил запись boot_b и прежние флаги B. Фактическое содержимое и запуск Debian пока не подтверждены; перезагрузки не было.'
     else
         printf '%s\n' 'ABL подтвердил возврат полного исходного boot_b. Фактическая загрузка ещё не проверена; перезагрузки не было.'
     fi
@@ -510,6 +534,7 @@ if [[ $action == install ]]; then
     # Refuse insufficient write capacity before staging any files to userdata.
     needed=$(( temporary > B_BYTES ? temporary : B_BYTES ))
     assert_abl "$old_usb" "$needed"
+    assert_b_liveness "$old_usb"
     begin_journal
     phase='Однократная временная загрузка'
     limited "$SHELL_WAIT" "$root/termux-fastboot" -s "$serial" boot "$work/temporary-v2.img" >"$work/boot.log" 2>&1 ||

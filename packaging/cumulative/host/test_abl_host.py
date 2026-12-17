@@ -55,6 +55,9 @@ def configure(d,old,gpg,gpgv):
     for name in ('GADGET_WAIT','RESULT_WAIT','ABL_WAIT'):
         import re
         script=re.sub(r'^readonly '+name+r'=\d+', 'readonly '+name+'=4',script,flags=re.M)
+    writetool(d/'host-trust-only',script)
+    script=script.replace("readonly APPROVED_ABL_PERSISTENCE_SHA256=''",
+                          "readonly APPROVED_ABL_PERSISTENCE_SHA256='"+g.digest(b'physical liveness synthetic fixture')+"'")
     writetool(d/'host',script)
     for n in ('mkdir','rmdir','rm','flock','mktemp','realpath','stat','dd','sha256sum','chmod','cmp','cat','timeout',
               'awk','sleep','openssl','od','base64','tr','sync','mv','truncate','date','jq','gpg','gpgv'):
@@ -130,13 +133,25 @@ def fake(d,api,argv):
             print("Writing 'boot_b' FAILED: fixture timeout",file=sys.stderr);raise SystemExit(1)
         if mode=='wrong-ack':
             print("Writing 'userdata' OKAY",file=sys.stderr);return
+        if k=='normal_medium':(d/'flashed').write_text('yes')
         print("Writing 'boot_b'                                     OKAY [  0.100s]",file=sys.stderr);return
     check(argv[2]=='getvar' and len(argv)==4)
     q=argv[3]
     if step in ('init','returned','recovered'):
         values={'product':'Spacewar','serialno':serial,'unlocked':'yes','current-slot':'b','snapshot-update-status':'none',
         'is-userspace':'no','partition-size:boot_b':'0x06000000','partition-size:userdata':'0x388D5D3000',
-        'max-download-size':'0x10000000','has-slot:boot_b':'no','is-logical:boot_b':'no'}
+        'max-download-size':'0x10000000','has-slot:boot_b':'no','is-logical:boot_b':'no',
+        'slot-successful:b':'yes','slot-unbootable:b':'no'}
+        if mode=='initial-b-not-successful' and step=='init':values['slot-successful:b']='no'
+        if mode=='initial-b-unbootable' and step=='init':values['slot-unbootable:b']='yes'
+        if mode=='return-b-not-successful' and step=='returned':values['slot-successful:b']='no'
+        if mode in {'post-flash-b-not-successful','post-flash-conflicting'} and step=='returned' and (d/'flashed').exists():
+            if mode=='post-flash-conflicting' and q=='slot-successful:b':
+                print('slot-successful:b: yes\nslot-successful:b: no',file=sys.stderr);return
+            values['slot-successful:b']='no'
+        if mode=='initial-b-unknown' and step=='init' and q=='slot-successful:b':
+            print("getvar:slot-successful:b FAILED (remote: 'GetVar Variable Not found')",file=sys.stderr);return
+
         if mode=='cap-only-stage':values['max-download-size']='0x2000000'
         if mode=='return-a' and step=='returned':values['current-slot']='a'
         if mode=='return-fastbootd' and step=='returned':values['is-userspace']='yes'
@@ -181,6 +196,8 @@ def run(gpg,gpgv,repo):
     with tempfile.TemporaryDirectory(prefix='sw-honor-abl-host-') as t:
         d=Path(t); temp,kit=configure(d,old,gpg,gpgv)
         tests={'ok':(0,1,1,1),'no-port':(0,1,1,1),'optional-unknown':(0,1,1,1),'optional-unknown-exit0':(0,1,1,1),'optional-io-error':(1,0,0,0),'optional-conflicting':(1,0,0,0),'cap-only-stage':(1,0,0,0),'logical-boot':(1,0,0,0),
+            'initial-b-not-successful':(1,0,0,0),'initial-b-unknown':(1,0,0,0),'initial-b-unbootable':(1,0,0,0),
+            'return-b-not-successful':(1,1,1,0),'post-flash-b-not-successful':(1,1,1,1),'post-flash-conflicting':(1,1,1,1),
             'duplicate-abl':(1,0,0,0),'return-alien-bus':(1,1,1,0),'return-alien-serial':(1,1,1,0),
             'return-alien-port':(1,1,1,0),'return-disconnected':(1,1,1,0),'return-a':(1,1,1,0),'return-fastbootd':(1,1,1,0),
             'wrong-nonce':(1,1,1,0),'wrong-serial-receipt':(1,1,1,0),'wrong-target-receipt':(1,1,1,0),
@@ -200,6 +217,7 @@ def run(gpg,gpgv,repo):
         for mode,(rc,boots,stages,flashes) in tests.items():
             ledger=temp/'home/.spacewar-12-abl-v1'
             if ledger.exists():shutil.rmtree(ledger)
+            (d/'flashed').unlink(missing_ok=True)
             (d/'case').write_text(mode);(d/'step').write_text('init');(d/'trace').write_text('')
             c=exec_host(mode)
             if (c.returncode,*counts())!=(rc,boots,stages,flashes):
@@ -211,10 +229,23 @@ def run(gpg,gpgv,repo):
                 (d/'case').write_text('ok');(d/'step').write_text('recovered')
                 r=exec_host('ok','rollback')
                 assert r.returncode==0 and counts()[2]==2,(r.stdout,r.stderr)
+            if mode.startswith('initial-b-'):assert not ledger.exists()
+            if mode=='return-b-not-successful':assert g.decode((ledger/'state.json').read_bytes())['phase']=='staged'
+            if mode.startswith('post-flash-'):
+                assert g.decode((ledger/'state.json').read_bytes())['phase']=='abl-acknowledged'
+                assert exec_host(mode,'resume').returncode==1 and counts()[2]==1
+                (d/'case').write_text('return-b-not-successful')
+                r=exec_host('return-b-not-successful','rollback')
+                assert r.returncode==0 and counts()[2]==2,(r.stdout,r.stderr)
+                assert g.decode((ledger/'state.json').read_bytes())['phase']=='rollback-acknowledged'
+            for call in commands():
+                assert not any(token in {'set_active','--set-active','erase','reboot','reboot-bootloader','continue'} for token in call[3:])
             print('PASS',mode,flush=True)
         (d/'trace').write_text('')
         assert exec_host('no-trust',script=C/'host/install-spacewar12-abl.sh').returncode==1 and not commands()
-        print('SPACEWAR_HONOR_ABL_HOST_FIXTURE_OK',len(tests)+1)
+        rc=exec_host('trust-only',script=d/'host-trust-only')
+        assert rc.returncode==1 and 'Постоянная загрузка B' in rc.stderr and not commands()
+        print('SPACEWAR_HONOR_ABL_HOST_FIXTURE_OK',len(tests)+2)
 
 if __name__=='__main__':
     if len(sys.argv)>4 and sys.argv[1]=='--fixture':fake(Path(sys.argv[2]),sys.argv[3],sys.argv[4:])

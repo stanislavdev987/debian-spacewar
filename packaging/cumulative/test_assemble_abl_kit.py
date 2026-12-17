@@ -1,4 +1,5 @@
 import io,os,tempfile,unittest,zipfile
+from unittest.mock import patch
 from pathlib import Path
 import assemble_abl_kit as a,carrier,generation as g
 class Assemble(unittest.TestCase):
@@ -26,5 +27,17 @@ class Assemble(unittest.TestCase):
             try:
                 with self.assertRaisesRegex(ValueError,'No approved external production signing authority'):
                     a.assemble(b'x',b'y',b'z',b'w',b'v',b'u',b't',fd,b'q')
+            finally:os.close(fd)
+    def test_publisher_pin_is_not_physical_ABL_qualification(self):
+        with tempfile.TemporaryDirectory() as t:
+            fd=os.open(t,os.O_RDONLY|os.O_DIRECTORY)
+            try:
+                for gate in ('','0'*64,'not-a-pin'):
+                    with self.subTest(gate=gate),patch.multiple(a.production_recipe,
+                        APPROVED_PRODUCTION_SIGNER='f'*40,APPROVED_PRODUCTION_CERT_SHA=carrier.h(b'z'),
+                        APPROVED_ABL_PERSISTENCE_SHA256=gate),patch.object(carrier,'verify_artifacts') as call:
+                        with self.assertRaisesRegex(ValueError,'No independently qualified persistent A063 B boot'):
+                            a.assemble(b'x',b'y',b'z',b'w',b'v',b'u',b't',fd,b'q')
+                        call.assert_not_called()
             finally:os.close(fd)
 if __name__=='__main__':unittest.main()
