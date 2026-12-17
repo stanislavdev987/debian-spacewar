@@ -54,8 +54,8 @@ def authenticated_transport():
     try:
         checked=early_power.admit(hw,fd,fd)
         _,_,uuid,b_uuid,ext4,source=hw.attested
-        if checked.boot_sha256!=source['boot_sha256'] or source['number']==12:
-            raise ValueError('Current/replaced input; no programming promoted')
+        if checked.boot_sha256!=source['boot_sha256']:
+            raise ValueError('Replaced input; no programming promoted')
         load_usb_chain(fd)
     finally:os.close(fd)
     cf='/sys/kernel/config'

@@ -5,7 +5,7 @@ an independently authenticated release with the hardware gates qualified.
 """
 import os,stat,subprocess
 from pathlib import Path
-import carrier,early_media,generation as g,normal_reconcile,normal_shim
+import carrier,early_media,generation as g
 
 NORMAL_CFG='spacewar-production-normal-cfg-v1'
 
@@ -26,6 +26,10 @@ def permanent_activation():
     early_media.ident_boot_environment('stage')
     import early_controller,physical_activation,stage_ready
     with early_controller.authenticated_transport() as (bundle,notify):
+        if bundle.qualified_original['number']==12:
+            stage_ready.verify_installed_current_without_writes(bundle)
+            notify.finish('already-current-no-write')
+            return dict(status='already-current-no-write',source=12,desktop_validated=False)
         with stage_ready.prepare_qualified(bundle) as (ready,binding,holder,proof,memo):
             need(proof.is_dir() and ready['status']=='prepared-not-activated','No actual durable ready proof')
             driver=physical_activation.bind(binding,holder,memo)
@@ -52,6 +56,7 @@ def boot_normal():
     same authenticated userdata is mounted read-write for normal Debian.
     """
     early_media.ident_boot_environment('normal')
+    import normal_reconcile,normal_shim
     conf=os.open('/etc',os.O_RDONLY|os.O_DIRECTORY|os.O_NOFOLLOW|os.O_CLOEXEC)
     try:
         dev=os.fstat(conf).st_dev
