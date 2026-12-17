@@ -212,6 +212,14 @@ class BlockIO:
         need(inspect(fd,self.held[2],writing=writing)==self.scope and self.authorize(self.scope) is True,
              'Block lease topology, signed role or platform no longer attested')
         return self.scope.fingerprint()
+    def snapshot(self,fd):
+        self._access(fd)
+        s=os.fstat(fd)
+        # These are the special node's filesystem timestamps, not the bytes
+        # on the medium. The kernel/udev may change them when opening/reading.
+        # Scope+exclusive holders and independent full direct byte hashes
+        # are the trusted raw-device evidence, not block-node mtime/ctime.
+        return (s.st_dev,s.st_ino,stat.S_IFMT(s.st_mode),s.st_rdev,s.st_size)
     def _access(self,fd,writing=False):
         need(self.held is not None and self.held[0]==fd and (not writing or self.held[1]),
              'Direct I/O escaped the authorized descriptor')
