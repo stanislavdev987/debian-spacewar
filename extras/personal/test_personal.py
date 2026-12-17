@@ -121,9 +121,18 @@ class Common(unittest.TestCase):
                 fw.unlink()
 
     def test_real_debugfs_error_is_not_treated_as_existing_directory(self):
-        with self.assertRaisesRegex(ValueError,'debugfs:'):
-            self.core['batch'](self.d,self.img,['not-a-debugfs-command'])
-        self.assertEqual(M['digest'](self.img),self.want)
+        for command,token in [('not-a-debugfs-command','not-a-debugfs-command'),
+                              ('stat /not-a-real-ext4-path','not-a-real-ext4-path')]:
+            with self.subTest(command=command),self.assertRaises((ValueError,sp.CalledProcessError)) as caught:
+                self.core['batch'](self.d,self.img,[command])
+            error=caught.exception
+            if isinstance(error,sp.CalledProcessError):
+                self.assertNotEqual(error.returncode,0)
+                self.assertIn(token,error.stderr)
+            else:
+                self.assertIn('debugfs:',str(error))
+                self.assertIn(token,str(error))
+            self.assertEqual(M['digest'](self.img),self.want)
 
     def test_full_raw(self): self.go(parts=False)
     def test_full_split(self): self.go(parts=True,grow=True)
