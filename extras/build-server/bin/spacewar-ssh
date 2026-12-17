@@ -4,14 +4,19 @@ set -euo pipefail
 export PATH=/usr/sbin:/usr/bin:/sbin:/bin
 unit=spacewar-sshd.service
 root=/etc/spacewar/ssh
+run=/run/spacewar-ssh
+validator=/usr/libexec/spacewar/ssh_config.py
 usage() {
-    echo 'sudo spacewar-ssh setup USER КЛЮЧ.pub IP [PORT] | start | enable | stop | disable | status' >&2
+    echo 'sudo spacewar-ssh setup USER КЛЮЧ.pub IP [PORT] | start | enable [--network UUID] | stop | disable | network-off | status' >&2
     exit 64
 }
-[[ $EUID == 0 ]] || usage
-mkdir -p -m 0755 /run/lock
-exec 8>/run/lock/spacewar-ssh.lock
-flock -x 8
+[[ $EUID == 0 && $# -ge 1 ]] || usage
+# /run itself is root-owned. Do not open a file in the shared /run/lock.
+if [[ ! -e "$run" && ! -L "$run" ]]; then mkdir -m 0700 -- "$run" || test -d "$run"; fi
+[[ ! -L "$run" && -d "$run" && "$(stat -c '%u:%a' -- "$run")" == 0:700 ]] || exit 69
+exec 8>"$run/lock"
+if [[ $1 == _network-event ]]; then flock -nx 8 || exit 0; else flock -x 8; fi
+paused=$run/paused
 check_other() {
     for s in ssh.socket ssh.service; do
         if systemctl is-active --quiet "$s" || systemctl is-enabled --quiet "$s"; then
@@ -20,7 +25,7 @@ check_other() {
         fi
     done
 }
-case "${1:-}" in
+case "$1" in
     setup)
         [[ $# == 4 || $# == 5 ]] || usage
         check_other
@@ -29,20 +34,61 @@ case "${1:-}" in
         fi
         install -d -o root -g root -m 0755 /run/sshd
         shift
-        /usr/libexec/spacewar/ssh_config.py setup "$@" ;;
+        "$validator" setup "$@" ;;
     start|enable)
-        [[ $# == 1 ]] || usage
+        [[ $# == 1 || ( $1 == enable && $# == 3 && $2 == --network ) ]] || usage
         check_other
         [[ -s "$root/sshd_config" ]] || { echo 'Сначала setup.' >&2; exit 69; }
+        if [[ $# == 3 ]]; then
+            if systemctl is-active --quiet "$unit"; then
+                echo 'Перед изменением сетевого ограничения остановите SSH из локальной консоли.' >&2; exit 69
+            fi
+            install -d -o root -g root -m 0755 /run/sshd
+            "$validator" set-network "$root/sshd_config" "$3"
+        fi
         systemctl start "$unit"
         systemctl is-active --quiet "$unit"
         if [[ $1 == enable ]]; then systemctl enable "$unit"; fi
+        rm -f -- "$paused"
         echo 'Слушающий адрес:'
         grep -E '^(ListenAddress|Port|AllowUsers) ' "$root/sshd_config"
         ssh-keygen -lf "$root/host_ed25519.pub" ;;
     stop|disable)
         [[ $# == 1 ]] || usage
+        : >"$paused"
         if [[ $1 == disable ]]; then systemctl disable --now "$unit"; else systemctl stop "$unit"; fi ;;
+    network-off)
+        [[ $# == 1 ]] || usage
+        if systemctl is-active --quiet "$unit" || systemctl is-enabled --quiet "$unit"; then
+            echo 'Сначала локально выполните sudo spacewar-ssh disable.' >&2; exit 69
+        fi
+        "$validator" clear-network "$root/sshd_config" ;;
+    _network-event)
+        [[ $# == 4 ]] || exit 0
+        systemctl is-enabled --quiet "$unit" || exit 0
+        # Dispatch is only an opt-in recovery path; "stop" still stops for this boot.
+        [[ ! -e "$paused" ]] || exit 0
+        action=$2 uuid=$3 iface=$4
+        scope=$root/network.uuid
+        [[ -f "$scope" && ! -L "$scope" ]] || exit 0
+        [[ "$(stat -c '%u:%a' -- "$scope")" == 0:600 && $(cat -- "$scope") == "$uuid" ]] || exit 0
+        case "$action" in
+            down|vpn-down)
+                # Bound to this approved profile, not merely to its address.
+                systemctl --no-block stop "$unit" ;;
+            up|vpn-up|dhcp4-change|dhcp6-change|reapply)
+                # sshd -T needs the privilege-separation directory, even when
+                # the listener is stopped and systemd removed RuntimeDirectory.
+                install -d -o root -g root -m 0755 /run/sshd
+                # Use current address and active NM UUID, not untrusted event fields.
+                if "$validator" check-network "$root/sshd_config" "$uuid" "$iface" >/dev/null 2>&1; then
+                    systemctl is-active --quiet "$unit" && exit 0
+                    check_other
+                    systemctl --no-block start "$unit"
+                elif systemctl is-active --quiet "$unit"; then
+                    systemctl --no-block stop "$unit"
+                fi ;;
+        esac ;;
     status) [[ $# == 1 ]] || usage; exec systemctl status "$unit" --no-pager ;;
     *) usage ;;
 esac

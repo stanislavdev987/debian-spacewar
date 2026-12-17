@@ -46,3 +46,5 @@ cf8baab68080a3f75e92f6ea78be8daee90cb7cb6174ab451d1de765ac266e97  0061-spacewar-
 1a8ebeb19f28cc87e90285f419cd86db964706f1d46f99d4b8dec89849e3712e  config-postmarketos-qcom-sc7280.aarch64
 eee3421f3e9683451e7e81af41e9e41781a08bdd5d395f20246b036f1c1a1ba1  0062-spacewar-visionox-backlight.patch
 ba2e005fdeeef9670220ed7317b1c3eed34db4b3db8aa55daf533efcbcae8e09  0064-spacewar-fts-cleanup.patch
+f5f848b8ea20c06f034edd11d0f89f03aab6541ed400e151ee407203c69ea2ce  0065-arm64-dts-qcom-kodiak-adsp-heap-no-map.patch
+ffb548410f412780bb1c209d050524b173293a205847ffbde403195f45fded11  0066-arm64-dts-qcom-spacewar-wcn6750-calibration-variant.patch

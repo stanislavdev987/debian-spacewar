@@ -5,4 +5,5 @@ Name[ru]=Начальная настройка экрана Spacewar
 Exec=/usr/bin/spacewar-panel --first-login
 OnlyShowIn=GNOME;
 NoDisplay=true
+Hidden=true
 Terminal=false

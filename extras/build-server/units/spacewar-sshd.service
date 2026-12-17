@@ -14,7 +14,7 @@ RuntimeDirectory=sshd
 RuntimeDirectoryMode=0755
 ExecStartPre=/usr/libexec/spacewar/ssh_config.py check /etc/spacewar/ssh/sshd_config
 ExecStart=/usr/sbin/sshd -D -e -f /etc/spacewar/ssh/sshd_config
-# No automatic retries if the approved address is absent during boot.
+# Without explicit --network UUID there is no automatic retry on new interfaces.
 
 [Install]
 WantedBy=multi-user.target

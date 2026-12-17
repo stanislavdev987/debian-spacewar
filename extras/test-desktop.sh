@@ -131,7 +131,7 @@ if (( !base )); then
     assert_package spacewar-workstation
     UUID=spacewar-touch@spacewar.local
     active=$(gsettings get org.gnome.shell enabled-extensions)
-    [[ "$active" == *"'$UUID'"* ]]
+    [[ "$active" != *"'$UUID'"* ]]
     p=/usr/share/gnome-shell/extensions/$UUID
     test -s "$p/stylesheet.css"
     test -x /usr/bin/spacewar-touch-run

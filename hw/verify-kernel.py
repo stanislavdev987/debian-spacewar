@@ -25,7 +25,10 @@ def verify_device(tree):
     def reference(src,field,dst):
         ph=dst.get('phandle',b'')
         need(len(ph)==4 and src.get(field)==ph,'Неверная связь '+field)
-    reference(single('qcom,wcn6750-wifi'),'qcom,rproc',single('qcom,sc7280-wpss-pas'))
+    wifi=single('qcom,wcn6750-wifi')
+    need(wifi.get('qcom,calibration-variant')==b'Nothing_Spacewar\0',
+         'WCN6750 должен запрашивать штатную калибровку Nothing_Spacewar')
+    reference(wifi,'qcom,rproc',single('qcom,sc7280-wpss-pas'))
     need('qcom,local-bd-address-broken' in single('qcom,wcn6750-bt'),'Изменилось условие локального адреса WCN6750')
     single('qcom,sc7280-mpss-pas')
     single('qcom,sc7280-ipa')

@@ -1,0 +1,20 @@
+From: Danila Tikhonov <danila@mainlining.org>
+Subject: [PATCH] arm64: dts: qcom: sm7325-nothing-spacewar: Add ath11k calibration-variant
+
+Upstream: 5be53952fda81a465fbd5fd564b04f38b4a62243
+https://github.com/torvalds/linux/commit/5be53952fda81a465fbd5fd564b04f38b4a62243
+
+Use the Nothing_Spacewar WCN6750 board-data selector. This does not change
+the bundled firmware, regulator/clock settings or regulatory configuration.
+
+--- a/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
++++ b/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
+@@ -2010,6 +2010,8 @@
+ };
+ 
+ &wifi {
++	qcom,calibration-variant = "Nothing_Spacewar";
++
+ 	status = "okay";
+ };
+ 
