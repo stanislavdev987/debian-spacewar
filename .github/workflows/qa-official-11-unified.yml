@@ -1,0 +1,31 @@
+name: Spacewar • QA unified offline 11
+on:
+  push:
+    branches: [qa/official-11-unified]
+permissions:
+  actions: read
+  contents: read
+jobs:
+  disposable-arm64:
+    if: github.repository == 'stanislavdev987/debian-spacewar' && github.ref == 'refs/heads/qa/official-11-unified'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Fetch frozen official original 10 only
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB extras/network/official-11-unified/collect.py
+      - name: Frozen signer, dependencies, exact official APT and embedded capsule
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends kmod zstd cpio qemu-system-arm gpgv gnupg binutils
+          bash extras/network/official-11-unified/prepare.sh
+          bash extras/network/official-11-unified/make-runtime.sh fixture stage-runtime
+          python3 -IB extras/network/official-11-unified/code/test_hardware_readonly.py
+      - name: Unified normal Linux admission then real APT and file journal (no hardware)
+        run: |
+          d=extras/network/official-11-unified
+          bash "$d/qemu-image.sh" input-image cache fixture "$d/upgrade.sh" stage-runtime
