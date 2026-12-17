@@ -36,5 +36,5 @@ jobs:
         run: |
           set -euo pipefail
           sudo apt-get update -qq
-          sudo apt-get install -y -qq --no-install-recommends qemu-system-arm qemu-utils kmod zstd cpio xz-utils
+          sudo apt-get install -y -qq --no-install-recommends qemu-system-arm qemu-utils kmod zstd cpio xz-utils e2fsprogs
           bash extras/ci/gdm-qa/start.sh qa/source "$QA_MODE"

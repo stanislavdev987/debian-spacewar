@@ -55,7 +55,7 @@ cp "$here/spacewar-gdm-qa.service" rd/watch.service
 chmod 0755 rd/init rd/watch
 : >rd/mods
 # Debian generic DRM, unlike Debian cloud, includes virtio-gpu.
-for mod in virtio_mmio virtio_blk virtio_rng virtio_gpu virtio_input ext4 autofs4 zram; do
+for mod in virtio_mmio virtio_blk virtio_rng virtio_gpu virtio_input evdev ext4 autofs4 zram; do
   modprobe --show-depends -d "$w/kernel" -S "$v" "$mod" >deps
   while read -r op path rest; do
     [[ $op == builtin ]] && continue
@@ -66,7 +66,7 @@ for mod in virtio_mmio virtio_blk virtio_rng virtio_gpu virtio_input ext4 autofs
     echo "/modules/$name" >>rd/mods
   done <deps
 done
-test -s rd/modules/virtio-gpu.ko
+test -s rd/modules/virtio-gpu.ko && test -s rd/modules/evdev.ko
 # Nine digits use the same virtual keyboard row in the layout of the test greeter.
 python3 -IB -c 'import secrets; print(secrets.randbelow(9 * 10**9) + 10**9)' >pw
 openssl passwd -6 -stdin <pw >rd/secret
@@ -74,4 +74,15 @@ openssl passwd -6 -stdin <pw >rd/secret
 rc=0
 python3 -IB "$here/drive.py" "kernel/boot/vmlinuz-$v" "$2" || rc=$?
 verify_raw
+if ((rc)); then
+  echo 'Collecting bounded virtual-guest journal (no public artifacts).'
+  qemu-img convert -q -f qcow2 -O raw -S 4096 cow.qcow2 failed.raw
+  install -d -m700 vjournal
+  debugfs -R 'rdump /var/log/journal vjournal' failed.raw
+  for d in vjournal/journal/*; do
+    [[ -d "$d" ]] || continue
+    journalctl -D "$d" -b -0 -o cat --no-pager -u gdm.service -u systemd-logind.service -u spacewar-gdm-qa.service -u spacewar-enrol.service -n 100 || :
+    journalctl -D "$d" -b -0 -o cat --no-pager _COMM=gnome-shell -n 45 || :
+  done
+fi
 exit "$rc"

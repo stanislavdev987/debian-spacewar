@@ -21,7 +21,7 @@ proc = subprocess.Popen([
     "-device", "virtio-blk-device,drive=guest",
     "-device", "virtio-rng-device", "-device", "virtio-gpu-pci",
     "-device", "virtio-keyboard-pci", "-device", "virtio-tablet-pci",
-    "-append", "console=ttyAMA0 rdinit=/init panic=4 systemd.show_status=no spacewar.qemu-gdm-qa=1",
+    "-append", "console=tty1 console=ttyAMA0 rdinit=/init panic=4 systemd.show_status=no spacewar.qemu-gdm-qa=1",
 ])
 def serial():
     p = Path("serial")
@@ -67,7 +67,7 @@ try:
         with peer.makefile("rwb", buffering=0) as qmp:
             assert "QMP" in json.loads(qmp.readline())
             call("qmp_capabilities")
-            wait("GDM Wayland greeter",lambda: "SPACEWAR_QA_GDM_WAYLAND_GREETER" in serial(),440)
+            wait("GDM Wayland greeter",lambda: "SPACEWAR_QA_GDM_WAYLAND_GREETER" in serial(),240)
             assert "SPACEWAR_QA_GDM_PROFILE_STOCK" in serial()
             print("SPACEWAR_QA_GDM_WAYLAND_GREETER AND STOCK_PROFILE", flush=True)
             time.sleep(7)

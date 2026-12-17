@@ -27,6 +27,7 @@ mkdir -p /new/etc/systemd/system/graphical.target.wants
 ln -s ../spacewar-gdm-qa.service /new/etc/systemd/system/graphical.target.wants/spacewar-gdm-qa.service
 # Only the board-specific growth/clock policy is irrelevant to this virtual disk.
 ln -sf /dev/null /new/etc/systemd/system/spacewar-swap.service
+ln -sf /dev/null /new/etc/systemd/system/serial-getty@ttyAMA0.service
 # These are the exact candidate production bytes; no software-render flag.
 umask 022
 case "$(cat /variant)" in

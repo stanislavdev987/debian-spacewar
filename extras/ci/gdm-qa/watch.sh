@@ -49,11 +49,12 @@ show_failure() {
   loginctl list-sessions --no-legend || :
 }
 trap '[[ $? == 0 ]] || show_failure' EXIT
-systemctl is-active --quiet display-manager.service
+echo SPACEWAR_QA_GRAPHICAL_WATCH_STARTED
+ls -d /dev/dri/card* /dev/input/event*
 test ! -e /root/spacewar-login.hash
 passwd -S spacewar | grep -Eq '^spacewar P '
 for i in {1..90}; do
-  if gdm_id=$(session "$uid_gdm" greeter) && shell_up "$uid_gdm"; then break; fi
+  if systemctl is-active --quiet display-manager.service && gdm_id=$(session "$uid_gdm" greeter) && shell_up "$uid_gdm"; then break; fi
   sleep 2
 done
 test -n "${gdm_id-}" && shell_up "$uid_gdm"
