@@ -115,6 +115,7 @@ def receive(ep_out, ep_in, *, expected_sha256, length, timeout_s=180):
             _reply(ep_in, b'FAILunexpected size', end)
             continue
         fd = os.memfd_create('spacewar-signed-import', flags=os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+        os.fchmod(fd,0o600)  # importer refuses group/world-writable transport FDs
         try:
             _reply(ep_in, b'DATA' + ('%08x' % length).encode('ascii'), end)
             count, check = 0, hashlib.sha256()

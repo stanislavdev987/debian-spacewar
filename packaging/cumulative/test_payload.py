@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-import os,runpy,tempfile,tarfile
+import fcntl,os,runpy,tempfile,tarfile
 from pathlib import Path
 m=runpy.run_path(str(Path(__file__).with_name('payload.py')))
 src=Path(os.environ['SPACEWAR_CURRENT_SIGNED'])
@@ -43,7 +43,14 @@ with tempfile.TemporaryDirectory(prefix='spacewar-payload-test-') as t:
         reject(lambda:consume(corrupted))
         with tempfile.TemporaryDirectory() as k:
             reject(lambda:m['plan'](meta,key,Path(k),now=1))
-        stage=consume(capsule)
+        fd=os.memfd_create('qa-only-fixture',os.MFD_CLOEXEC|os.MFD_ALLOW_SEALING)
+        try:
+            os.fchmod(fd,0o600)
+            data=capsule.read_bytes()
+            assert os.write(fd,data)==len(data)
+            fcntl.fcntl(fd,fcntl.F_ADD_SEALS,fcntl.F_SEAL_WRITE|fcntl.F_SEAL_GROW|fcntl.F_SEAL_SHRINK|fcntl.F_SEAL_SEAL)
+            stage=m['consume'](fd,ram,key)
+        finally:os.close(fd)
         assert {p.name for p in stage.iterdir()}==set(members)|set(m['META'])
         for n,(sha,sz) in members.items():
             b=(stage/n).read_bytes();assert len(b)==sz and m['h'](b)==sha

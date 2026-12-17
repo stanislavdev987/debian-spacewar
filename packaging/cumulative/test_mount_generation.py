@@ -25,6 +25,13 @@ with tempfile.TemporaryDirectory(prefix='spacewar-bind-test-') as t:
         (node/'usr').mkdir();(node/'usr/candidate').write_bytes(b'new')
         a=os.open(v,m['READ']);b=os.open(node,m['READ']);d=os.open(pr,m['READ'])
         try:
+            nested=v/'home'/'nested';nested.mkdir()
+            subprocess.run(['mount','-t','tmpfs','-o','size=1m','tmpfs',nested],check=True)
+            try:
+                try:m['assemble'](a,b,d,'newroot')
+                except m['Refused']:pass
+                else:raise AssertionError('recursive shared mount was silently omitted')
+            finally:subprocess.run(['umount',nested],check=True)
             c=m['assemble'](a,b,d,'newroot')
             done=True
             assert os.fstat(c).st_ino==node.stat().st_ino

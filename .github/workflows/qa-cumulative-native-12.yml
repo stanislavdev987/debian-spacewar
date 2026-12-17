@@ -1,0 +1,26 @@
+name: Spacewar • isolated cumulative native ARM64 QA
+on:
+  push:
+    branches: [qa/cumulative-native-12]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  disposable-clone:
+    if: github.repository == 'stanislavdev987/debian-spacewar' && github.ref == 'refs/heads/qa/cumulative-native-12'
+    strategy:
+      fail-fast: false
+      matrix:
+        older: ['9', '11']
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Read public exact historical source artifact
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -IB packaging/cumulative/qa/fetch_old.py ${{ matrix.older }}
+      - name: Verify official target and prove actual APT isolated clone on disposable ext4
+        run: bash packaging/cumulative/qa/native.sh ${{ matrix.older }}
