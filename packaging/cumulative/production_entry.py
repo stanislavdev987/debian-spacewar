@@ -12,7 +12,7 @@ NORMAL_CFG='spacewar-production-normal-cfg-v1'
 def need(condition,text):
     if not condition:raise ValueError(text)
 def normal_config(key,fingerprint):
-    need(carrier.SIG_KEY.fullmatch(fingerprint),'Invalid independently trusted normal verifier')
+    need(carrier.SIG_KEY.fullmatch(fingerprint) and fingerprint!=carrier.RELEASE_PRIMARY,'Invalid or nonindependent normal verifier')
     return g.canonical(dict(format=NORMAL_CFG,abi=carrier.TARGET_ABI,authority=carrier.TARGET_AUTHORITY,
                             purpose='production',signer=fingerprint,key_sha256=carrier.h(key)))
 

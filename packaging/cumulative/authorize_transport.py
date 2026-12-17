@@ -29,7 +29,7 @@ def need(condition,msg):
 
 def configure(transfer,build_fpr,kitkey,original,*,purpose):
     need(purpose in {"lab","production"} and carrier.SIG_KEY.fullmatch(build_fpr) and
-         (purpose!="lab" or build_fpr!=carrier.RELEASE_PRIMARY) and 0<len(kitkey)<=65536,
+         build_fpr!=carrier.RELEASE_PRIMARY and 0<len(kitkey)<=65536,
          "invalid trusted updater edition/key pin")
     x=carrier.official(original)
     return generation.canonical(dict(format=CFG,purpose=purpose,builder_fingerprint=build_fpr,
@@ -63,7 +63,7 @@ def read_config(raw,kitkey,*,required_purpose):
          (CFG,required_purpose,carrier.RELEASE_PRIMARY,carrier.TARGET_AUTHORITY,carrier.TARGET_ABI),
          "unsupported effective immutable mode or release")
     need(carrier.SIG_KEY.fullmatch(obj["builder_fingerprint"]) and
-         (required_purpose!="lab" or obj["builder_fingerprint"]!=carrier.RELEASE_PRIMARY) and
+         obj["builder_fingerprint"]!=carrier.RELEASE_PRIMARY and
          carrier.h(kitkey)==obj["builder_certificate_sha256"],
          "updater key does not match immutable boot configuration")
     need(type(obj["transfer_length"]) is int and carrier.OFFICIAL_CAPSULE_SIZE<obj["transfer_length"]<=carrier.TRANSFER_MAX and
