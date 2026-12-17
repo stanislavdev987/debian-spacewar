@@ -1,0 +1,30 @@
+name: QA cumulative exact-B direct block
+on:
+  push:
+    branches: [qa/exact-b-block-lease]
+    paths: [".github/workflows/qa-block12.yml", "packaging/block-activation-qa/**"]
+permissions:
+  contents: read
+jobs:
+  disposable-gpt-arm64:
+    if: github.repository == 'stanislavdev987/debian-spacewar' && github.ref == 'refs/heads/qa/exact-b-block-lease'
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Prepare disposable loop QA dependencies
+        run: |
+          test "$(uname -m)" = aarch64
+          sudo -n apt-get update -qq
+          sudo -n apt-get install -y --no-install-recommends gdisk util-linux
+          test -c /dev/loop-control
+      - name: Regular fixture regression
+        run: |
+          export PYTHONPATH="$PWD/packaging/block-activation-qa:$PWD/packaging/cumulative:$PWD/boot"
+          python3 -B packaging/block-activation-qa/test_activation.py
+      - name: Kernel block ioctl and full guarded persistent B transaction
+        run: |
+          export QA_PYTHONPATH="$PWD/packaging/block-activation-qa:$PWD/packaging/cumulative:$PWD/boot"
+          sudo -n env PYTHONPATH="$QA_PYTHONPATH" python3 -B packaging/block-activation-qa/test_block_lease.py
