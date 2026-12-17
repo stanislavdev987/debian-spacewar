@@ -101,7 +101,7 @@ jobs:
         run: |
           set -o pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends e2fsprogs kmod zstd device-tree-compiler qemu-system-arm cpio xz-utils
+          sudo apt-get install -y --no-install-recommends e2fsprogs kmod zstd device-tree-compiler qemu-system-arm qemu-utils cpio xz-utils openssl
           mkdir kernel-out
           tar -C kernel-out --zstd -xf kernel.tar.zst
           rm kernel.tar.zst
@@ -123,6 +123,9 @@ jobs:
           python3 -B extras/probe/qemu-probe.py "$PWD/kernel-out" "$PWD/out" "$RUNNER_TEMP/spacewar-qemu-probe"
           cat "$RUNNER_TEMP/spacewar-qemu-probe/result.json"
           if [[ "$SPACEWAR_PROFILE" == full ]]; then
+            # Real PAM login and Wayland rendering in a disposable ARM64 VirtIO guest, not on A063.
+            bash extras/ci/gdm-qa/start.sh "$PWD/out" 2>&1 | tee -a system.log
+            grep -Fxq 'SPACEWAR_QA_GNOME_AUTH_SESSION_AND_DISPLAY_OK' system.log
             bash extras/ci/qemu-userspace.sh "$PWD/out" "$HOME/trixie-debs" 2>&1 | tee -a system.log
           fi
           mkdir release
