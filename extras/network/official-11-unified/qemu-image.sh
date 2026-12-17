@@ -64,6 +64,7 @@ cat >rd/init <<'INIT'
 #!/bin/sh
 set -eu
 export PATH=/bin
+trap 'rc=$?; echo "SPACEWAR11_UNIFIED_EARLY_STOP=$rc"; /bin/busybox poweroff -f; while :; do /bin/busybox sleep 60; done' EXIT
 /bin/busybox --install -s /bin
 mount -t devtmpfs devtmpfs /dev
 mount -t proc proc /proc
@@ -74,6 +75,7 @@ for i in 1 2 3 4 5; do [ -b /dev/vda ] && break; sleep 1; done
 # Only QEMU virt reaches this code. fsck is forced read-only and exits before
 # the first writable attachment on any bad structure. No raw boot device.
 test ! -b /dev/vdb
+test -x /lib/ld-linux-aarch64.so.1 && test -x /usr/bin/e2fsck
 /usr/bin/e2fsck -fn /dev/vda
 mount -t ext4 -o ro,noload,nodev,nosuid,noexec /dev/vda /new
 /usr/bin/python3.13 -IB /sw11/early-qa.py

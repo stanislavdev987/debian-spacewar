@@ -66,6 +66,7 @@ while want:
         if libname not in known:
             known[libname]=q
             shutil.copyfile(q,libpath/libname)
+            (libpath/libname).chmod(0o755)
             want.append(libpath/libname)
     for soname in re.findall(r'Shared library: \[([A-Za-z0-9._+-]+)\]',dyn):
         if soname in known:continue
@@ -114,12 +115,14 @@ for f in sorted(dst.rglob('*')):
     assert name not in stock, 'Boot files changed by runtime overlay: '+name
     if stat.S_ISDIR(st.st_mode):cpio(name,stat.S_IFDIR|0o755,b'')
     elif f.is_symlink():cpio(name,stat.S_IFLNK|0o777,os.readlink(f).encode())
-    elif f.is_file():cpio(name,stat.S_IFREG|(0o755 if name.startswith('usr/bin/') else 0o644),f.read_bytes())
+    elif f.is_file():cpio(name,stat.S_IFREG|(0o755 if (name.startswith('usr/bin/') or name.endswith('/ld-linux-aarch64.so.1')) else 0o644),f.read_bytes())
     else:raise ValueError(name)
 cpio('TRAILER!!!',0,b'')
 archive=gzip.compress(bytes(buf),compresslevel=6,mtime=0)
 total=len(original)+len(archive)
 margin=(15<<20)-total
+ld=dst/'lib/ld-linux-aarch64.so.1'
+assert ld.is_symlink() and (ld.stat().st_mode & 0o777)==0o755
 print('EXACT_STAGING_TOOLS_CLOSURE',count,'ELF,',len(known),'SONAME files,',len(modnames),'signed ADSP/mux modules')
 print('COMPRESSED_RAMDISK_COMPONENTS existing_exact_boot11=',len(original),'runtime_and_capsule=',len(archive),
       'total=',total,'bytes, margin_to_15MiB=',margin,flush=True)
