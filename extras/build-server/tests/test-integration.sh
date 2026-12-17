@@ -21,7 +21,8 @@ id_user=swsmoke
 useradd -m -s /bin/bash -G sudo "$id_user"
 # Random, unpublished password so PAM account state permits key login. SSH
 # explicitly prohibits password auth even for this account.
-printf '%s:%s\n' "$id_user" "$(head -c 24 /dev/urandom|base64)" | chpasswd
+password=$(head -c 24 /dev/urandom | base64)
+printf '%s:%s\n' "$id_user" "$password" | chpasswd
 ssh-keygen -t ed25519 -N '' -q -f "$m/user"
 ssh-keygen -t ed25519 -N '' -q -f "$m/wrong"
 deny systemctl is-active --quiet spacewar-sshd.service
@@ -33,9 +34,18 @@ spacewar-ssh start
   cut -d' ' -f1-2 /etc/spacewar/ssh/host_ed25519.pub
 } >"$m/hosts"
 opts=(-o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile="$m/hosts"
-    -o IdentitiesOnly=yes -o ConnectTimeout=3)
+    -o IdentitiesOnly=yes -o ConnectTimeout=20)
 addr=127.0.0.1
 uid=$(id -u "$id_user")
+as_user() (
+    cd "/home/$id_user"
+    exec setpriv --reuid="$uid" --regid="$(id -g "$id_user")" --init-groups --reset-env -- "$@"
+)
+admin() {
+    # Authenticate via stdin, no credentials in argv, sudoers or the serial log.
+    printf '%s\n' "$password" | as_user /usr/bin/sudo -k -S -p '' -- "$@"
+}
+deny as_user /usr/bin/sudo -kn -- /usr/bin/true
 sudo -V | sed -n '1p'
 out=
 for _ in {1..10}; do
@@ -58,20 +68,32 @@ if command -v rsync >/dev/null; then
     cmp "$m/payload" "/home/$id_user/rsync-file"
 fi
 systemctl is-active --quiet systemd-logind
-setpriv --reuid="$uid" --regid="$(id -g "$id_user")" --init-groups --reset-env --     /usr/bin/sh -c 'cd "$HOME" && sudo -n /usr/sbin/spacewar-build start test -- /bin/sh -c '\''id -u >build.uid; test "$(id -u)" -ne 0; touch started; sleep 40'\'''
+admin /usr/sbin/spacewar-build start test -- /bin/sh -ec '
+    test "$(id -u)" -ne 0
+    grep -Eq "^NoNewPrivs:[[:space:]]+1$" /proc/self/status
+    id -u >build.uid
+    exec sleep 300'
 for _ in {1..15}; do
     [[ -s /home/$id_user/build.uid ]] && break
     sleep 1
 done
 [[ "$(cat "/home/$id_user/build.uid")" == "$uid" ]]
-systemd-inhibit --list | grep 'Build test'
-systemctl isolate multi-user.target
+systemd-inhibit --list --no-pager | grep 'Build test'
+# Preserve an existing authenticated TCP connection across target isolation.
+ssh "${opts[@]}" -p 2222 -i "$m/user" -M -S "$m/master" -Nf "$id_user@$addr"
+spacewar-mode server --stop-gnome
 systemctl is-active --quiet "sw-build-u$uid-test.service"
 systemctl is-active --quiet spacewar-sshd.service
 systemctl is-active --quiet NetworkManager.service
 [[ "$(ssh "${opts[@]}" -p 2222 -i "$m/user" "$id_user@$addr" 'id -u')" == "$uid" ]]
-setpriv --reuid="$uid" --regid="$(id -g "$id_user")" --init-groups --reset-env --     sudo -n /usr/sbin/spacewar-build stop test
-if systemd-inhibit --list | grep 'Build test'; then echo 'inhibitor not released' >&2; exit 1; fi
+ssh -O check -S "$m/master" -p 2222 "$id_user@$addr"
+# No fallback to a new TCP connection if the original one was destroyed.
+[[ $(ssh "${opts[@]}" -o ProxyCommand=false -S "$m/master" -p 2222 "$id_user@$addr" 'id -u') == "$uid" ]]
+ssh -O exit -S "$m/master" -p 2222 "$id_user@$addr"
+echo SPACEWAR_SSH_PERSIST_OK
+admin /usr/sbin/spacewar-build stop test
+unset password
+if systemd-inhibit --list --no-pager | grep 'Build test'; then echo 'inhibitor not released' >&2; exit 1; fi
 spacewar-ssh stop
 deny systemctl is-active --quiet spacewar-sshd.service
 echo SPACEWAR_BUILD_SERVER_VM_OK

@@ -100,7 +100,7 @@ jobs:
         run: |
           set -o pipefail
           sudo apt-get update
-          sudo apt-get install -y --no-install-recommends e2fsprogs kmod zstd device-tree-compiler qemu-system-arm
+          sudo apt-get install -y --no-install-recommends e2fsprogs kmod zstd device-tree-compiler qemu-system-arm cpio xz-utils
           mkdir kernel-out
           tar -C kernel-out --zstd -xf kernel.tar.zst
           rm kernel.tar.zst
@@ -121,6 +121,9 @@ jobs:
           grep -F 'SPACEWAR_RETEST_OK' system.log
           python3 -B extras/probe/qemu-probe.py "$PWD/kernel-out" "$PWD/out" "$RUNNER_TEMP/spacewar-qemu-probe"
           cat "$RUNNER_TEMP/spacewar-qemu-probe/result.json"
+          if [[ "$SPACEWAR_PROFILE" == full ]]; then
+            bash extras/ci/qemu-userspace.sh "$PWD/out" "$HOME/trixie-debs" 2>&1 | tee -a system.log
+          fi
           mkdir release
           cp kernel-out/linux-*.tar.gz release/
           bash boot/sources.sh "$PWD/release"

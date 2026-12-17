@@ -19,6 +19,9 @@ python3 -B tests/test-stock-power.py
 /usr/bin/python3 -B tests/test-profiles.py "${profiles_args[@]}"
 node extras/touch/test.mjs
 /usr/bin/python3 -B desktop/test-backlight.py
+python3 -B desktop/test-apps.py
+bash -n extras/build-server/tests/test-integration.sh
+bash -n extras/ci/qemu-userspace.sh
 bash -n desktop/spacewar-graphics
 for path in extras/{test-desktop.sh,package.sh,finalize,ci/{test-extras,release,finish-image,sources.sh,test-system.sh,package-probe.sh},touch/*.sh,network/*.sh,build-server/{*.sh,bin/*}}; do bash -n "$path"; done
 python3 -B extras/ci/source-pack.py --check
