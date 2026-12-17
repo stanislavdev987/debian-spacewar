@@ -5,24 +5,68 @@ export LC_ALL=C
 die() { echo "spacewar-swap: $*" >&2; exit 1; }
 marker=/etc/spacewar-grow-userdata
 file=/.spacewar.swap
+latch=/etc/spacewar-growth-in-progress
+lock=/run/spacewar-swap.lock
+defer() { echo "spacewar-swap: $*" >&2; exit 75; }
+# Одна операция: не разрешать параллельный resize2fs, выделение и активацию файла.
+umask 077
+exec 9>>"$lock"
+flock -xn 9 || die 'подготовка swap уже запущена'
+[[ ! -e $latch && ! -L $latch ]] || die 'предыдущий рост ФС прерван; нужна проверка'
+pending() { [[ -e $marker || -L $marker ]]; }
+power_ready() {
+    local bat=/sys/class/power_supply/qcom-battmgr-bat
+    local usb=/sys/class/power_supply/qcom-battmgr-usb
+    local cap temp voltage status
+    [[ -r $bat/type && $(<"$bat/type") == Battery && -r $bat/present &&
+       $(<"$bat/present") == 1 && -r $bat/health && $(<"$bat/health") == Good &&
+       -r $bat/status && -r $usb/online && $(<"$usb/online") == 1 ]] || return 1
+    cap=$(cat "$bat/capacity") && temp=$(cat "$bat/temp") &&
+        voltage=$(cat "$bat/voltage_now") && status=$(cat "$bat/status") || return 1
+    [[ $cap =~ ^[1-9][0-9]{0,2}$ && $temp =~ ^[1-9][0-9]{0,2}$ &&
+       $voltage =~ ^[1-9][0-9]{6}$ &&
+       ( $status == Charging || $status == Full ) ]] &&
+        (( 50 <= cap && cap <= 100 && 100 <= temp && temp <= 400 &&
+            3500000 <= voltage && voltage <= 4500000 ))
+}
+ext4_blocks() {
+    # Размер пользовательского пространства statvfs не равен размеру всей ФС.
+    local hdr blocks
+    hdr=$(dumpe2fs -h "$root") || return 1
+    grep -Eq '^Filesystem state:[[:blank:]]+clean$' <<<"$hdr" || return 1
+    grep -Eq '^Block size:[[:blank:]]+4096$' <<<"$hdr" || return 1
+    grep -Eq '^Filesystem features:.*[[:blank:]]metadata_csum([[:blank:]]|$)' <<<"$hdr" || return 1
+    blocks=$(awk '$1 == "Block" && $2 == "count:" { print $3 }' <<<"$hdr")
+    [[ $blocks =~ ^[1-9][0-9]{0,8}$ ]] || return 1
+    echo "$blocks"
+}
 . /etc/spacewar-memory
 [[ $DISK_MIB =~ ^[0-9]{1,6}$ && $PRIORITY =~ ^[0-9]{1,3}$ ]] || die 'некорректная конфигурация'
 DISK_MIB=$((10#$DISK_MIB))
 PRIORITY=$((10#$PRIORITY))
-if (( ! DISK_MIB )) && [[ ! -e $marker && ! -L $marker ]]; then exit 0; fi
+if (( ! DISK_MIB )) && ! pending; then exit 0; fi
 
 # По MAJ:MIN именно смонтированной корневой ФС, а не по первой найденной метке.
-read -r mm fs opts < <(findmnt -rn -o MAJ:MIN,FSTYPE,OPTIONS --target /)
-[[ $mm =~ ^[0-9]+:[0-9]+$ && $fs == ext4 && ,$opts, == *,rw,* ]] || die 'нужен корень ext4 rw'
+read -r mm fs fsroot opts < <(findmnt -rn -o MAJ:MIN,FSTYPE,FSROOT,VFS-OPTIONS --target /)
+[[ $mm =~ ^[0-9]+:[0-9]+$ && $fs == ext4 && $fsroot == / && ,$opts, == *,rw,* ]] || die 'нужен корень ext4 rw'
 sys=$(readlink -e "/sys/dev/block/$mm")
 root="/dev/${sys##*/}"
 [[ -b $root && ! -L $root && $(lsblk -dnro MAJ:MIN "$root") == "$mm" ]] || die 'не совпадает устройство корня'
 [[ $(blkid -p -s LABEL -o value "$root") == SPACEDEB13 ]] || die 'неверная метка корня'
 tr '\0' '\n' </sys/firmware/devicetree/base/compatible | grep -Fxq 'nothing,spacewar' || die 'это не Spacewar'
 
+internal=false
 case "$sys" in
+    */usb[0-9]*/*)
+        ! pending || die 'расширение USB-корня запрещено' ;;
     */1d84000.ufshc/*)
-        [[ -f $sys/partition ]] && grep -Fxq PARTNAME=userdata "$sys/uevent" || die 'корень не на userdata'
+        [[ -f $sys/partition && $(sed -n '/^PARTNAME=/p' "$sys/uevent") == PARTNAME=userdata ]] ||
+            die 'корень не на userdata'
+        internal=true
+        # Не начинаем тяжёлые записи при неизвестном состоянии питания.
+        if pending || { (( DISK_MIB )) && [[ ! -e $file && ! -L $file ]]; }; then
+            power_ready || defer 'рост и создание swap отложены до исправной батареи и USB-зарядки'
+        fi
         # Событие bind UFS может опередить async_scan. Повторяем политику 89-spacewar
         # только на контроллере текущего корня; без подтверждения не нагружать UFS.
         scale=/sys/bus/platform/devices/1d84000.ufshc/clkscale_enable
@@ -33,14 +77,41 @@ case "$sys" in
                [[ $(<"$scale") == 0 ]] || die 'масштабирование UFS осталось включено' ;;
             *) die 'неизвестное состояние UFS' ;;
         esac
-        if [[ -e $marker || -L $marker ]]; then
+        if pending; then
             [[ ! -L $marker && -f $marker && $(stat -c '%u:%a:%s:%h' "$marker") == 0:644:0:1 ]] ||
                 die 'неверные атрибуты маркера роста'
-            resize2fs "$root"
+            mark_id=$(stat -c '%d:%i' "$marker")
+            [[ $(blockdev --getsize64 "$root") == 242889863168 &&
+               $(<"$sys/ro") == 0 && -d $sys/holders ]] || die 'геометрия userdata не совпадает с №10'
+            holders=("$sys"/holders/*)
+            [[ ! -e ${holders[0]} && ! -L ${holders[0]} ]] || die 'устройство занято драйвером'
+            count=/sys/fs/ext4/${sys##*/}/errors_count
+            [[ -r $count && $(<"$count") == 0 ]] || die 'нужно проверить ошибки ext4'
+            blocks=$(ext4_blocks) || die 'суперблок ext4 не прошёл проверку'
+            case "$blocks" in
+                2097152)
+                    [[ ! -e $file && ! -L $file ]] || die 'неожиданный swap до роста'
+                    ( set -o noclobber; printf 'Проверить ext4 перед повтором\n' >"$latch" ) ||
+                        die 'не удалось создать защитную метку'
+                    sync -f /
+                    # Не меняем GPT: увеличиваем только смонтированную ext4 в userdata.
+                    resize2fs "$root" 59299283
+                    sync -f /
+                    [[ $(ext4_blocks) == 59299283 && $(<"$count") == 0 ]] ||
+                        die 'целевой размер или состояние ext4 не подтверждены'
+                    ;;
+                59299283) ;; # Уже полный размер; повторный resize2fs не нужен.
+                *) die 'частичная или неизвестная геометрия ext4; не повторяем рост' ;;
+            esac
+            [[ ! -L $marker && $(stat -c '%d:%i' "$marker") == "$mark_id" ]] ||
+                die 'маркер роста изменился'
             rm -- "$marker"
+            sync -f /
+            if [[ $blocks == 2097152 ]]; then
+                rm -- "$latch"
+                sync -f /
+            fi
         fi ;;
-    */usb[0-9]*/*)
-        [[ ! -e $marker && ! -L $marker ]] || die 'расширение USB-корня запрещено' ;;
     *) die 'неизвестное размещение корня' ;;
 esac
 ((DISK_MIB)) || exit 0
@@ -51,6 +122,7 @@ space_ok() {
     [[ $free =~ ^[0-9]+$ ]] && (( free >= ($1+4096)*1048576 ))
 }
 if [[ ! -e $file && ! -L $file ]]; then
+    if $internal; then power_ready || defer 'swap отложен до исправной батареи и USB-зарядки'; fi
     space_ok "$DISK_MIB" || die 'для swap и 4 ГиБ запаса недостаточно места'
     tmp=$(mktemp /.spacewar-swap.XXXXXXXX)
     trap 'rm -f -- "$tmp"' EXIT

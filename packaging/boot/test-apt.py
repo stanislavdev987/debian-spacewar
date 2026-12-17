@@ -69,11 +69,21 @@ DPkg::Options {{ "--root={root}"; "--admindir={root}/var/lib/dpkg"; "--log={root
     apt = lambda *args: cmd('/usr/bin/apt-get', '-y', *args)
     for i, abi in enumerate([F['abi3'], F['abi4']], 1):
         pkgs = F['fixture'](t, abi)
-        # User namespaces on unprivileged builders cannot chown to simulated uid 0.
-        # Repack only this synthetic fixture as the invoking uid before signing.
+        # User namespaces on unprivileged builders cannot chown data to uid 0.
+        # These synthetic historical package versions predate repair authority.
+        # Do not claim that authority on packages repacked as the invoking uid;
+        # the separate adoption suite checks genuine root-owned payloads.
         for deb in sorted(pkgs.glob('*.deb')):
             with tempfile.TemporaryDirectory(dir=t) as stage:
                 cmd('dpkg-deb','-R',deb,stage)
+                if deb.name.startswith('spacewar-boot-manager_'):
+                    control = Path(stage)/'DEBIAN/control'
+                    repair = ('X-Spacewar-Repair10-SHA256:', 'X-Spacewar-Boot-Manager-SHA256:')
+                    lines = control.read_text().splitlines(keepends=True)
+                    for field in repair:
+                        require(sum(line.startswith(field) for line in lines) == 1,
+                                'expected one repair authority field in the new fixture')
+                    control.write_text(''.join(line for line in lines if not line.startswith(repair)))
                 cmd('dpkg-deb','-b',stage,deb)
         out = t/('archive-'+str(i))
         build(pkgs, out, key, i, old, epoch=born+i, executable=T['GPG'])
@@ -123,6 +133,7 @@ DPkg::Options {{ "--root={root}"; "--admindir={root}/var/lib/dpkg"; "--log={root
 if __name__ == '__main__':
     if not os.getuid():
         sys.exit('Запуск только от непривилегированного пользователя')
+    subprocess.run([sys.executable, '-IB', str(HERE/'test-repair-adoption.py')], check=True)
     with tempfile.TemporaryDirectory(prefix='sw-boot-apt-') as tmp:
         try:
             test(Path(tmp))

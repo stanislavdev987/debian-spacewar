@@ -17,6 +17,9 @@ from pathlib import Path
 
 SSHD = '/usr/sbin/sshd'
 IP = '/usr/sbin/ip'
+NMCLI = '/usr/bin/nmcli'
+UUID = re.compile(r'[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}', re.ASCII)
+IFACE = re.compile(r'[A-Za-z0-9_.-]{1,15}', re.ASCII)
 ROOT = Path('/etc/spacewar/ssh')
 ACCOUNT = re.compile(r'[a-z_][a-z0-9_-]{0,30}', re.ASCII)
 
@@ -92,11 +95,55 @@ def config(user: str, host: str, port: str, path: Path = ROOT) -> str:
     )
 
 
-def assigned(host: str) -> bool:
-    data = json.loads(subprocess.check_output([IP, '-j', 'address', 'show'], text=True))
-    return any(address_str == host for dev in data for a in dev.get('addr_info', [])
-               if (address_str := a.get('local')))
+def assigned(host: str, iface: str | None = None) -> bool:
+    cmd = [IP, '-j', 'address', 'show']
+    if iface is not None:
+        if not IFACE.fullmatch(iface):
+            raise ValueError('Недопустимый сетевой интерфейс')
+        cmd.extend(('dev', iface))
+    data = json.loads(subprocess.check_output(cmd, text=True))
+    return any(a.get('local') == host and
+               not a.get('tentative') and not a.get('dadfailed') and
+               not {'tentative', 'dadfailed'}.intersection(a.get('flags', []))
+               for dev in data if iface is None or dev.get('ifname') == iface
+               for a in dev.get('addr_info', []))
 
+
+def read_scope(path: Path):
+    try:
+        fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return None
+    with os.fdopen(fd, 'rb') as f:
+        st = os.fstat(f.fileno())
+        if not stat.S_ISREG(st.st_mode) or st.st_uid != 0 or stat.S_IMODE(st.st_mode) != 0o600:
+            raise ValueError('Некорректный файл сетевого ограничения SSH')
+        data = f.read(38).decode('ascii')
+    if not data.endswith('\n') or not UUID.fullmatch(data[:-1]):
+        raise ValueError('Некорректный UUID сетевого ограничения SSH')
+    return data[:-1]
+
+
+def active_interface(uuid: str) -> str:
+    if not UUID.fullmatch(uuid):
+        raise ValueError('Нужен UUID подключения NetworkManager')
+    out = subprocess.check_output([NMCLI, '-t', '-e', 'no', '-f', 'UUID,DEVICE',
+                                   'connection', 'show', '--active'],
+                                  text=True, timeout=5)
+    matches = [row[37:] for row in out.splitlines() if row.startswith(uuid + ':')]
+    if len(matches) != 1 or not IFACE.fullmatch(matches[0]):
+        raise ValueError('Выбранный профиль NetworkManager не активен на одном интерфейсе')
+    return matches[0]
+
+
+def network_gate(fields: dict[str, list[str]], uuid: str, event_iface: str | None = None) -> None:
+    listen, = fields['listenaddress']
+    host = listen.rsplit(':', 1)[0].strip('[]')
+    iface = active_interface(uuid)
+    if event_iface is not None and iface != event_iface:
+        raise ValueError('Событие не относится к активному интерфейсу этого профиля')
+    if not assigned(host, iface):
+        raise ValueError('Согласованный SSH-адрес не назначен выбранному профилю')
 
 def effective(path: Path) -> dict[str, list[str]]:
     result: dict[str, list[str]] = {}
@@ -134,7 +181,10 @@ def validate(path: Path, require_live_ip: bool = True) -> dict[str, list[str]]:
         raise ValueError('Конфигурация отличается от штатного профиля')
     if require_live_ip:
         login(user)
-        if not assigned(host):
+        scope = read_scope(path.parent / 'network.uuid')
+        if scope is not None:
+            network_gate(fields, scope)
+        elif not assigned(host):
             raise ValueError(f'Адрес {host} не назначен. Подключите LAN/VPN либо задайте действующий IP.')
     return fields
 
@@ -181,6 +231,23 @@ if __name__ == '__main__':
             setup(*rest, *(['2222'] if len(rest) == 3 else []))
         elif action == 'check' and len(rest) == 1:
             validate(Path(rest[0]))
+        elif action == 'set-network' and len(rest) == 2:
+            file, uuid = rest
+            path = Path(file)
+            fields = validate(path, False)
+            login(fields['allowusers'][0])
+            network_gate(fields, uuid)
+            atomic(path.parent / 'network.uuid', uuid + '\n', 0o600)
+        elif action == 'clear-network' and len(rest) == 1:
+            (Path(rest[0]).parent / 'network.uuid').unlink(missing_ok=True)
+        elif action == 'check-network' and len(rest) == 3:
+            file, uuid, iface = rest
+            path = Path(file)
+            if read_scope(path.parent / 'network.uuid') != uuid:
+                raise ValueError('Сетевой профиль SSH не согласован')
+            fields = validate(path, False)
+            login(fields['allowusers'][0])
+            network_gate(fields, uuid, iface)
         else:
             raise ValueError('Неверные параметры SSH-профиля')
     except (ValueError, KeyError, OSError, subprocess.SubprocessError) as err:

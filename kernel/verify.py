@@ -41,9 +41,30 @@ def enabled(nodes,p):
         if not p: return True
         p=p.rpartition('/')[0]
 
+def check_adsp_remote_heap(nodes):
+    path = '/reserved-memory/adsp-rpc-remote-heap'
+    fastrpc = '/soc@0/remoteproc@3700000/glink-edge/fastrpc'
+    require(path in nodes and fastrpc in nodes and enabled(nodes, path) and
+            enabled(nodes, fastrpc), 'Нет активной резервации ADSP/FastRPC')
+    heap = nodes[path]
+    require(heap.get('no-map') == b'' and 'reusable' not in heap,
+            'Небезопасная карта ADSP: требуется no-map без reusable')
+    require(heap.get('compatible') == b'shared-dma-pool\0' and
+            heap.get('size') == struct.pack('>2I', 0, 0x800000) and
+            heap.get('alignment') == struct.pack('>2I', 0, 0x400000) and
+            heap.get('alloc-ranges') == struct.pack('>4I', 0, 0x80000000, 0, 0x80000000),
+            'Изменена штатная резервация ADSP')
+    handle = heap.get('phandle', b'')
+    rpc = nodes[fastrpc]
+    require(len(handle) == 4 and handle != b'\0' * 4 and
+            rpc.get('compatible') == b'qcom,fastrpc\0' and rpc.get('memory-region') == handle,
+            'Неверная привязка ADSP/FastRPC к резервации')
+
+
 def check_dt(blob):
     nodes=parse_fdt(blob)
     require(nodes['']['compatible']==b'nothing,spacewar\0qcom,sm7325\0','Другое устройство')
+    check_adsp_remote_heap(nodes)
     devs = {k:v for k,v in nodes.items() if enabled(nodes,k)}
     for compat,count in [('qcom,wcn6750-wifi',1),('qcom,wcn6750-bt',1),('nxp,tfa9873',2),('focaltech,fts_ts',1),('visionox,rm692e5',1),('qcom,wcd9385-codec',1),('qcom,sm7325-sndcard',1),('qcom,sc7280-venus',1),('ramoops',1)]:
         found = [k for k,v in devs.items() if compat.encode() in v.get('compatible',b'').split(b'\0')]

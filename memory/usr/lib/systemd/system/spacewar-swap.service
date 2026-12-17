@@ -1,10 +1,12 @@
 [Unit]
 Description=Подготовка дискового swap Spacewar
-After=local-fs.target
+After=local-fs.target systemd-logind.service
+Wants=systemd-logind.service
 ConditionPathExists=/etc/spacewar-release
 [Service]
 Type=oneshot
-ExecStart=/usr/libexec/spacewar-swap
+ExecStart=/usr/bin/systemd-inhibit --what=sleep:shutdown --mode=block --who=spacewar-storage --why=userdata-ext4 /usr/libexec/spacewar-swap
+SuccessExitStatus=75
 RemainAfterExit=yes
 TimeoutStartSec=10min
 [Install]

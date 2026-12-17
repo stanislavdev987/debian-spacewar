@@ -17,6 +17,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+from types import SimpleNamespace
 
 LIMIT = 96 * 1024 * 1024
 PAGE = 4096
@@ -28,6 +29,20 @@ MANAGER = '/usr/sbin/spacewar-boot'
 ENV = {'PATH': '/usr/sbin:/usr/bin:/sbin:/bin', 'LC_ALL': 'C'}
 INDEX = 'stanislavdev987.github.io_debian-spacewar_apt_dists_trixie-spacewar_'
 SHA = r'[0-9a-f]{64}'
+
+REPAIR = {
+    'abi': '7.2.9-spacewar49972059687',
+    'base_boot': '6296dcf65266da4c92c515d1e76cf4890355554b7febca6427a286cf8558225a',
+    'base_manifest': 'e3c03a0891c9a98281876d05944ad2763720889b99686014d0a2cf73d53aa228',
+    'boot': 'bf1043479253d3b499517ff4c7dd7c9eafdec2f6bebb25107c4a4751891e8dc9',
+    'bytes': 13766656,
+    'compatible': 'nothing,spacewar',
+    'partition': 'boot_b',
+    'schema': 'spacewar-repair-adoption-v1',
+}
+REPAIR_DESCRIPTOR = '/usr/lib/spacewar/bootkit/repair-10.json'
+REPAIR_CACHE = 'repair-bf1043479253.img'
+ARCHIVE_PRIMARY = 'E0AB4F64B60CFA4B852043FB3F385C19F7ECAB9A'
 
 
 def need(ok, message):
@@ -144,7 +159,7 @@ def field(record, key):
     return result[0]
 
 
-def index_identity(release, packages, abi):
+def validate_index(release, packages):
     need(field(release, 'Suite') == 'trixie-spacewar', 'Неверная ветка')
     section = release.split('\nSHA256:\n')
     need(len(section) == 2, 'Нет блока SHA256')
@@ -157,6 +172,10 @@ def index_identity(release, packages, abi):
             rows.append(row.split())
     need(rows == [[sha(packages), str(len(packages)), 'main/binary-arm64/Packages']],
          'Packages не соответствует подписанному InRelease')
+
+
+def index_identity(release, packages, abi):
+    validate_index(release, packages)
     records = [r for r in packages.decode().split('\n\n') if r.strip() and
                field(r, 'Package') == 'spacewar-boot-'+valid(abi)]
     need(len(records) == 1, 'Данная версия отсутствует или дублируется в индексе')
@@ -167,18 +186,162 @@ def index_identity(release, packages, abi):
             'manifest': field(rec, 'X-Spacewar-Manifest-SHA256')}
 
 
-def authenticated(abi, lists=Path('/var/lib/apt/lists'), key=Path('/etc/apt/keyrings/spacewar.asc')):
+def signed_index(lists=Path('/var/lib/apt/lists'), key=Path('/etc/apt/keyrings/spacewar.asc'), *, primary=None):
     signed = lists / (INDEX+'InRelease')
     regular(signed, 1 << 20)
     regular(key, 1 << 20)
     with tempfile.TemporaryDirectory() as tmp:
         plain = Path(tmp)/'Release'
-        run('/usr/bin/sqv', '--keyring', str(key), '--output', str(plain), '--cleartext', str(signed))
+        signer = run('/usr/bin/sqv', '--keyring', str(key), '--output', str(plain), '--cleartext', str(signed))
+        if primary is not None:
+            need(signer.decode().splitlines() == [primary], 'Другая цифровая подпись APT')
         release = plain.read_text()
     indexes = list(lists.glob(INDEX+'main_binary-arm64_Packages*'))
     need(len(indexes) == 1 and not indexes[0].is_symlink(), 'Нет однозначного списка Packages')
+    if primary is not None:
+        prefix = INDEX+'main_binary-arm64_Packages'
+        need(indexes[0].name in {prefix + suffix for suffix in ("", ".lz4", ".xz", ".gz", ".zst")},
+             'Неизвестный формат списка Packages')
+        regular(indexes[0], 32 << 20)
     packages = run('/usr/lib/apt/apt-helper', 'cat-file', str(indexes[0]))
-    return index_identity(release, packages, abi)
+    if primary is not None:
+        need(len(packages)<=32 << 20, 'Слишком большой список Packages')
+    return release, packages
+
+
+def authenticated(abi, lists=Path('/var/lib/apt/lists'), key=Path('/etc/apt/keyrings/spacewar.asc')):
+    return index_identity(*signed_index(lists, key), abi)
+
+
+def repair_descriptor():
+    return (json.dumps(REPAIR, sort_keys=True, separators=(',', ':')) + '\n').encode()
+
+
+def repair_id():
+    return {'abi': REPAIR['abi'], 'manifest': sha(repair_descriptor()), 'boot': REPAIR['boot']}
+
+
+def base_repair_id():
+    return {'abi': REPAIR['abi'], 'manifest': REPAIR['base_manifest'], 'boot': REPAIR['base_boot']}
+
+
+def repair_record(release, packages, version, manager, descriptor):
+    # No filenames, slot selectors, raw image or keyring supplied by the operator.
+    need((field(release, 'Origin'), field(release, 'Suite'), field(release, 'Architectures'),
+          field(release, 'Components')) == ('Debian-Spacewar', 'trixie-spacewar', 'arm64', 'main'),
+         'Не тот APT-архив Spacewar')
+    validate_index(release, packages)
+    records = [r for r in packages.decode().split('\n\n') if r.strip()
+               and field(r, 'Package') == 'spacewar-boot-manager' and field(r, 'Version') == version]
+    need(len(records) == 1, 'Установленная версия менеджера неоднозначна или не опубликована')
+    rec, = records
+    need(field(rec, 'Architecture') == 'arm64'
+         and descriptor == repair_descriptor()
+         and field(rec, 'X-Spacewar-Repair10-SHA256') == sha(descriptor)
+         and field(rec, 'X-Spacewar-Boot-Manager-SHA256') == sha(manager),
+         'Подписанный индекс не подтверждает точный менеджер и описание ремонта B')
+    return repair_id()
+
+
+def repair_authority():
+    # This checks freshness and the installed APT high-water mark, then re-verifies
+    # the cleartext and its exact Packages index while exclusive() holds APT locks.
+    run('/usr/lib/spacewar/apt-guard', 'check')
+    release, packages = signed_index(primary=ARCHIVE_PRIMARY)
+    row = run('/usr/bin/dpkg-query', '-W',
+              '-f=${Status}\t${Version}\t${Architecture}\n',
+              'spacewar-boot-manager').decode().strip().split('\t')
+    need(len(row) == 3 and row[0] == 'install ok installed' and row[2] == 'arm64',
+         'Не установлен штатный ARM64 менеджер')
+    return repair_record(release, packages, row[1], regular(Path(MANAGER), 1 << 20),
+                         regular(Path(REPAIR_DESCRIPTOR), 4096))
+
+
+def repair_parts(blob):
+    need(len(blob) >= PAGE and blob[:8] == b'ANDROID!', 'Неверный формат исправленного boot')
+    k, = struct.unpack_from('<I', blob, 8)
+    r, = struct.unpack_from('<I', blob, 16)
+    d, = struct.unpack_from('<I', blob, 1648)
+    align = lambda n: n + (-n % PAGE)
+    kr, rd = PAGE + align(k), PAGE + align(k) + align(r)
+    need(0 < d < k and r > 0 and rd + align(d) == len(blob), 'Границы исправленного boot')
+    return blob[PAGE:PAGE+k-d], blob[kr:kr+r], blob[rd:rd+d]
+
+
+def repaired_bundle(blob, base):
+    need(len(blob) == REPAIR['bytes'] and sha(blob) == REPAIR['boot']
+         and base.ident == base_repair_id(), 'Не совпадает известный ремонт или исходный комплект')
+    z, ram, dtb = repair_parts(blob)
+    original, _, _ = repair_parts(base.blob)
+    need(z == original, 'Подменено сжатое ядро при сохранении ABI')
+    layout(blob, regular(base.kernel), dtb, ram, REPAIR['abi'])
+    return SimpleNamespace(abi=REPAIR['abi'], blob=blob, ident=repair_id())
+
+
+def verified_live_repair(media, base):
+    need(len(media) == LIMIT, 'Неверный размер прочитанного boot_b')
+    bundle = repaired_bundle(media[:REPAIR['bytes']], base)
+    need(matches(media, bundle), 'Неизвестные байты после образа boot_b; запись запрещена')
+    return bundle
+
+
+def adoption_state(state):
+    # No instruction to replace an unrelated previously accepted or pending boot.
+    if state and state == {'good': repair_id(), 'previous': None, 'pending': None}:
+        return state, False
+    need(state is None or state == {'good': base_repair_id(), 'previous': None, 'pending': None},
+         'Конфликт с принятым/ожидающим образом; регистрация отменена')
+    return {'good': repair_id(), 'previous': None, 'pending': None}, True
+
+
+def cache_repair(directory, bundle):
+    p = directory / REPAIR_CACHE
+    need(bundle.ident == repair_id() and sha(bundle.blob) == REPAIR['boot'],
+         'Не тот локальный образ ремонта')
+    ensure_state_dir(directory)
+    if os.path.lexists(p):
+        need(regular(p) == bundle.blob, 'Неверная сохранённая копия ремонта')
+        return
+    tmp = None
+    try:
+        with tempfile.NamedTemporaryFile(dir=directory, delete=False) as fh:
+            tmp = Path(fh.name)
+            fh.write(bundle.blob)
+            fh.flush()
+            os.fsync(fh.fileno())
+        os.replace(tmp, p)
+        fsync_state_dir(directory)
+    finally:
+        if tmp is not None and tmp.exists():
+            tmp.unlink()
+
+
+def adopt_repair():
+    with exclusive():
+        pair = live()
+        running = valid(os.uname().release)
+        need(running == REPAIR['abi'], 'Должно быть запущено подтверждённое старое ядро #10')
+        need(not run('/usr/bin/dpkg', '--audit'), 'Незавершённое обновление пакетов')
+        next_state, write = adoption_state(read_state(STATE))
+        need(repair_authority() == repair_id(), 'Ремонт не подтверждён APT')
+        base = Bundle(ROOT, REPAIR['abi']).verify(base_repair_id())
+        with block(pair, writing=False) as fd:
+            bundle = verified_live_repair(read_medium(fd), base)
+        if not write:
+            need(regular(STATE / REPAIR_CACHE) == bundle.blob, 'Отсутствует проверенная копия')
+            print('Исправленный B уже зарегистрирован. Ничего не изменено.')
+            return
+        text = 'adopt-repair B ' + REPAIR['boot'][:12]
+        print('Известный исправленный B совпал с подписанным выпуском. Пишется только журнал Debian.')
+        need(input('Введите '+text+': ') == text, 'Отменено')
+        need(live() == pair, 'Проверка B не пройдена')
+        with block(pair, writing=False) as fd:
+            need(matches(read_medium(fd), bundle), 'boot_b изменился после подтверждения; ничего не записано')
+            # APT locks prevent index writes, but the signed grant can expire during the prompt.
+            need(repair_authority() == repair_id(), 'После подтверждения ремонт уже не разрешён APT')
+            cache_repair(STATE, bundle)
+            store(STATE, next_state)
+        print('Исправленный B зарегистрирован для последующего подписанного обновления. Раздел не менялся.')
 
 
 def boot_device():
@@ -270,17 +433,14 @@ def block(pair, writing=False):
         os.close(fd)
 
 
-def store(directory, state):
-    """Write-ahead metadata. Never write boot_b unless this part succeeded."""
+def ensure_state_dir(directory):
     directory.mkdir(mode=0o700, exist_ok=True)
     st = directory.lstat()
     need(stat.S_ISDIR(st.st_mode) and st.st_uid == os.geteuid() and not st.st_mode & 0o077
          and directory.resolve(strict=True) == directory, 'Неизвестный каталог журнала')
-    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as fh:
-        fh.write((json.dumps(state, sort_keys=True)+'\n').encode())
-        fh.flush()
-        os.fsync(fh.fileno())
-    os.replace(fh.name, directory/'state.json')
+
+
+def fsync_state_dir(directory):
     for p in (directory, directory.parent):
         fd = os.open(p, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
@@ -289,9 +449,29 @@ def store(directory, state):
             os.close(fd)
 
 
+def store(directory, state):
+    """Write-ahead metadata. Never write boot_b unless this part succeeded."""
+    ensure_state_dir(directory)
+    with tempfile.NamedTemporaryFile(dir=directory, delete=False) as fh:
+        fh.write((json.dumps(state, sort_keys=True)+'\n').encode())
+        fh.flush()
+        os.fsync(fh.fileno())
+    os.replace(fh.name, directory/'state.json')
+    fsync_state_dir(directory)
+
+
 def read_state(directory):
     file = directory/'state.json'
     if not os.path.lexists(directory):
+        return None
+    ensure_state_dir(directory)
+    if not os.path.lexists(file):
+        # Power loss between verified repair cache fsync and atomic journal.
+        # Only that one exact pinned cache file makes this a resumable state.
+        names = {p.name for p in directory.iterdir()}
+        need(not names or (names == {REPAIR_CACHE}
+             and sha(regular(directory/REPAIR_CACHE)) == REPAIR['boot']),
+             'Отсутствует журнал состояния')
         return None
     need(file.is_file(), 'Отсутствует журнал состояния')
     state = json.loads(regular(file, 8192))
@@ -362,6 +542,9 @@ def live():
 
 
 def checked(item):
+    if item == repair_id():
+        base = Bundle(ROOT, REPAIR['abi']).verify(base_repair_id())
+        return repaired_bundle(regular(STATE / REPAIR_CACHE), base)
     return Bundle(ROOT, item['abi']).verify(item)
 
 
@@ -421,7 +604,7 @@ def execute(action):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('action', nargs='?', default='status',
-                   choices=('status', 'verify', 'activate', 'accept', 'rollback'))
+                   choices=('status', 'verify', 'activate', 'accept', 'rollback', 'adopt-repair'))
     p.add_argument('--inhibited', action='store_true', help=argparse.SUPPRESS)
     a = p.parse_args()
     if a.action == 'verify':
@@ -439,7 +622,10 @@ def main():
                        '--why=Spacewar boot B', MANAGER, '--inhibited', a.action], ENV)
         need(os.readlink('/proc/'+str(os.getppid())+'/exe') == '/usr/bin/systemd-inhibit',
              'Не удалось предотвратить сон и штатное выключение')
-        execute(a.action)
+        if a.action == 'adopt-repair':
+            adopt_repair()
+        else:
+            execute(a.action)
 
 
 if __name__ == '__main__':

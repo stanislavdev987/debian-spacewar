@@ -87,6 +87,22 @@ echo 'DESKTOP_GDM_WAYLAND_STATIC_OK'
 # A fresh image's built-in policy, not the host or builder's saved users.
 test "$(gsettings get org.gnome.desktop.a11y.applications screen-keyboard-enabled)" = true
 test "$(gsettings get org.gnome.desktop.input-sources sources)" = "[('xkb', 'us'), ('xkb', 'ru')]"
+# The stock accessibility switch remains reachable if the OSK was hidden.
+# Memory backend tests defaults, interaction and reset in one disposable process.
+/usr/bin/python3 -IB - <<'PY_A11Y'
+from gi.repository import Gio
+menu, osk = Gio.Settings.new('org.gnome.desktop.a11y'), Gio.Settings.new('org.gnome.desktop.a11y.applications')
+indicator, keyboard = 'always-show-universal-access-status', 'screen-keyboard-enabled'
+assert menu.get_boolean(indicator) and osk.get_boolean(keyboard)
+assert osk.set_boolean(keyboard, False) and not osk.get_boolean(keyboard)
+assert menu.get_boolean(indicator)
+assert menu.set_boolean(indicator, False) and not menu.get_boolean(indicator)
+menu.reset(indicator)
+osk.reset(keyboard)
+assert menu.get_boolean(indicator) and osk.get_boolean(keyboard)
+PY_A11Y
+echo 'DESKTOP_ACCESSIBILITY_POLICY_OK'
+/usr/bin/python3 -IB /run/image/test-native-osk.py
 test "$(gsettings get org.gnome.settings-daemon.peripherals.touchscreen orientation-lock)" = true
 test "$(gsettings get org.gnome.settings-daemon.plugins.power sleep-inactive-battery-type)" = "'nothing'"
 test "$(gsettings get org.gnome.desktop.session idle-delay)" = 'uint32 120'
@@ -131,7 +147,7 @@ if (( !base )); then
     assert_package spacewar-workstation
     UUID=spacewar-touch@spacewar.local
     active=$(gsettings get org.gnome.shell enabled-extensions)
-    [[ "$active" == *"'$UUID'"* ]]
+    [[ "$active" != *"'$UUID'"* ]]
     p=/usr/share/gnome-shell/extensions/$UUID
     test -s "$p/stylesheet.css"
     test -x /usr/bin/spacewar-touch-run

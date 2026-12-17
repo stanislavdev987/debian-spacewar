@@ -172,6 +172,8 @@ def main():
     parser.add_argument('--verify', action='store_true', help='проверка без изменений')
     parser.add_argument('--follow-power', action='store_true', help='предлагать 60 Гц при переходе в энергосбережение')
     args = parser.parse_args()
+    if args.first_login:
+        return  # Do not change DSI while GNOME is starting.
     if args.follow_power and (args.first_login or args.verify or args.hz or args.rotate or args.scale is not None):
         parser.error('--follow-power запускается отдельно')
     if args.first_login and any(arg is not None for arg in (args.hz, args.scale, args.rotate)):

@@ -1,0 +1,21 @@
+From: Jianping Li <jianping.li@oss.qualcomm.com>
+Subject: [PATCH] arm64: dts: qcom: kodiak: Make the ADSP remote heap no-map
+
+Upstream: 0848803d3508bcc5ebce717e049e3b0066059037
+https://github.com/torvalds/linux/commit/0848803d3508bcc5ebce717e049e3b0066059037
+
+FastRPC gives the whole remote heap to the DSP without allocating normal
+CMA pages. Prevent HLOS from mapping or reusing those pages once ownership
+is handed to the DSP. Keep the 8 MiB allocation, range, and alignment.
+
+--- a/arch/arm64/boot/dts/qcom/kodiak.dtsi
++++ b/arch/arm64/boot/dts/qcom/kodiak.dtsi
+@@ -194,7 +194,7 @@
+ 		adsp_rpc_remote_heap_mem: adsp-rpc-remote-heap {
+ 			compatible = "shared-dma-pool";
+ 			alloc-ranges = <0x0 0x80000000 0x0 0x80000000>;
+-			reusable;
++			no-map;
+ 			alignment = <0x0 0x400000>;
+ 			size = <0x0 0x800000>;
+ 		};

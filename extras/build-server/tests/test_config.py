@@ -90,6 +90,41 @@ class SshPolicy(unittest.TestCase):
             self.assertTrue(p['assigned']('::1'))
             self.assertFalse(p['assigned']('192.0.2.1'))
 
+    def test_approved_network_is_unique_and_active(self):
+        chosen = '12345678-abcd-abcd-abcd-0123456789ab'
+        other = '12345678-abcd-abcd-abcd-0123456789ac'
+        for data in ('', chosen + ':\n', chosen + ':wlan0\n' + chosen + ':wlan1\n',
+                     chosen + ':more-than-15-chars\n', other + ':wlan0\n'):
+            with patch.object(subprocess, 'check_output', return_value=data):
+                with self.assertRaises(ValueError):
+                    p['active_interface'](chosen)
+        with patch.object(subprocess, 'check_output', return_value=chosen + ':wlan0\n'):
+            self.assertEqual(p['active_interface'](chosen), 'wlan0')
+            with self.assertRaises(ValueError):
+                p['active_interface'](chosen + ';invalid')
+
+    def test_network_gate_rejects_wrong_device_and_missing_address(self):
+        wanted = '12345678-abcd-abcd-abcd-0123456789ab'
+        fields = {'listenaddress': ['198.18.0.2:2222']}
+        nm = wanted + ':wlan0\n'
+        valid = '[{"ifname":"wlan0","addr_info":[{"local":"198.18.0.2"}]}]'
+        tentative = valid.replace('"local":','"tentative":true,"local":')
+        with patch.object(subprocess, 'check_output', side_effect=[nm]):
+            with self.assertRaises(ValueError):
+                p['network_gate'](fields, wanted, 'wlan1')
+        with patch.object(subprocess, 'check_output', side_effect=[nm, tentative]):
+            with self.assertRaises(ValueError):
+                p['network_gate'](fields, wanted, 'wlan0')
+        with patch.object(subprocess, 'check_output', side_effect=[nm, valid]):
+            self.assertIsNone(p['network_gate'](fields, wanted, 'wlan0'))
+
+    def test_scope_never_follows_symlink(self):
+        path=self.d/'scope'
+        self.assertIsNone(p['read_scope'](path))
+        path.symlink_to(self.d/'user.pub')
+        with self.assertRaises(OSError):
+            p['read_scope'](path)
+
     def test_atomic_key_permissions(self):
         out = self.d/'next'
         p['atomic'](out, 'original\n', 0o644)

@@ -256,4 +256,86 @@ esac
         self.assertEqual(out['wifi'],[])
         self.assertTrue(all(v is None for v in out['automatic_restarts'].values()))
 
+USB=runpy.run_path(HERE/'verify-kernel.py')
+
+
+class UsbIntegrity(unittest.TestCase):
+    def setUp(self):
+        dwc,phy,pmic,port,mux=[USB[k] for k in ('USB_DWC3','USB2_PHY','USB_PMIC','USB_C','USB_MUX')]
+        self.tree={}
+        def node(path,**props):
+            parent=''
+            for part in path.removeprefix('/').split('/'):
+                parent+=('/'+part) if part else ''
+                self.tree.setdefault(parent,{})
+            self.tree.setdefault('',{})
+            self.tree[path].update(props)
+        self.cell=lambda n:n.to_bytes(4,'big')
+        node(dwc,compatible=b'qcom,sc7280-dwc3\0',phys=self.cell(11),
+             **{'dr_mode':b'otg\0','maximum-speed':b'high-speed\0',
+                'usb-role-switch':b'','phy-names':b'usb2-phy\0'})
+        node(phy,compatible=b'qcom,sc7280-usb-hs-phy\0',phandle=self.cell(11),
+             **{'#phy-cells':bytes(4)})
+        node(pmic,compatible=b'qcom,sm7325-pmic-glink\0')
+        node(port,compatible=b'usb-c-connector\0',reg=bytes(4),
+             **{'power-role':b'dual\0','data-role':b'dual\0'})
+        node(mux,compatible=b'fcs,fsa4480\0',reg=self.cell(0x42),
+             **{'mode-switch':b'','orientation-switch':b''})
+        for n,(a,b) in enumerate(USB['USB_EDGES'],20):
+            node(a,phandle=self.cell(2*n),**{'remote-endpoint':self.cell(2*n+1)})
+            node(b,phandle=self.cell(2*n+1),**{'remote-endpoint':self.cell(2*n)})
+        self.config='\n'.join('CONFIG_'+name+'=y' for name in sorted(USB['USB_REQUIRED_Y']))+'\n'
+
+    def test_closed_graph(self):
+        USB['verify_usb_device'](self.tree)
+
+    def test_otg_links_must_be_reciprocal(self):
+        for a,b in USB['USB_EDGES']:
+            for path in (a,b):
+                with self.subTest(path=path):
+                    changed={n:props.copy() for n,props in self.tree.items()}
+                    changed[path]['remote-endpoint']=self.cell(999)
+                    with self.assertRaisesRegex(ValueError,'remote-endpoint'):
+                        USB['verify_usb_device'](changed)
+
+    def test_reject_disabled_provider_wrong_phy_and_ambiguous_link(self):
+        dwc,phy,pmic,mux=[USB[k] for k in ('USB_DWC3','USB2_PHY','USB_PMIC','USB_MUX')]
+        for path,key,value in ((mux,'status',b'disabled\0'),(pmic,'status',b'disabled\0'),
+                               (dwc,'phys',self.cell(99)),(dwc,'dr_mode',b'peripheral\0'),
+                               (mux,'orientation-switch',b'bad')):
+            with self.subTest(path=path,key=key):
+                changed={n:props.copy() for n,props in self.tree.items()}
+                changed[path][key]=value
+                with self.assertRaises(ValueError):
+                    USB['verify_usb_device'](changed)
+        self.tree['/bogus']={'phandle':self.tree[phy]['phandle']}
+        with self.assertRaisesRegex(ValueError,'phys'):
+            USB['verify_usb_device'](self.tree)
+
+    def test_usb_configuration_and_module_aliases(self):
+        check,loaded=USB['verify_usb_config'],USB['verify_usb_module']
+        self.assertEqual(check(self.config+'CONFIG_TYPEC_MUX_FSA4480=y\n'),'y')
+        self.assertEqual(check(self.config+'CONFIG_TYPEC_MUX_FSA4480=m\n'),'m')
+        for bad in (self.config,self.config.replace('CONFIG_USB_ROLE_SWITCH=y','CONFIG_USB_ROLE_SWITCH=m')
+                    +'CONFIG_TYPEC_MUX_FSA4480=m\n'):
+            with self.assertRaises(ValueError):
+                check(bad)
+        with tempfile.TemporaryDirectory() as d:
+            p=Path(d)
+            loaded('y',p,set())  # A future built-in mux has no .ko or module alias.
+            rel=USB['FSA_MODULE']
+            with self.assertRaisesRegex(ValueError,'fsa4480.ko'):
+                loaded('m',p,{rel})
+            mod=p/rel
+            mod.parent.mkdir(parents=True)
+            mod.touch()
+            (p/'modules.alias').write_text('alias i2c:fsa4480 fsa4480\n')
+            with self.assertRaisesRegex(ValueError,'OF/I²C'):
+                loaded('m',p,{rel})
+            (p/'modules.alias').write_text(''.join(f'alias {name} fsa4480\n' for name in USB['FSA_ALIASES']))
+            with self.assertRaisesRegex(ValueError,'modules.dep'):
+                loaded('m',p,set())
+            loaded('m',p,{rel})
+
+
 if __name__=='__main__': unittest.main()

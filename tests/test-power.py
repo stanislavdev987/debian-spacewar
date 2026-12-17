@@ -194,19 +194,38 @@ class Memory(Sandbox):
         self.mark = self.p/"etc/spacewar-grow-userdata"
         self.events = self.p/"trace"
         self.events.touch()
+        self.put("run/.fixture", "")
+        self.put("sys/fs/ext4/sda1/errors_count", 0)
+        self.put("sys/devices/platform/1d84000.ufshc/block/sda/sda1/ro", 0)
+        (self.dev/"holders").mkdir()
+        self.blocks = self.put("current-blocks", 2097152)
+        for k, v in [('type','Battery'), ('present','1'), ('health','Good'),
+                     ('capacity','70'), ('temp','251'), ('voltage_now','4100000'), ('status','Charging')]:
+            self.put("sys/class/power_supply/qcom-battmgr-bat/"+k, v)
+        self.put("sys/class/power_supply/qcom-battmgr-usb/online", 1)
         code = SWAP.read_text()
         # Не запускать настоящий swapon, resize2fs, blkid или делать что-либо вне песочницы.
-        for anchor in ('"/dev/', "/sys/", "/etc/", "/.spacewar"):
+        for anchor in ('"/dev/', "/sys/", "/etc/", "/.spacewar", "/run/"):
             code = code.replace(anchor, '"'+str(self.p)+anchor[1:] if anchor.startswith('"') else str(self.p)+anchor)
         code = code.replace('[[ -b $root', '[[ -f $root')
         code = code.replace('== 0:644:', f'== {os.geteuid()}:644:')
         code = code.replace('== "0:600:', f'== "{os.geteuid()}:600:')
         self.execfile = self.put("test.sh", r'''
-findmnt() { echo '8:1 ext4 rw,noatime'; }
+findmnt() { echo "${MOUNT:-8:1 ext4 / rw,noatime}"; }
+blockdev() { echo "${PART_BYTES:-242889863168}"; }
+sync() { :; }
+dumpe2fs() {
+    printf 'Filesystem state: %s\nBlock size: 4096\nBlock count: %s\nFilesystem features: extent metadata_csum\n'         "${EXT4_STATE:-clean}" "$(cat "$BLOCKS")"
+}
 lsblk() { echo '8:1'; }
 blkid() { echo 'SPACEDEB13'; }
 df() { echo "${FREE:-10737418240}"; }
-resize2fs() { echo grow >> "$TRACE"; [[ "$FAIL" != grow ]]; }
+resize2fs() {
+    echo grow >> "$TRACE"
+    [[ "$FAIL" != grow ]] || return 1
+    [[ "$2" == 59299283 ]] || return 2
+    printf '%s\n' "${POST_BLOCKS:-59299283}" >"$BLOCKS"
+}
 fallocate() { echo allocate >> "$TRACE"; truncate -s "$2" "$3"; }
 mkswap() { echo format >> "$TRACE"; [[ "$FAIL" != format ]]; }
 swapon() {
@@ -216,11 +235,14 @@ swapon() {
 ''' + code)
         self.assertNotIn('[[ -b $root', code)
 
-    def run_isolated(self, ok=True, **args):
-        conf = {"PATH":"/usr/bin:/bin", "TRACE":str(self.events), "FAIL":"", "ACTIVE":""}
+    def run_isolated(self, ok=True, expected_returncode=None, **args):
+        conf = {"PATH":"/usr/bin:/bin", "TRACE":str(self.events), "FAIL":"", "ACTIVE":"",
+                "BLOCKS":str(self.blocks)}
         proc = sp.run(["bash", self.execfile], cwd=self.p, env={**conf, **args},
                       capture_output=True, text=True, timeout=10)
         self.assertEqual(proc.returncode == 0, ok, proc.stderr)
+        if expected_returncode is not None:
+            self.assertEqual(proc.returncode, expected_returncode, proc.stderr)
         return self.events.read_text().splitlines()
 
     def test_growth_disabled_swap(self):
@@ -243,6 +265,73 @@ swapon() {
         self.mark.chmod(0o644)
         self.assertEqual(self.run_isolated(False,FAIL="grow"), ["grow"])
         self.assertTrue(self.mark.exists())
+        self.assertTrue((self.p/"etc/spacewar-growth-in-progress").exists())
+        self.events.write_text("")
+        self.assertEqual(self.run_isolated(False), [])
+
+    def test_growth_swap_and_repeat(self):
+        self.mark.touch(mode=0o644)
+        self.mark.chmod(0o644)
+        userfile = self.put("home/spacewar/example", "data")
+        self.assertEqual(self.run_isolated(), ["grow", "allocate", "format", "enable 10"])
+        self.assertFalse(self.mark.exists())
+        self.assertFalse((self.p/"etc/spacewar-growth-in-progress").exists())
+        self.assertEqual(userfile.read_text(), "data")
+        self.events.write_text("")
+        self.assertEqual(self.run_isolated(ACTIVE=f"{self.file} 10"), [])
+
+    def test_missing_or_damaged_power(self):
+        self.mark.touch(mode=0o644)
+        self.mark.chmod(0o644)
+        for key, value in [('capacity','0'),('capacity','101'),('temp','39999'),
+                           ('present','0'),('health','Unknown'),('voltage_now','-1'),('status','Discharging')]:
+            path = self.sys/"class/power_supply/qcom-battmgr-bat"/key
+            orig = path.read_text()
+            path.write_text(value)
+            with self.subTest(key=key):
+                self.assertEqual(self.run_isolated(False, expected_returncode=75), [])
+            path.write_text(orig)
+        self.put("sys/class/power_supply/qcom-battmgr-usb/online", 0)
+        self.assertEqual(self.run_isolated(False, expected_returncode=75), [])
+        self.assertTrue(self.mark.exists())
+        self.assertFalse((self.p/"etc/spacewar-growth-in-progress").exists())
+
+    def test_new_swap_waits_for_power_but_existing_one_does_not(self):
+        self.assertEqual(self.run_isolated(), ["allocate", "format", "enable 10"])
+        self.events.write_text("")
+        self.put("sys/class/power_supply/qcom-battmgr-bat/capacity", 0)
+        self.assertEqual(self.run_isolated(ACTIVE=f"{self.file} 10"), [])
+
+    def test_never_retry_partial_growth(self):
+        self.mark.touch(mode=0o644)
+        self.mark.chmod(0o644)
+        self.assertEqual(self.run_isolated(False, POST_BLOCKS='4000000'), ["grow"])
+        self.events.write_text("")
+        self.assertEqual(self.run_isolated(False), [])
+        self.assertTrue(self.mark.exists())
+
+    def test_wrong_size_or_ext4_state(self):
+        self.mark.touch(mode=0o644)
+        self.mark.chmod(0o644)
+        self.assertEqual(self.run_isolated(False, PART_BYTES='242889859072'), [])
+        self.assertEqual(self.run_isolated(False, EXT4_STATE="clean with errors"), [])
+        self.assertEqual(self.run_isolated(False, MOUNT="8:1 ext4 /bind rw,noatime"), [])
+        self.put("sys/fs/ext4/sda1/errors_count", 1)
+        self.assertEqual(self.run_isolated(False), [])
+        self.assertTrue(self.mark.exists())
+
+    def test_full_size_with_old_marker(self):
+        self.mark.touch(mode=0o644)
+        self.mark.chmod(0o644)
+        self.blocks.write_text("59299283\n")
+        self.assertEqual(self.run_isolated(), ["allocate", "format", "enable 10"])
+        self.assertFalse(self.mark.exists())
+
+    def test_concurrent_lock(self):
+        import fcntl
+        with (self.p/"run/spacewar-swap.lock").open("a") as f:
+            fcntl.flock(f, fcntl.LOCK_EX)
+            self.assertEqual(self.run_isolated(False), [])
 
     def test_wrong_ufs_volume(self):
         (self.dev/"uevent").write_text("PARTNAME=boot_a")

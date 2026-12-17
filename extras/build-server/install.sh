@@ -8,6 +8,7 @@ install_files() {
     install -D -m 0644 "$here/units/spacewar-sshd.service" "$prefix/usr/lib/systemd/system/spacewar-sshd.service"
     install -D -m 0755 "$here/libexec/ssh_config.py" "$prefix/usr/libexec/spacewar/ssh_config.py"
     install -D -m 0755 "$here/bin/spacewar-ssh" "$prefix/usr/sbin/spacewar-ssh"
+    install -D -m 0755 "$here/dispatcher/85-spacewar-sshd" "$prefix/usr/lib/NetworkManager/dispatcher.d/85-spacewar-sshd"
     install -D -m 0755 "$here/bin/spacewar-build" "$prefix/usr/sbin/spacewar-build"
     install -D -m 0755 "$here/bin/spacewar-server-check" "$prefix/usr/bin/spacewar-server-check"
 }

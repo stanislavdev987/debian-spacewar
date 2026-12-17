@@ -15,14 +15,31 @@ for opt in SCSI_UFS_QCOM TOUCHSCREEN_FTS ZRAM_BACKEND_LZ4 ARM_QCOM_CPUFREQ_HW RM
     if bash "$p/check-config" "$tmp/missing" 2>/dev/null; then echo "Пропущено: $opt"; exit 1; fi
 done
 python3 - "$p" "$o" <<'PY'
+import copy
 import sys
 from pathlib import Path
 sys.path.insert(0,sys.argv[1])
-from verify import check_dt
+from verify import check_adsp_remote_heap, check_dt, parse_fdt
 dt=(Path(sys.argv[2])/'spacewar.dtb').read_bytes()
 for test in (dt[:100],dt.replace(b'nothing,spacewar',b'nothing,xxxxxxxx'),dt.replace(b'ipa_fws.mbn',b'no_file.mbn'),dt.replace(b'nxp,tfa9873',b'nxp,tfa9874')):
     try: check_dt(test)
     except ValueError: continue
     raise SystemExit('Принят несовместимый DTB')
-print('Проверено отклонение 8 неполных конфигураций и 4 некорректных DTB')
+dt_nodes = parse_fdt(dt)
+check_adsp_remote_heap(dt_nodes)
+heap = '/reserved-memory/adsp-rpc-remote-heap'
+fastrpc = '/soc@0/remoteproc@3700000/glink-edge/fastrpc'
+for node, prop, value in ((heap, 'no-map', None), (heap, 'reusable', b''),
+                          (heap, 'no-map', b'yes'), (heap, 'size', b'bad'),
+                          (heap, 'alignment', b'bad'), (heap, 'alloc-ranges', b'bad'),
+                          (fastrpc, 'memory-region', b'bad'), (fastrpc, 'status', b'disabled')):
+    mutated = copy.deepcopy(dt_nodes)
+    if value is None:
+        del mutated[node][prop]
+    else:
+        mutated[node][prop] = value
+    try: check_adsp_remote_heap(mutated)
+    except ValueError: continue
+    raise SystemExit('Принята несовместимая карта ADSP: '+prop)
+print('Проверено отклонение 8 неполных конфигураций, 4 некорректных DTB и 8 изменений карты ADSP')
 PY
