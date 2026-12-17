@@ -1,0 +1,10 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Debian NetworkManager invokes an executable root-owned dispatcher script.
+# Do not evaluate names, addresses, or other data from NetworkManager.
+case "$2" in
+    up|down|vpn-up|vpn-down|dhcp4-change|dhcp6-change|reapply) ;;
+    *) exit 0 ;;
+esac
+test -n "$CONNECTION_UUID" && test -n "$1" || exit 0
+exec /usr/sbin/spacewar-ssh _network-event "$2" "$CONNECTION_UUID" "$1"
