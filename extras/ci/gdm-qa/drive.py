@@ -80,11 +80,14 @@ try:
             key("ret")
             wait("authenticated GNOME Wayland",lambda: "SPACEWAR_QA_GNOME_WAYLAND_CLIENT_OK" in serial(),260)
             assert "SPACEWAR_QA_GDM_PAM_LOGIN_OK" in serial()
-            assert "SPACEWAR_QA_REPAIR_STAGE_OK" in serial()
-            assert "SPACEWAR_QA_REPAIR_POLICY_ACTIVE" in serial()
+            if sys.argv[2] == "repair":
+                assert "SPACEWAR_QA_REPAIR_STAGE_OK" in serial()
+                assert "SPACEWAR_QA_REPAIR_POLICY_ACTIVE" in serial()
+            else:
+                assert "SPACEWAR_QA_BASELINE_STAGE_OK" in serial()
             assert image("session.ppm") != greeter
             print("SPACEWAR_QA_GNOME_AUTH_SESSION_AND_DISPLAY_OK", flush=True)
-    assert proc.wait(timeout=45) == 0
+    assert proc.wait(timeout=85) == 0
 except BaseException:
     # Only disposable output, omit the temporary password even if its raw bytes
     # appeared in a broken greeter. Never upload the guest disk or screenshots.

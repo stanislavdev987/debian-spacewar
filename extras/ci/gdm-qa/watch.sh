@@ -63,8 +63,10 @@ for n in {1..110}; do
       if info=$(as_uid "$uid_me" env "WAYLAND_DISPLAY=${f##*/}" wayland-info) &&
          grep -Fq wl_compositor <<< "$info" && grep -Fq wl_output <<< "$info" &&
          journalctl -b --no-pager -o cat _EXE=/usr/libexec/gdm-session-worker | grep -F 'pam_unix(gdm-password:session): session opened for user spacewar' >/dev/null; then
-        verify_repair
-        echo SPACEWAR_QA_REPAIR_POLICY_ACTIVE
+        if [[ -e /run/spacewar-gnome10/profile ]]; then
+          verify_repair
+          echo SPACEWAR_QA_REPAIR_POLICY_ACTIVE
+        fi
         echo "SPACEWAR_QA_GDM_PAM_LOGIN_OK seat0 user=$uid_me"
         echo "SPACEWAR_QA_GNOME_WAYLAND_CLIENT_OK user=$uid_me"
         # Allow the QMP host time to sample the displayed desktop.

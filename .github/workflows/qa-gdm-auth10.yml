@@ -1,4 +1,4 @@
-name: GDM repair on exact Spacewar #10 image (isolated ARM64)
+name: GDM baseline and repair on exact Spacewar #10 (isolated ARM64)
 on:
   push:
     branches: [integration/gdm-auth10]
@@ -8,6 +8,10 @@ permissions:
 jobs:
   desktop:
     if: github.repository == 'stanislavdev987/debian-spacewar' && github.ref == 'refs/heads/integration/gdm-auth10'
+    strategy:
+      fail-fast: false
+      matrix:
+        mode: [baseline, repair]
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     steps:
@@ -27,8 +31,10 @@ jobs:
           python3 -IB -c 'import runpy; from pathlib import Path; runpy.run_path("packaging/apt/automation.py")["unpack"](Path("qa/source.zip"), Path("qa/source"), "full")'
           rm -- qa/source.zip
       - name: Start Debian graphical target and log in via virtual HID
+        env:
+          QA_MODE: ${{ matrix.mode }}
         run: |
           set -euo pipefail
           sudo apt-get update -qq
           sudo apt-get install -y -qq --no-install-recommends qemu-system-arm qemu-utils kmod zstd cpio xz-utils
-          bash extras/ci/gdm-qa/start.sh qa/source repair
+          bash extras/ci/gdm-qa/start.sh qa/source "$QA_MODE"

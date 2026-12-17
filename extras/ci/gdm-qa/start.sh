@@ -3,7 +3,7 @@
 # Only an isolated ARM64 GitHub QA runner. Base image is hash-verified and read-only.
 set -euo pipefail
 export LC_ALL=C
-[[ $(uname -m) == aarch64 && $EUID -ne 0 && $# == 2 && $2 == repair ]]
+[[ $(uname -m) == aarch64 && $EUID -ne 0 && $# == 2 && ( $2 == repair || $2 == baseline ) ]]
 here=$(cd -- "$(dirname "$0")" && pwd)
 src=$(realpath -e -- "$1")
 umask 077
@@ -38,6 +38,7 @@ depmod -b "$w/kernel" "$v"
 mkdir -p rd/{bin,dev,new,sys,proc,modules}
 cp kernel/usr/bin/busybox rd/bin/
 ln -s busybox rd/bin/sh
+printf '%s\n' "$2" >rd/variant
 cp -a "$here/repair-10" rd/
 (cd rd/repair-10 && sha256sum --strict -c - <<'HASHES'
 f3fdc0891bd91bcfe13a95c8bffe427f72d33a9577c2ba4e778d66860351d798  runtime-stage.sh
@@ -51,7 +52,7 @@ cp "$here/spacewar-gdm-qa.service" rd/watch.service
 chmod 0755 rd/init rd/watch
 : >rd/mods
 # Debian generic DRM, unlike Debian cloud, includes virtio-gpu.
-for mod in virtio_mmio virtio_blk virtio_rng virtio_gpu virtio_input autofs4 zram; do
+for mod in virtio_mmio virtio_blk virtio_rng virtio_gpu virtio_input ext4 autofs4 zram; do
   modprobe --show-depends -d "$w/kernel" -S "$v" "$mod" >deps
   while read -r op path rest; do
     [[ $op == builtin ]] && continue
@@ -68,6 +69,6 @@ python3 -IB -c 'import secrets; print(secrets.randbelow(9 * 10**9) + 10**9)' >pw
 openssl passwd -6 -stdin <pw >rd/secret
 (cd rd && find . -print0 | cpio --null -o --format=newc --owner=0:0 --quiet | gzip -1) >initrd.gz
 rc=0
-python3 -IB "$here/drive.py" "kernel/boot/vmlinuz-$v" || rc=$?
+python3 -IB "$here/drive.py" "kernel/boot/vmlinuz-$v" "$2" || rc=$?
 verify_raw
 exit "$rc"
