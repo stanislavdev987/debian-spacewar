@@ -29,6 +29,16 @@ def udc():
          'Expected one genuine qualified A063 USB controller')
     exact_role()
     return items[0].name
+def await_exact_device(wait=55,lookup=udc,clock=time.monotonic,sleep=time.sleep):
+    need(type(wait) is int and 1<=wait<=60,'Invalid UCSI readiness deadline')
+    limit=clock()+wait
+    while clock()<limit:
+        try:return lookup()
+        except (FileNotFoundError,ValueError):
+            # PMIC ready can precede UCSI/physical role establishment. Poll
+            # the real subsystem, without any writes or forced DWC3 role.
+            sleep(max(0,min(1,limit-clock())))
+    raise ValueError('No genuine ready DEVICE role before strict UCSI deadline')
 def text(p,s):p.write_text(s,encoding='ascii')
 def command(*args):
     subprocess.run(['/usr/bin/'+args[0],*args[1:]],check=True,timeout=25,env=OPS,stdin=subprocess.DEVNULL)
@@ -44,7 +54,7 @@ def drop(path,isfile=False):
 @contextlib.contextmanager
 def gadget():
     early_media.ident_boot_environment('stage')
-    name=udc()
+    name=await_exact_device()
     ram=Path('/run/spacewar-ffs')
     empty(ram,0o700)
     try:

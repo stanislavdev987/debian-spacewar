@@ -1,6 +1,6 @@
 """Genuine whole bytes in the native disposable loop-ext4 pipeline only."""
 from __future__ import annotations
-import contextlib,hashlib,os,stat,subprocess as sp
+import contextlib,hashlib,os,stat,subprocess as sp,sys
 from pathlib import Path
 import activation_file as a
 import authorize_transport as auth
@@ -68,6 +68,7 @@ def activate_copy(work,outer_fd,volume,old,bundle,prepared):
     verified,key,fpr=bundle
     import normal_reconcile
     import block_lease as block
+    sys.path.insert(0,str(Path(__file__).resolve().parents[3]/'boot'))
     from test_block_lease import Disposable,EDGE
     assert work.parent==Path('/tmp') and work.name.startswith('sw-cumulative-arm64.')
     assert prepared['status']=='prepared-not-activated'
