@@ -63,7 +63,7 @@ def main(w,old):
         with raw.open('rb') as fd: verified=payload.consume(fd.fileno(),ram,key)
         from wrapper_composed import receive_full,activate_copy
         whole=receive_full(w,root,raw,ram,verified,key,old_boot)
-        verified=whole.packages
+        verified=whole[0].packages
         dev=mounted[1]
         v=sp.check_output(['/usr/sbin/blkid','-s','UUID','-o','value',dev],text=True).strip()
         old_status=offline_install.statuses(root)

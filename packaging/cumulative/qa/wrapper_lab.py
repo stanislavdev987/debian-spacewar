@@ -18,7 +18,7 @@ PY_LEAF={'__future__','abc','argparse','ast','base64','bisect','bz2','calendar',
  'contextvars','copy','copyreg','ctypes','dataclasses','difflib','dis','email','encodings','enum','fnmatch','functools',
  'genericpath','gettext','glob','gzip','hashlib','heapq','hmac','importlib','inspect','io','ipaddress','json','keyword',
  'linecache','locale','lzma','ntpath','numbers','opcode','operator','os','pathlib','pickle','platform','posixpath',
- 'pprint','queue','random','reprlib','re','select','selectors','secrets','shutil','signal','socket','stat','string',
+ 'pprint','quopri','queue','random','reprlib','re','select','selectors','secrets','shutil','signal','socket','stat','string',
  'struct','subprocess','sysconfig','tarfile','tempfile','textwrap','threading','token','tokenize','traceback','types',
  'typing','uuid','warnings','weakref','_weakrefset','_collections_abc','_opcode_metadata','_compression',
  '_compat_pickle','_threading_local','_pyio','_sitebuiltins','_strptime','zipfile'}
@@ -27,7 +27,7 @@ PY_LEAF={'__future__','abc','argparse','ast','base64','bisect','bz2','calendar',
 EXT={'_bisect','_blake2','_bz2','_ctypes','_heapq','_lzma','_md5','_opcode','_posixsubprocess','_random',
      '_sha1','_sha2','_sha3','_socket','_struct','_uuid','array','binascii','fcntl','math','mmap','select',
      'zlib','_datetime','_decimal','unicodedata'}
-NORMAL_CODE=('carrier.py','payload.py','normal_shim.py','early_media.py','early_power.py','generation.py','baseline.py','source-profiles.json','mount_generation.py','runtime_layout.py')
+NORMAL_CODE=('carrier.py','normal_shim.py','normal_reconcile.py','authorize_transport.py','activation_file.py','early_media.py','early_power.py','generation.py','baseline.py','source-profiles.json','mount_generation.py','runtime_layout.py')
 STAGE_CODE=('carrier.py','authorize_transport.py','activation_file.py','early_media.py','early_power.py','ffs_stage.py',
             'generation.py','baseline.py','source-profiles.json','mount_generation.py','runtime_layout.py',
             'offline_install.py','early_controller.py','persistent_policy.py','stage_ready.py','physical_activation.py','block_lease.py','payload.py','prepare_generations.py','stage.py','usb_device.py')
@@ -78,7 +78,7 @@ def build_initrd(root,modules,original,kit,role,jail,verifier,config=None):
     for q in sorted(pyroot.rglob('*.py')):
         rel=q.relative_to(pyroot)
         leaf=rel.parts[0].removesuffix('.py')
-        if q.is_file() and leaf in PY_LEAF and '__pycache__' not in q.parts:
+        if q.is_file() and (role=='stage' or leaf in PY_LEAF) and '__pycache__' not in q.parts:
             add(q.relative_to(root).as_posix(),data(root,q.relative_to(root),empty_python=True),0o100644)
     for p in sorted((root/'usr/lib'/PY/'lib-dynload').glob('*.so')):
         if p.name.split('.')[0] in EXT:binary(p.relative_to(root).as_posix(),data(root,p.relative_to(root)))
@@ -132,10 +132,10 @@ def build_initrd(root,modules,original,kit,role,jail,verifier,config=None):
             else:x.write_bytes(b)
             x.chmod(stat.S_IMODE(m))
         probe=("import sys;sys.path.insert(0,'/usr/lib/spacewar-cumulative');"
-               "import carrier,generation,payload,mount_generation,runtime_layout,hashlib,uuid,array,mmap;assert hashlib.sha256(b'a').hexdigest()=='ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb';")
+               "import carrier,generation,mount_generation,runtime_layout,hashlib,uuid,array,mmap;assert hashlib.sha256(b'a').hexdigest()=='ca978112ca1bbdcafac231b39a23dc4da786eff8147c4e72b9807785afee48bb';")
         if role=='stage':
             probe+="import early_controller,authorize_transport,activation_file,physical_activation,stage_ready;print('SPACEWAR_ARM64_STAGE_BUNDLED_PYTHON_OK')"
-        else:probe+="import normal_shim;print('SPACEWAR_ARM64_NORMAL_BUNDLED_PYTHON_OK')"
+        else:probe+="import normal_shim,normal_reconcile;print('SPACEWAR_ARM64_NORMAL_BUNDLED_PYTHON_OK')"
         sp=subprocess.run(['/usr/sbin/chroot',d,'/usr/bin/'+PY,'-ISB','-c',probe],
               env=READ_ENV,stdin=subprocess.DEVNULL,stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True,timeout=30)
         if sp.returncode:

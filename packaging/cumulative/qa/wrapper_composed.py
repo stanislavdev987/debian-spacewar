@@ -62,9 +62,11 @@ def receive_full(work,root,cap,ram,verified,actual_key,old):
     finally:os.close(actual)
     assert msg.normal==normal and len(list(msg.packages.glob('*.deb')))==13 and msg.descriptor==auth.descriptor(normal)
     print('SPACEWAR_REAL_SIGNED_WHOLE_CARRIER_TO_PACKAGE_DEPOSIT_OK',flush=True)
-    return msg
+    return msg,signer.pub,signer.fpr
 
-def activate_copy(work,outer_fd,volume,old,verified,prepared):
+def activate_copy(work,outer_fd,volume,old,bundle,prepared):
+    verified,key,fpr=bundle
+    import normal_reconcile
     import block_lease as block
     from test_block_lease import Disposable,EDGE
     assert work.parent==Path('/tmp') and work.name.startswith('sw-cumulative-arm64.')
@@ -97,4 +99,7 @@ def activate_copy(work,outer_fd,volume,old,verified,prepared):
         assert row is not None and dig==a.medium_digest(verified.normal) and disk.protected()==disk.before
         backup=work/'old'/'.__spacewar_deploy/activation-b-v1/old.img'
         assert backup.read_bytes()==old
+        ready=normal_reconcile.verify_commit(outer_fd,volume,verified.normal,key,fpr,verified.descriptor_sha256)
+        assert ready==(tuple(prepared['candidate']),tuple(prepared['fallback']))
+        print('SPACEWAR_NORMAL_AUTHENTICATED_READY_CARRIER_READONLY_RECONCILE_OK',flush=True)
         print('SPACEWAR_REAL_SIGNED_NORMAL_WRAPPER_AND_FULL_LEDGER_DIRECT_GPT_BLOCK_B_OK',flush=True)
