@@ -142,8 +142,8 @@ def build_initrd(root,modules,original,kit,role,jail,verifier,challenge,config=N
         if sp.returncode:
             raise ValueError('Genuine bundled ARM64 runtime dependency check failed: '+sp.stderr[-3000:]+sp.stdout[-1000:])
         print(sp.stdout.strip(),flush=True)
-        data,sig,fingerprint=challenge
-        (p/'challenge').write_bytes(data)
+        challenge_body,sig,fingerprint=challenge
+        (p/'challenge').write_bytes(challenge_body)
         (p/'challenge.sig').write_bytes(sig)
         tool=subprocess.run(['/usr/sbin/chroot',d,'/usr/bin/sqv','--keyring','/etc/spacewar-wrapper-key.asc',
                              '--signature-file','/challenge.sig','/challenge'],check=True,
