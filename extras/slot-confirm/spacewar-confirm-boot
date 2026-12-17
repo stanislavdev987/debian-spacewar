@@ -1,0 +1,327 @@
+#!/usr/bin/python3 -I
+"""Manually confirm a healthy native Debian B boot through pinned qbootctl."""
+import argparse
+from dataclasses import dataclass
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import stat
+import struct
+import subprocess
+import sys
+import zlib
+
+MATCHED = ("abl","aop","apdp","cmnlib","cmnlib64","devcfg","dtbo","hyp","keymaster",
+           "msadp","qupfw","storsec","tz","vbmeta","vbmeta_system","boot","system",
+           "vendor","modem","system_ext","product")
+L=Path("/dev/disk/by-partlabel")
+PKG=Path("/usr/lib/spacewar-bootctrl")
+DURABILITY_PATCH_SHA256="15986cc6925f2f5a9d179384631fe2e9d89520fd564538c918ec43dfa2ad67ce"
+ACTIVE=1<<50
+SUCCESS=1<<54
+BAD=1<<55
+GPT=struct.Struct("<8sIIIIQQQQ16sQIII")
+ENTRY=128
+EFFECT=54
+CLEAN={"PATH":"/usr/sbin:/usr/bin:/sbin:/bin","LC_ALL":"C"}
+class Refused(Exception):
+    pass
+def must(ok,msg):
+    if not ok: raise Refused(msg)
+def sha(b): return hashlib.sha256(b).hexdigest()
+def text(p): return Path(p).read_text(encoding="ascii")
+def tokens(s):
+    return s.split()
+def read_regular(p,maxlen=4096):
+    fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW)
+    with os.fdopen(fd,"rb") as f:
+        st=os.fstat(f.fileno())
+        must(stat.S_ISREG(st.st_mode) and not st.st_mode & 0o022 and st.st_uid==0,
+             f"untrusted regular file: {p}")
+        z=f.read(maxlen+1)
+        must(len(z)<=maxlen,f"file too long: {p}")
+        return z
+
+def cmdline_ok(s):
+    # qbootctl 0.2.2 searches this substring and needs a literal trailing
+    # space. Accept only the unambiguous exact ABL suffix with that delimiter.
+    xs=[t for t in s.split() if "slot_suffix" in t]
+    return (len(s)<4096 and xs==["androidboot.slot_suffix=_b"]
+            and re.search(r"(?:\A| )androidboot\.slot_suffix=_b ",s) is not None
+            and s.split().count("spacewar.mode=internal")==1)
+
+def proc_properties(p):
+    rows={}
+    for line in text(p).splitlines():
+        if "=" not in line: continue
+        k,v=line.split("=",1)
+        if k not in rows: rows[k]=v
+        else: raise Refused("duplicate sysfs field")
+    return rows
+
+def sys_node(st):
+    return (Path("/sys/dev/block")/f"{os.major(st.st_rdev)}:{os.minor(st.st_rdev)}").resolve(strict=True)
+def ufs(p):
+    return (str(p).startswith("/sys/devices/") and
+            any(re.fullmatch(r"0*1d84000\.(?:ufshc|ufs)", i) for i in p.parts))
+def partition(name):
+    p=L/name
+    must(p.is_symlink(),f"missing or invalid by-partlabel: {name}")
+    f=p.resolve(strict=True);st=f.stat()
+    must(stat.S_ISBLK(st.st_mode),f"not a block partition: {name}")
+    sy=sys_node(st)
+    must(f==Path("/dev")/sy.name,f"noncanonical block alias: {name}")
+    must(ufs(sy) and re.fullmatch(r"sd[a-z]",sy.parent.name) and
+         re.fullmatch(r"sd[a-z][1-9]\d*",sy.name),f"unexpected UFS path: {name}")
+    props=proc_properties(sy/"uevent")
+    must(props.get("PARTNAME")==name and props.get("DEVNAME")==sy.name,
+         f"GPT/sysfs name mismatch: {name}")
+    start=int(text(sy/"start"))
+    size=int(text(sy/"size"))
+    return f,Path("/dev")/sy.parent.name,start,size
+
+def run(argv,timeout=10):
+    return subprocess.run(argv,check=True,text=True,capture_output=True,timeout=timeout,env=CLEAN).stdout
+
+def health(require_gnome=True):
+    must(os.geteuid()==0,"run as Debian administrator")
+    tree=Path("/proc/device-tree/compatible").read_bytes()
+    must(b"nothing,spacewar" in tree.split(b"\0"),"not Nothing Phone (1) / Spacewar")
+    cmd=text("/proc/cmdline")
+    must(cmdline_ok(cmd),"cannot verify unambiguous ABL slot _b and internal profile")
+    must(read_regular("/etc/spacewar-release").splitlines()==[b"SPACEDEB13"],"not the prepared Spacewar system")
+    version=os.uname().release
+    must(re.fullmatch(r"\d+\.\d+\.\d+-spacewar\d+",version) and
+         [arg for arg in cmd.split() if arg.startswith("spacewar.kver=")]==["spacewar.kver="+version] and
+         Path("/usr/lib/modules",version,"modules.dep").is_file() and
+         Path("/usr/lib/systemd/systemd").is_file(),"running kernel/modules or systemd do not match")
+    user,_,_,_=partition("userdata")
+    st=user.stat()
+    must(st.st_rdev==os.stat("/").st_dev,"root is not exactly internal userdata")
+    mounted=run(["/usr/bin/findmnt","-n","-o","FSTYPE,OPTIONS","/"]).split()
+    must(len(mounted)==2 and mounted[0]=="ext4" and "rw" in mounted[1].split(","),
+         "root is not a healthy writable ext4 mount")
+    props=run(["/usr/sbin/blkid","-p","-s","LABEL","-s","TYPE","-o","export",str(user)]).splitlines()
+    must("LABEL=SPACEDEB13" in props and "TYPE=ext4" in props,"root label or filesystem mismatch")
+    boot=text("/proc/sys/kernel/random/boot_id").strip()
+    must(re.fullmatch(r"[a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}",boot),"invalid boot ID")
+    if not require_gnome:
+        return boot,None
+    for unit in ("graphical.target","display-manager.service"):
+        must(run(["/usr/bin/systemctl","is-active",unit]).strip()=="active",f"{unit} is not active")
+    sessions=run(["/usr/bin/loginctl","list-sessions","--no-legend","--no-pager"]).splitlines()
+    props=("Active","Remote","Type","Class","Desktop","Seat","User","State")
+    for row in sessions:
+        if not row.split(): continue
+        sid=row.split()[0]
+        if not re.fullmatch(r"[a-zA-Z0-9]{1,24}",sid):continue
+        command=["/usr/bin/loginctl","show-session",sid]
+        for prop in props: command+=["--property",prop]
+        v=dict(x.split("=",1) for x in run(command).splitlines() if "=" in x)
+        if not (v.get("Active")=="yes" and v.get("State")=="active"
+                and v.get("Remote")=="no" and v.get("Type")=="wayland"
+                and v.get("Class")=="user" and v.get("Seat")=="seat0"
+                and v.get("Desktop","").lower() in {"gnome","gnome-wayland","gnome-classic"}
+                and v.get("User","").isdecimal() and int(v["User"])>=1000):
+            continue
+        uid=int(v["User"])
+        home=Path(f"/run/user/{uid}")
+        # A local graphical login must have a compositor socket owned by the
+        # actual session UID, not just GDM or a running graphical.target.
+        for sock in home.glob("wayland-*"):
+            try: ss=sock.lstat()
+            except FileNotFoundError: continue
+            if stat.S_ISSOCK(ss.st_mode) and ss.st_uid==uid:
+                return boot,sid
+    raise Refused("log in to an active local GNOME/Wayland desktop first")
+
+@dataclass(frozen=True)
+class Snapshot:
+    sec:int
+    count:int
+    first:int
+    last:int
+    headers:tuple
+    starts:tuple
+    arr:bytes
+    names:dict
+    def fingerprint(self):
+        return sha(b"".join(self.headers)+self.arr)
+    def attrs(self,n):
+        return struct.unpack_from("<Q",self.arr,self.names[n]+48)[0]
+    def boundary(self,n):
+        return struct.unpack_from("<QQ",self.arr,self.names[n]+32)
+    def expected(self,names):
+        a=bytearray(self.arr)
+        for k in names:
+            struct.pack_into("<Q",a,self.names[k]+48,self.attrs(k)|SUCCESS)
+        am=bytes(a); headers=[]
+        for h in self.headers:
+            hh=bytearray(h)
+            struct.pack_into("<I",hh,16,0)
+            struct.pack_into("<I",hh,88,zlib.crc32(am))
+            struct.pack_into("<I",hh,16,zlib.crc32(hh[:92]))
+            headers.append(bytes(hh))
+        return tuple(headers),am
+
+def snapshot(read,sec,blocks):
+    must(sec in (512,4096) and blocks>=128,"unsupported logical GPT geometry")
+    headers=[]; tables=[]; values=[]
+    for current,other in ((1,blocks-1),(blocks-1,1)):
+        h=read(current*sec,sec)
+        must(len(h)==sec,"short GPT header read")
+        magic,rev,hs,hcrc,res,lba,alt,first,last,guid,start,count,entsz,crc=GPT.unpack_from(h)
+        must(magic==b"EFI PART" and rev==0x10000 and hs==92 and res==0 and lba==current
+             and alt==other and 2<first<=last<blocks-1 and guid!=b"\0"*16
+             and 1<=count<=512 and entsz==ENTRY,"unrecognized GPT header")
+        copy=bytearray(h[:92]);struct.pack_into("<I",copy,16,0)
+        must(zlib.crc32(copy)==hcrc,"GPT header CRC mismatch")
+        needed=(count*entsz+sec-1)//sec
+        must((2<=start and start+needed<=first) if current==1 else
+             (last<start and start+needed<=blocks-1),"GPT entries overlap partition data")
+        entries=read(start*sec,count*entsz)
+        must(len(entries)==count*entsz and zlib.crc32(entries)==crc,"GPT entry CRC mismatch")
+        headers.append(h); tables.append(entries)
+        values.append((first,last,guid,count,start))
+    must(values[0][:4]==values[1][:4] and tables[0]==tables[1],"primary and backup GPT differ")
+    first,last,_,count,_=values[0]
+    d={}; occupied=[]
+    for i in range(count):
+        raw=tables[0][i*ENTRY:(i+1)*ENTRY]
+        if raw[:16]==b"\0"*16: continue
+        fields=raw[56:].decode("utf-16-le").split("\0")
+        n=fields[0]
+        must(re.fullmatch(r"[A-Za-z0-9_.+-]+",n) and not any(fields[1:]) and n not in d,
+             "duplicate/unknown GPT entry name")
+        gs,ge=struct.unpack_from("<QQ",raw,32)
+        must(first<=gs<=ge<=last,"invalid GPT partition range")
+        d[n]=i*ENTRY
+        occupied.append((gs,ge))
+    occupied.sort()
+    must(all(r[1]<q[0] for r,q in zip(occupied,occupied[1:])),"overlapping GPT partitions")
+    return Snapshot(sec,count,first,last,tuple(headers),tuple(v[4] for v in values),tables[0],d)
+
+def disk(p):
+    fd=os.open(p,os.O_RDONLY|os.O_NOFOLLOW)
+    try:
+        info=os.fstat(fd)
+        must(stat.S_ISBLK(info.st_mode),"disk path is not a block disk")
+        sy=sys_node(info)
+        must(ufs(sy) and sy.name==p.name,"not expected UFS disk")
+        sector=int(text(sy/"queue/logical_block_size"))
+        size=int(text(sy/"size"))*512
+        must(sector in (512,4096) and size%sector==0,"bad physical disk size/alignment")
+        return snapshot(lambda off,n:os.pread(fd,n,off),sector,size//sector)
+    finally: os.close(fd)
+
+def slot_gates(a,b,paired_b):
+    must(a&SUCCESS and not a&(ACTIVE|BAD),"stock A is not healthy/inactive")
+    must(b&ACTIVE and not b&BAD,"B is not active and bootable")
+    must(all(not x&BAD for x in paired_b),"a B entry is marked unbootable")
+
+def success_consistency(b,paired_b):
+    must(bool(paired_b),"no matching B pairs")
+    must(all(bool(x&SUCCESS)==bool(b&SUCCESS) for x in paired_b),
+         "inconsistent B success attributes; refuse repair or automatic retry")
+
+def plan(require_gnome=True):
+    boot, session=health(require_gnome=require_gnome)
+    configured={x.name for x in L.iterdir() if x.name.startswith("boot_")}
+    must(configured<={"boot_a","boot_b","boot_aging"} and {"boot_a","boot_b"}<=configured,
+         "unexpected boot slot listing")
+    ds={}; where={}; edits={}
+    for base in MATCHED:
+        a,b=f"{base}_a",f"{base}_b"
+        pa,pb=os.path.lexists(L/a),os.path.lexists(L/b)
+        must(pa==pb,f"incomplete GPT pair {base}")
+        if not pa: continue
+        for item in (a,b):
+            _,d,start,size=partition(item)
+            if d not in ds: ds[d]=disk(d)
+            g=ds[d]
+            must(item in g.names and not any(name.startswith(item) and name!=item for name in g.names),
+                 f"missing or ambiguous GPT entry: {item}")
+            fst,lst=g.boundary(item)
+            must(fst*g.sec==start*512 and (lst-fst+1)*g.sec==size*512,
+                 f"kernel/GPT partition range differs: {item}")
+            where[item]=d
+        edits.setdefault(where[b],[]).append(b)
+    must("boot_a" in where and "boot_b" in where,"missing boot slots")
+    a=ds[where["boot_a"]].attrs("boot_a"); b=ds[where["boot_b"]].attrs("boot_b")
+    pairs=[ds[d].attrs(n) for d,names in edits.items() for n in names]
+    slot_gates(a,b,pairs)
+    success_consistency(b,pairs)
+    todo=[] if b&SUCCESS else sorted(n for d,names in edits.items() for n in names if not ds[d].attrs(n)&SUCCESS)
+    envelope={"boot":boot,"session":session,"disks":sorted((str(k),v.fingerprint()) for k,v in ds.items()),
+              "targets":todo}
+    expected={d:g.expected(edits.get(d,[]) if todo else []) for d,g in ds.items()}
+    return envelope,expected
+
+def pinned_binary():
+    raw_patch=read_regular(PKG/"qbootctl.patch.sha256").decode("ascii").strip()
+    must(raw_patch==DURABILITY_PATCH_SHA256,"qbootctl package does not carry the checked durability patch")
+    f=PKG/"qbootctl"; h=read_regular(PKG/"qbootctl.sha256").decode("ascii").strip()
+    must(bool(re.fullmatch(r"[0-9a-f]{64}",h)),"invalid qbootctl manifest")
+    data=read_regular(f,4<<20)
+    must(data[:6]==b"\x7fELF\x02\x01" and len(data)>64
+         and struct.unpack_from("<H",data,18)[0]==183 and sha(data)==h,
+         "qbootctl not the verified ARM64 package binary")
+    return f
+
+def verify_operation(binary,expected,exec_command=run,read_disk=disk):
+    try:
+        exec_command([str(binary),"-m","b"],timeout=60)
+    except (OSError,subprocess.SubprocessError) as err:
+        raise Refused("qbootctl did not finish cleanly; GPT may be partly updated, do not retry") from err
+    for d,(headers,arr) in expected.items():
+        try:
+            now=read_disk(d)
+            must(now.headers==headers and now.arr==arr,"unexpected GPT byte change")
+        except (Refused,OSError,ValueError) as err:
+            raise Refused("post-check failed after a write; do not retry, preserve current state") from err
+
+def main():
+    parser=argparse.ArgumentParser(description=__doc__)
+    group=parser.add_mutually_exclusive_group()
+    group.add_argument("--commit",action="store_true",help="verify plan then request explicit interactive consent")
+    group.add_argument("--check-successful",action="store_true",
+                       help="read-only check of current B; no graphical login required")
+    args=parser.parse_args()
+    state,expected=plan(require_gnome=not args.check_successful)
+    targets=state["targets"]
+    if args.check_successful:
+        must(not targets,"B has not been successfully confirmed")
+        print("Current B is active, bootable and marked successful.")
+        return
+    if not targets:
+        print("B already marked successful; nothing written.")
+        return
+    print("B SUCCESSFUL bit, partition-table metadata only:\n"+" ".join(targets),flush=True)
+    if not args.commit:
+        print("Read-only assessment. No disk write.")
+        return
+    must(sys.stdin.isatty() and sys.stdout.isatty(),"confirmation needs an interactive terminal")
+    fd=os.open("/run/spacewar-confirm-boot.lock",os.O_RDWR|os.O_CREAT|os.O_NOFOLLOW|os.O_CLOEXEC,0o600)
+    with os.fdopen(fd,"rb") as lock:
+        st=os.fstat(lock.fileno())
+        must(stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o077,
+             "untrusted /run lock")
+        fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
+        binary=pinned_binary()
+        token=sha(json.dumps(state,sort_keys=True).encode())[:12]
+        must(input(f"Type exactly CONFIRM B {token}: ").strip()==f"CONFIRM B {token}","not confirmed")
+        state2,_=plan()
+        must(state2==state and pinned_binary()==binary,"live state changed; nothing written")
+        verify_operation(binary,expected)
+
+    print("B confirmation verified against exact GPT byte plan; GPT headers and entries match the expected status-only diff.")
+
+if __name__=="__main__":
+    try:
+        main()
+    except (Refused,OSError,UnicodeError,ValueError,subprocess.SubprocessError,EOFError) as e:
+        print(f"Spacewar boot confirmation refused: {e}",file=sys.stderr)
+        sys.exit(1)

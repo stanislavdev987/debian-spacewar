@@ -1,0 +1,47 @@
+name: Spacewar A/B metadata fixture
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - extras/ci/test-spacewar-qbootctl.py
+      - extras/slot-confirm/**
+      - .github/workflows/slot-b-fixture.yml
+  push:
+    branches: [main]
+    paths:
+      - extras/ci/test-spacewar-qbootctl.py
+      - extras/slot-confirm/**
+      - .github/workflows/slot-b-fixture.yml
+permissions:
+  contents: read
+jobs:
+  qbootctl-regular-file-fixtures:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: python3 -B extras/ci/test-spacewar-qbootctl.py
+      - run: python3 -B extras/slot-confirm/test-spacewar-confirm-boot.py
+      - run: python3 -B extras/slot-confirm/test-qbootctl-durability.py
+
+  build-native-arm64-package:
+    runs-on: ubuntu-24.04-arm
+    needs: qbootctl-regular-file-fixtures
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Build opt-in candidate, do not install or run it
+        run: |
+          mkdir artifacts
+          bash extras/slot-confirm/build-deb.sh artifacts
+          dpkg-deb -f artifacts/spacewar-bootctrl_0.2.2-2_arm64.deb Architecture | grep -Fx arm64
+          (cd artifacts && sha256sum spacewar-bootctrl_0.2.2-2_arm64.deb > SHA256SUMS)
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: spacewar-bootctrl-review-arm64
+          path: artifacts/
+          retention-days: 7
