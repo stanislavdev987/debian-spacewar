@@ -90,9 +90,10 @@ watch=watch.replace('        sleep 22','''        # No mock of PAM/logind/Waylan
         printf 'SPACEWAR_QA_SOCKET %s\n' "$(stat -c '%F %a' /run/spacewar-generation/accept.sock || true)"
         loginctl show-session "$user_id" -p Active -p Class -p State -p Type -p Desktop -p Remote -p Seat -p User |
             sed 's/^/SPACEWAR_QA_LOGIND /'
-        as_uid "$uid_me" gdbus call --session --dest org.debian.Spacewar.KeepGeneration \
-            --object-path /org/debian/Spacewar/KeepGeneration --method org.gtk.Actions.Activate keep '[]' '{}'
-        echo SPACEWAR_QA_KEEP_SENT
+        answer=$(as_uid "$uid_me" gdbus call --session --timeout=25 --dest org.debian.Spacewar.KeepGeneration \
+            --object-path /org/debian/Spacewar/KeepGeneration --method org.gtk.Actions.Activate keep '[]' '{}' 2>&1) ||
+            printf 'SPACEWAR_QA_KEEP_DBUS_ERROR %s\n' "$answer"
+        printf 'SPACEWAR_QA_KEEP_SENT %s\n' "$answer"
         for n in {1..45}; do
             [[ -f /run/spacewar-generation/private/confirmed ]] && break
             sleep 1

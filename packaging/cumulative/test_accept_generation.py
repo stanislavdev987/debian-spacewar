@@ -41,16 +41,20 @@ class Acceptance(unittest.TestCase):
     def test_logind_all_required_for_graphical_choice(self):
         v=dict(Active='yes',State='active',Remote='no',Type='wayland',Class='user',Seat='seat0',User='1000',Desktop='GNOME')
         read=lambda _: '\n'.join(k+'='+i for k,i in v.items())
-        guard.desktop_sessions(1000,'8 1000 fixture',read,lambda u: u==1000)
+        guard.desktop_sessions(1000,'8 1000 fixture',read,lambda u: u==1000,lambda u:u==1000)
         for k,bad in (('Class','greeter'),('Remote','yes'),('State','closing'),('Seat','seat7'),
                       ('Type','x11'),('User','1001'),('Desktop','shell')):
             prev=v[k];v[k]=bad
             with self.subTest(k=k),self.assertRaises(ValueError):
-                guard.desktop_sessions(1000,'8 1000 fixture',read,lambda u: u==1000)
+                guard.desktop_sessions(1000,'8 1000 fixture',read,lambda u: u==1000,lambda u:u==1000)
             v[k]=prev
         for listing,valid_socket in (('8 1000 fixture\n9 1000 other',True),('8 1000 fixture',False)):
             with self.assertRaises(ValueError):
-                guard.desktop_sessions(1000,listing,read,lambda u:valid_socket)
+                guard.desktop_sessions(1000,listing,read,lambda u:valid_socket,lambda u:u==1000)
+        v['Desktop']='' # stock Debian 13 logind live QA
+        guard.desktop_sessions(1000,'8 1000 fixture',read,lambda _:True,lambda _:True)
+        with self.assertRaises(ValueError):
+            guard.desktop_sessions(1000,'8 1000 fixture',read,lambda _:True,lambda _:False)
     @unittest.skipUnless(os.geteuid()==0,'Desktop candidate must have root-owned files')
     def test_candidate_launchers_are_readable_but_local(self):
         view=self.fixture.roots/t.C

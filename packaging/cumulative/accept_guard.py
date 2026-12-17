@@ -21,7 +21,7 @@ def identity_table(text):
     return rows
 PROPS=('Active','Remote','Type','Class','Desktop','Seat','User','State')
 
-def desktop_sessions(uid,listing,properties,sockets):
+def desktop_sessions(uid,listing,properties,sockets,compositor):
     need(uid>=1000,'An actual local account must keep its own desktop')
     cont=[]
     for row in listing.splitlines():
@@ -30,9 +30,12 @@ def desktop_sessions(uid,listing,properties,sockets):
         if not re.fullmatch(r'[A-Za-z0-9]{1,24}',sid):continue
         data=identity_table(properties(sid))
         if all(data.get(k)==v for k,v in dict(Active='yes',State='active',Remote='no',Type='wayland',
-             Class='user',Seat='seat0',User=str(uid)).items()) and                 data.get('Desktop','').lower() in {'gnome','gnome-wayland','gnome-classic'}:
+             Class='user',Seat='seat0',User=str(uid)).items()) and                 data.get('Desktop','').lower() in {'','gnome','gnome-wayland','gnome-classic'}:
             cont.append(sid)
-    need(len(cont)==1 and sockets(uid),'No unique active owner GNOME Wayland session')
+    # Debian GNOME 48 can leave logind Desktop= blank. Matching the actual
+    # installed executable and GNOME's uid-scoped Wayland unit is stronger
+    # than treating this optional string or a Wayland socket alone as proof.
+    need(len(cont)==1 and sockets(uid) and compositor(uid),'No unique active owner GNOME Wayland session')
 
 def real_socket(uid):
     d=Path('/run/user')/str(uid)
@@ -43,13 +46,34 @@ def real_socket(uid):
         if stat.S_ISSOCK(v.st_mode) and v.st_uid==uid:return True
     return False
 
+def running_gnome_shell(uid):
+    exe=Path('/usr/bin/gnome-shell')
+    st=exe.lstat()
+    need(stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o022 and st.st_mode&0o111,
+         'Installed GNOME compositor missing')
+    prefix=f'/user.slice/user-{uid}.slice/user@{uid}.service/'
+    suffix='/org.gnome.Shell@wayland.service'
+    winners=0
+    for p in Path('/proc').iterdir():
+        if not p.name.isascii() or not p.name.isdecimal():continue
+        try:
+            if p.stat().st_uid!=uid or (p/'comm').read_text(encoding='ascii').strip()!='gnome-shell':continue
+            ref=(p/'exe').stat()
+            if (ref.st_dev,ref.st_ino)!=(st.st_dev,st.st_ino):continue
+            cg=(p/'cgroup').read_text(encoding='ascii').splitlines()
+            if len(cg)==1 and cg[0].startswith('0::'+prefix) and cg[0].endswith(suffix):
+                winners+=1
+                if winners>1:return False
+        except (OSError,UnicodeError):continue
+    return winners==1
+
 def desktop(uid):
     user=pwd.getpwuid(uid)
     need(grp.getgrnam('sudo').gr_gid in os.getgrouplist(user.pw_name,user.pw_gid),'Administrator’s local desktop is required')
     ls=cmd('/usr/bin/loginctl','list-sessions','--no-legend','--no-pager')
     need(len(ls)<=8192 and len(ls.splitlines())<=32,'Ambiguous active sessions')
     descriptor=lambda sid:cmd('/usr/bin/loginctl','show-session',sid,*('--property='+p for p in PROPS))
-    desktop_sessions(uid,ls,descriptor,real_socket)
+    desktop_sessions(uid,ls,descriptor,real_socket,running_gnome_shell)
 
 def parse_ticket(raw):
     x=g.decode(raw)
