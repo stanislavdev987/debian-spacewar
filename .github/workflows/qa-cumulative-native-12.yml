@@ -26,6 +26,7 @@ jobs:
           /usr/bin/python3 -IB packaging/cumulative/test_generation.py
           sudo unshare --mount --propagation private env SPACEWAR_DISPOSABLE_NAMESPACE=yes /usr/bin/python3 -IB packaging/cumulative/test_mount_generation.py
           sudo /usr/bin/python3 -IB packaging/cumulative/test_offline_control.py
+          /usr/bin/python3 -B packaging/cumulative/test_prepare_durability.py
           d=$(mktemp -d /tmp/sw-private-jail.XXXXXXXX)
           trap 'sudo rm -rf -- "$d"' EXIT
           mkdir -m 0755 "$d/root" "$d/root/"{dev,proc,sys,run,tmp}

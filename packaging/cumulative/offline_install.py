@@ -79,15 +79,26 @@ def no_downgrade(root,want,verified_release):
         result[n]=new
     return result
 def exact_solver(output,expected):
-    found={}
+    unpack,configured={},{}
+    name=r'([a-z0-9.+-]+)(?::arm64)?'
+    version=r'([A-Za-z0-9+.~:-]{1,120})'
+    action_re={
+        # apt-pkg RealInstall reports an empty ShortBreaks suffix during
+        # temporary dependency reordering. No nonempty broken set is allowed.
+        'Inst':re.compile(r'Inst '+name+r'(?: \[[A-Za-z0-9+.~:-]{1,120}\])? \('+version+
+                          r' local-deb \[arm64\]\)(?: \[\])?'),
+        'Conf':re.compile(r'Conf '+name+r' \('+version+r' local-deb \[arm64\]\)'),
+    }
     for line in output.splitlines():
-        if re.match(r'^(Remv|Purg)\s',line):
+        action=line.partition(' ')[0]
+        if action in {'Remv','Purg'}:
             raise ValueError('Offline APT attempted to remove a package')
-        if line.startswith('Inst '):
-            m=re.fullmatch(r'Inst ([a-z0-9.+-]+)(?::arm64)?(?: \[[^]\n]+\])? \(([^ )]+)(?: [^\n]*)?\)',line)
-            need(m and m[1] not in found,'Unexpected ARM64 solver record')
-            found[m[1]]=m[2]
-    need(found==expected,'APT planned a different install/upgrade set')
+        if action in action_re:
+            m=action_re[action].fullmatch(line)
+            rows=unpack if action=='Inst' else configured
+            need(m and m[1] not in rows,'Unexpected ARM64 '+action+' solver record')
+            rows[m[1]]=m[2]
+    need(unpack==configured==expected,'APT planned a different install/configure set')
 def rel(n):
     p=PurePosixPath(n.removeprefix('./'))
     need(not p.is_absolute() and '..' not in p.parts,'Unsafe signed DEB member name')
