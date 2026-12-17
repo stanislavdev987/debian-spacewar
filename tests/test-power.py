@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: GPL-2.0-only
 """Офлайн. Никаких прав root, обращения к USB или блочным устройствам."""
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -8,6 +10,7 @@ import runpy
 import subprocess as sp
 import tempfile
 import unittest
+from unittest.mock import patch
 
 REPO = Path(__file__).resolve().parents[1]
 POWER = REPO / "memory/usr/share/spacewar/power.py"
@@ -46,6 +49,7 @@ class Power(Sandbox):
         self.b = "sys/class/power_supply/qcom-battmgr-bat/"
         for key, val in dict(status="Discharging", present=1, capacity=74, health="Good",
                              charge_counter=3390000, temp=355, current_now=-87000,
+                             voltage_now=4192000,
                              serial_number="secret").items():
             self.put(self.b+key, val)
         self.put("sys/class/power_supply/qcom-battmgr-usb/online", 0)
@@ -140,6 +144,45 @@ class Power(Sandbox):
     def test_usb_is_not_charge(self):
         self.put("sys/class/power_supply/qcom-battmgr-usb/online", 1)
         self.assertTrue(any("USB" in s for s in self.snap()["warnings"]))
+
+    def test_raw_battery_preflight_and_cli_exit(self):
+        def run(*argv):
+            with contextlib.redirect_stdout(io.StringIO()) as stdout:
+                with patch.dict(SNAP["main"].__globals__, snapshot=self.snap):
+                    with patch("sys.argv", [str(POWER), *argv]):
+                        code = SNAP["main"]()
+            return code, json.loads(stdout.getvalue())
+
+        for temp, voltage in ((100, 3500000), (400, 4500000), (280, 4192000)):
+            self.put(self.b+"temp", temp)
+            self.put(self.b+"voltage_now", voltage)
+            code, out = run("--check-build")
+            self.assertEqual(code, 0)
+            self.assertEqual(out["battery"]["temp"], temp)
+            self.assertEqual(out["battery"]["voltage_now"], voltage)
+            self.assertEqual(run("--check-performance")[0], 0)
+
+        for key, good, invalid in (
+            ("temp", 280, (None, "bad", -10, 0, 99, 401, 500)),
+            ("voltage_now", 4192000, (None, "bad", -1, 0, 4192, 3499999, 4500001)),
+            ("status", "Discharging", (None, "Unknown")),
+        ):
+            for bad in invalid:
+                with self.subTest(key=key, bad=bad):
+                    p = self.p/(self.b+key)
+                    if bad is None:
+                        p.unlink(missing_ok=True)
+                    else:
+                        p = self.put(self.b+key, bad)
+                    raw = None if bad == "bad" else bad
+                    code, snap = run()
+                    self.assertEqual(code, 0)  # diagnostics remain available
+                    self.assertEqual(snap["battery"][key], raw)
+                    self.assertEqual(snap["battery"]["current_now"], -87000)
+                    self.assertTrue(snap["warnings"])
+                    self.assertEqual(run("--check-build")[0], 2)
+                    self.assertEqual(run("--check-performance")[0], 2)
+                    self.put(self.b+key, good)
 
     def test_partial_power_sensor_and_missing_mux(self):
         self.put(self.b+"capacity", "bad")

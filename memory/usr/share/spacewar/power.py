@@ -192,8 +192,16 @@ def snapshot(sysfs=Path("/sys"), proc=Path("/proc")):
     zones, issues = thermal(sysfs)
     if bat["present"] != 1 or bat["capacity"] is None or not 0 <= bat["capacity"] <= 100:
         issues.append("Нет достоверного уровня заряда")
-    if bat["health"] != "Good" or bat["temp"] is None:
-        issues.append("Проверьте состояние и температуру АКБ")
+    if bat["health"] != "Good":
+        issues.append("Нет подтверждения исправности АКБ")
+    # Local preflight window for heavy workloads, not a PMIC limit. Same
+    # temperature/voltage bounds as the project's guarded ext4 growth.
+    if bat["temp"] is None or not 100 <= bat["temp"] <= 400:
+        issues.append("Для нагрузки нужна проверенная температура АКБ 10–40 °C")
+    if bat["voltage_now"] is None or not 3500000 <= bat["voltage_now"] <= 4500000:
+        issues.append("Для нагрузки нужно проверенное напряжение АКБ 3,5–4,5 В")
+    if bat["status"] not in {"Charging", "Discharging", "Full", "Not charging"}:
+        issues.append("Неизвестный режим аккумулятора")
     if not any(k.startswith("cpu") and t is not None for k, t in zones.items()):
         issues.append("Нет температуры CPU")
     if not wired["mux_bound"] or not wired["port0"]:

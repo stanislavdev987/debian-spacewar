@@ -84,6 +84,20 @@ locale -a | grep -Eq '^en_US[.]utf8$'
 locale -a | grep -Eq '^ru_RU[.]utf8$'
 echo 'DESKTOP_GDM_WAYLAND_STATIC_OK'
 
+# Hidden differs from NoDisplay: only Hidden disables an XDG autostart entry.
+# Also exercise the actual legacy command, since user overrides can shadow the
+# system entry. It must not reach Mutter or write display state at login.
+/usr/bin/python3 -IB - <<'PY_DISPLAY_AUTOSTART'
+from gi.repository import GLib
+autostart = GLib.KeyFile.new()
+autostart.load_from_file('/etc/xdg/autostart/spacewar-display-init.desktop', GLib.KeyFileFlags.NONE)
+assert autostart.get_boolean('Desktop Entry', 'Hidden')
+PY_DISPLAY_AUTOSTART
+DBUS_SESSION_BUS_ADDRESS="unix:path=$scratch/no-display-bus" \
+    XDG_SESSION_TYPE=wayland /usr/bin/spacewar-panel --first-login
+[[ -z $(find "$XDG_CONFIG_HOME" -mindepth 1 -print -quit) ]]
+echo 'DESKTOP_FIRST_LOGIN_DISPLAY_INERT_OK'
+
 # A fresh image's built-in policy, not the host or builder's saved users.
 test "$(gsettings get org.gnome.desktop.a11y.applications screen-keyboard-enabled)" = true
 test "$(gsettings get org.gnome.desktop.input-sources sources)" = "[('xkb', 'us'), ('xkb', 'ru')]"

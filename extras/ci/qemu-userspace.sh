@@ -40,7 +40,7 @@ ln -s busybox rd/bin/sh
 ln -s usr/lib cloud/lib
 depmod -b "$d/cloud" "$v"
 : >rd/modules
-for mod in virtio_mmio virtio_blk virtio-rng autofs4 zram wireguard tun; do
+for mod in virtio_mmio virtio_blk virtio-rng autofs4 zram wireguard tun veth; do
     modprobe --show-depends -d "$d/cloud" -S "$v" "$mod" >deps
     while read -r op path rest; do
         [[ $op == builtin ]] && continue
@@ -55,6 +55,7 @@ done
 # matching cloud modules in the temporary overlay, not in the public image.
 cp -a "cloud/usr/lib/modules/$v" rd/cloud-modules
 cp "$repo/extras/build-server/tests/test-integration.sh" rd/server-test
+cp "$repo/extras/network/qa/test-workstation.sh" rd/network-test
 cat >rd/init <<'INIT'
 #!/bin/sh
 set -eu
@@ -81,6 +82,7 @@ ln -sf /dev/null NetworkManager-wait-online.service
 cp /vm.target spacewar-ci.target
 cp /vm.service spacewar-ci.service
 cp /server-test /new/root/ci-test
+cp /network-test /new/root/network-test
 cp /entry /new/root/ci-entry
 cd /
 umount /proc
@@ -128,6 +130,7 @@ ip tuntap del dev swtun0 mode tun
 echo SPACEWAR_TUN_WG_OK
 touch /run/spacewar-disposable-vm
 SPACEWAR_DISPOSABLE_VM=YES bash /root/ci-test
+bash /root/network-test
 ENTRY
 chmod 644 rd/vm.target rd/vm.service
 chmod 755 rd/init
@@ -141,7 +144,7 @@ timeout --kill-after=20s 480s qemu-system-aarch64 \
     2>&1 | tee serial
 tr -d '\r' <serial >log
 verify
-for s in SPACEWAR_SYSTEMD_ARM64_OK SPACEWAR_ZRAM_OK SPACEWAR_TUN_WG_OK SPACEWAR_SSH_PERSIST_OK SPACEWAR_BUILD_SERVER_VM_OK SPACEWAR_VM_EXIT=0; do
+for s in SPACEWAR_SYSTEMD_ARM64_OK SPACEWAR_ZRAM_OK SPACEWAR_TUN_WG_OK SPACEWAR_SSH_PERSIST_OK SPACEWAR_BUILD_SERVER_VM_OK SPACEWAR_VETH_DHCP_DNS_HEADLESS_OK SPACEWAR_SCOPED_SSH_OPT_OUT_OK SPACEWAR_VM_EXIT=0; do
     grep -Fxq "$s" log || { echo "Не прошёл этап: $s" >&2; exit 1; }
 done
 grep -Fq 'reboot: Power down' log
