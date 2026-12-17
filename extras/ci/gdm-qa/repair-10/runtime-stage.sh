@@ -26,6 +26,12 @@ stage_desktop_runtime() {
     mount -t tmpfs -o mode=0755,nosuid,nodev tmpfs "$stage" || return 1
     "$b" mkdir -m 0755 "$stage/spacewar-gnome10" || return 1
     "$b" mkdir -p "$stage/systemd/user/org.gnome.Shell@wayland.service.d" || return 1
+    "$b" mkdir -p "$stage/systemd/system/spacewar-swap.service.d" || return 1
+    "$b" cp "$repair_inputs/storage.conf" "$stage/systemd/system/spacewar-swap.service.d/90-protect-grow.conf" || return 1
+    for prog in start-native-gnome spacewar-swap; do
+        "$b" cp "$repair_inputs/$prog" "$stage/spacewar-gnome10/$prog" || return 1
+        "$b" chmod 0755 "$stage/spacewar-gnome10/$prog" || return 1
+    done
     "$b" cp "$repair_inputs/native-defaults" "$stage/spacewar-gnome10/native-defaults" || return 1
     "$b" cp "$repair_inputs/gnome-native.conf" \
         "$stage/systemd/user/org.gnome.Shell@wayland.service.d/90-spacewar-native.conf" || return 1

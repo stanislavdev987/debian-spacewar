@@ -1,0 +1,8 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Only the installed desktop user gets the repair. GDM keeps its own dconf
+# profile, locks, touch keyboard and original GNOME Shell command.
+if [ "$(/usr/bin/id -un 2>/dev/null)" = spacewar ]; then
+    export DCONF_PROFILE=/run/spacewar-gnome10/profile
+fi
+exec /usr/bin/gnome-shell "$@"

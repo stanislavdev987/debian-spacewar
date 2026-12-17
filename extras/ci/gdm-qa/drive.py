@@ -19,8 +19,8 @@ proc = subprocess.Popen([
     "-kernel", sys.argv[1], "-initrd", "initrd.gz",
     "-drive", "file=cow.qcow2,if=none,id=guest,format=qcow2",
     "-device", "virtio-blk-device,drive=guest",
-    "-device", "virtio-rng-device", "-device", "virtio-gpu-device",
-    "-device", "virtio-keyboard-device", "-device", "virtio-tablet-device",
+    "-device", "virtio-rng-device", "-device", "virtio-gpu-pci",
+    "-device", "virtio-keyboard-pci", "-device", "virtio-tablet-pci",
     "-append", "console=ttyAMA0 rdinit=/init panic=4 systemd.show_status=no spacewar.qemu-gdm-qa=1",
 ])
 def serial():
@@ -68,7 +68,8 @@ try:
             assert "QMP" in json.loads(qmp.readline())
             call("qmp_capabilities")
             wait("GDM Wayland greeter",lambda: "SPACEWAR_QA_GDM_WAYLAND_GREETER" in serial(),440)
-            print("SPACEWAR_QA_GDM_WAYLAND_GREETER", flush=True)
+            assert "SPACEWAR_QA_GDM_PROFILE_STOCK" in serial()
+            print("SPACEWAR_QA_GDM_WAYLAND_GREETER AND STOCK_PROFILE", flush=True)
             time.sleep(7)
             greeter = image("greeter.ppm")
             # GNOME AuthPrompt selects the sole account via Enter when initial focus

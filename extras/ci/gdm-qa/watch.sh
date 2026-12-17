@@ -42,6 +42,8 @@ shell_up(){
     test -S "/run/user/$uid/bus"
 }
 show_failure() {
+  ls -la /dev/dri /dev/input /sys/class/drm /run/systemd/user || :
+  dmesg | grep -Ei 'drm|GPU|virtio|video|HID' || :
   journalctl -b --no-pager -n80 -u gdm.service -u systemd-logind.service -u "user@$uid_me.service" || :
   journalctl -b --no-pager -n50 "_UID=$uid_me" || :
   loginctl list-sessions --no-legend || :
@@ -55,6 +57,14 @@ for i in {1..90}; do
   sleep 2
 done
 test -n "${gdm_id-}" && shell_up "$uid_gdm"
+gdm_pid=$(as_uid "$uid_gdm" systemctl --user show -p MainPID --value org.gnome.Shell@wayland.service)
+[[ $gdm_pid =~ ^[1-9][0-9]*$ ]]
+if grep -zFxq DCONF_PROFILE=/run/spacewar-gnome10/profile "/proc/$gdm_pid/environ"; then
+  echo 'The candidate altered the greeter DCONF_PROFILE' >&2
+  exit 1
+fi
+grep -zEq '^DCONF_PROFILE=(gdm|Debian-gdm)$' "/proc/$gdm_pid/environ"
+echo SPACEWAR_QA_GDM_PROFILE_STOCK
 echo "SPACEWAR_QA_GDM_WAYLAND_GREETER seat0"
 for n in {1..110}; do
   if user_id=$(session "$uid_me" user) && shell_up "$uid_me"; then

@@ -41,9 +41,12 @@ ln -s busybox rd/bin/sh
 printf '%s\n' "$2" >rd/variant
 cp -a "$here/repair-10" rd/
 (cd rd/repair-10 && sha256sum --strict -c - <<'HASHES'
-f3fdc0891bd91bcfe13a95c8bffe427f72d33a9577c2ba4e778d66860351d798  runtime-stage.sh
-81176d317822eaae734a447ed711f4fb8776f69a1cc0708c822e8dc72b465f0b  gnome-native.conf
+217445ece2ed3f43e04bd07553be258a3631a2d3b96dc1e42c4d5863e95af1bb  gnome-native.conf
 1c08db6ed3af873f227589fa2f28f0308452713b861baed88f2fbcd47f6a65c9  native-defaults
+3bd8b45e725c918daf1108bf9f05b22224e5f6293ebb5032e2b8fb44eef29150  runtime-stage.sh
+757e236abcb6415c80f040627737529a389d323ff233430d4f90520e4e66001a  spacewar-swap
+8fb58fd906666f00dc12a97e2edf2853cd2c51e017c79752e6d2243b923e0f9b  start-native-gnome
+d8e16a8c5555d344c7aa94c1b0e442c1a442046a8bf34bcea70b7d38072c9ce4  storage.conf
 HASHES
 )
 cp "$here/init" rd/init
