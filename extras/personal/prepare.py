@@ -59,7 +59,7 @@ def host(path,commands):
         check(str(prefix).startswith(('/data/data/','/data/user/')) and b.is_dir(),
               'Запустите прямо в обычной сессии Termux, нужен нативный $PREFIX/bin (не PRoot).')
         check(all((b/x).is_file() and (b/x).resolve().is_relative_to(prefix) for x in commands),
-              'Не все инструменты из $PREFIX. Установите: pkg install python e2fsprogs openssl dpkg curl zstd coreutils')
+              'Не все инструменты из $PREFIX. Установите: pkg install python e2fsprogs openssl-tool dpkg curl zstd coreutils')
         env['PATH']=str(b)+os.pathsep+env.get('PATH','')
     else:
         check(sys.platform.startswith('linux'),'Нужен Linux или нативный Termux на Android.')

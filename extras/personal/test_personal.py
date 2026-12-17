@@ -4,6 +4,7 @@ import argparse
 import contextlib
 import io
 import os
+import re
 from pathlib import Path
 import runpy
 from types import SimpleNamespace
@@ -65,11 +66,21 @@ class Common(unittest.TestCase):
         self.assertEqual(M['read_hashes'](a.out/'SHA256SUMS.private'),{'rootfs.img':M['digest'](new)})
         cmd=lambda p: sp.check_output(['debugfs','-R','cat /'+p,str(new)],env=self.env,stderr=sp.DEVNULL)
         self.assertEqual(cmd('usr/lib/firmware/test.bin'),b'synthetic firmware fixture\n')
-        self.assertRegex(cmd('root/spacewar-login.hash'),rb'^\$6\$')
-        with self.subTest(grow=grow):
-            stat=sp.check_output(['debugfs','-R','stat /etc/spacewar-grow-userdata',str(new)],
-                env=self.env,stderr=sp.STDOUT)
-            self.assertEqual(b'Type: regular' in stat,grow)
+        # The first-boot enrol and resize services require different modes.
+        login=cmd('root/spacewar-login.hash')
+        self.assertIsNotNone(re.fullmatch(rb'\$6\$[a-zA-Z0-9./]{1,16}\$[a-zA-Z0-9./]{86}\n',login))
+        for path,mode,size in [('root/spacewar-login.hash',b'0600',len(login)),
+                               ('etc/spacewar-grow-userdata',b'0644',0)]:
+            with self.subTest(path=path,grow=grow):
+                info=sp.check_output(['debugfs','-R','stat /'+path,str(new)],
+                                     env=self.env,stderr=sp.STDOUT)
+                if path.startswith('etc/') and not grow:
+                    self.assertNotIn(b'Inode:',info)
+                    continue
+                self.assertRegex(info,rb'Type: regular\s+Mode:\s+'+mode+rb'\b')
+                self.assertRegex(info,rb'User:\s+0\s+Group:\s+0\b')
+                self.assertRegex(info,rb'\bSize:\s+'+str(size).encode()+rb'\b')
+                self.assertRegex(info,rb'\bLinks:\s+1\b')
 
     def test_full_raw(self): self.go(parts=False)
     def test_full_split(self): self.go(parts=True,grow=True)
