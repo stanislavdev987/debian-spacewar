@@ -13,7 +13,7 @@ bases={
        '99e252b2a247cf1663aa358fbb36435a5a1745d12a4dbdb29d5f8e7f1ed87966'),
 }
 assert PY['GITHUB_REPOSITORY']=='stanislavdev987/debian-spacewar' and PY['GITHUB_REPOSITORY_ID']=='1499586202'
-assert PY['GITHUB_REF']=='refs/heads/qa/cumulative-native-12' and PY['GITHUB_ACTIONS']=='true'
+assert PY['GITHUB_REF']=='refs/heads/qa/abl-commit-native-12' and PY['GITHUB_ACTIONS']=='true'
 assert 'APT_SIGNING_SUBKEY_B64' not in PY
 run,source,artifact,sha=bases[sys.argv[1]]
 a=runpy.run_path('packaging/apt/automation.py')

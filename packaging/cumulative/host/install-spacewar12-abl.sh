@@ -29,7 +29,6 @@ readonly SIGNATURE='wrapper-manifest.sig'
 readonly KEY='wrapper-key.asc'
 phase='До загрузки'
 work=''
-locked=0
 die() { printf '%s: %s\n' "$phase" "$*" >&2; exit 1; }
 [[ $APPROVED_KIT_PRIMARY =~ ^[A-F0-9]{40}$ && $APPROVED_CERT_SHA256 =~ ^[a-f0-9]{64}$ &&
    $APPROVED_KIT_PRIMARY != "$RELEASE_PRIMARY" ]] ||
@@ -44,7 +43,7 @@ export PATH="$root"
 export HOME="$base"
 export TMPDIR="$TERMUX_ROOT/usr/tmp"
 # Pin exact installed Termux executable basenames, not shell aliases/PATH picks.
-for n in termux-fastboot termux-usb jq gpg gpgv mktemp mkdir rmdir rm realpath stat dd sha256sum chmod cmp cat timeout awk sleep openssl od base64 tr sync mv truncate date; do
+for n in termux-fastboot termux-usb jq gpg gpgv mktemp mkdir rmdir rm flock realpath stat dd sha256sum chmod cmp cat timeout awk sleep openssl od base64 tr sync mv truncate date; do
     [[ -f "$root/$n" && -x "$root/$n" ]] || die "В Termux не найден $n."
     actual=$("$root/realpath" -e -- "$root/$n") || die "Не удалось установить путь $n."
     [[ $actual == "$root/"* && ! -L $actual ]] || die "Исполняемый файл $n не из проверенного префикса."
@@ -61,13 +60,18 @@ clean() {
     if [[ -n $work && $work == "$base/.spacewar12."* && -d $work && ! -L $work ]]; then
         "$root/rm" -rf -- "$work" || true
     fi
-    if (( locked )); then "$root/rmdir" -- "$lock" || true; fi
     exit "$rc"
 }
 trap clean EXIT
 trap 'die "Остановлено. Не повторяйте передачу, пока не выяснено состояние устройства."' HUP INT TERM
-"$root/mkdir" -- "$lock" || die 'Другой запуск уже держит блокировку.'
-locked=1
+# Kernel descriptor lock automatically releases after crashes and SIGKILL.
+# Only Termux-private owner files are permitted; retain the inode permanently.
+if [[ -e $lock || -L $lock ]]; then
+    [[ -f $lock && ! -L $lock && -O $lock && $("$root/stat" -c '%a:%h' -- "$lock") == 600:1 ]] ||
+        die 'Непроверенный файл приватной блокировки.'
+fi
+exec 8>>"$lock"
+"$root/flock" -xn 8 || die 'Другой запуск уже держит блокировку.' 
 work=$("$root/mktemp" -d -- "$base/.spacewar12.XXXXXXXX") || die 'Нет места для приватной копии.'
 [[ -d $work && ! -L $work && -O $work && $("$root/stat" -c %a -- "$work") == 700 ]] ||
     die 'Небезопасная приватная копия.'
@@ -301,10 +305,10 @@ h256 "$normal_medium" || die 'Невозможно сверить полный �
 journal_state() {
     local st=$1 prev=$2 t=$3
     "$root/jq" -nSc --arg st "$st" --arg mh "$manifest_hash" --arg serial "$serial" --arg initial "$old_usb" \
-      --arg port "${old_port:-}" --arg node "${new_usb:-}" --arg nonce "${nonce:-}" --arg epoch "${epoch:-}" --arg key "${session_key:-}" \
+      --arg port "${old_port:-}" --arg attempted "${attempt_usb:-}" --arg node "${new_usb:-}" --arg nonce "${nonce:-}" --arg epoch "${epoch:-}" --arg key "${session_key:-}" \
       --arg receipt "$prev" --argjson time "$t" \
       '{format:"spacewar-honor-wal-v1",phase:$st,manifest_sha256:$mh,serial:$serial,old_usb:$initial,
-        gadget_usb:$node,old_port:$port,nonce:$nonce,epoch:$epoch,session_key:$key,receipt_sha256:$receipt,created:$time}' >"$work/new-state"
+        gadget_usb:$node,old_port:$port,attempt_usb:$attempted,nonce:$nonce,epoch:$epoch,session_key:$key,receipt_sha256:$receipt,created:$time}' >"$work/new-state"
     durable "$work/new-state" state.json
 }
 assert_abl() {
@@ -392,7 +396,7 @@ load_journal() {
     local p="$ledger/state.json"
     secure_leaf "$p" 4096 && canon "$p" ||
         die 'Отсутствует надёжный локальный журнал. Получить разрешение на запись не удалось.'
-    "$root/jq" -e --arg m "$manifest_hash" 'keys==["created","epoch","format","gadget_usb","manifest_sha256","nonce","old_port","old_usb","phase","receipt_sha256","serial","session_key"] and
+    "$root/jq" -e --arg m "$manifest_hash" 'keys==["attempt_usb","created","epoch","format","gadget_usb","manifest_sha256","nonce","old_port","old_usb","phase","receipt_sha256","serial","session_key"] and
       .format=="spacewar-honor-wal-v1" and .manifest_sha256==$m and
       (.created|type=="number" and floor==. and .>=1000000000 and .<=9999999999) and
       (.phase=="stage-started" or .phase=="staged" or .phase=="flash-attempted" or .phase=="abl-acknowledged" or
@@ -408,6 +412,11 @@ load_journal() {
     nonce=$("$root/jq" -r .nonce "$p")
     epoch=$("$root/jq" -r .epoch "$p")
     session_key=$("$root/jq" -r .session_key "$p")
+    attempt_usb=$("$root/jq" -r .attempt_usb "$p")
+    if [[ $jphase == *attempted || $jphase == abl-acknowledged || $jphase == rollback-acknowledged ]]; then
+        path_ok "$attempt_usb" && [[ ${attempt_usb%/*} == "${old_usb%/*}" && $attempt_usb != "$new_usb" ]] ||
+            die 'Повреждён USB-адрес зафиксированной попытки.'
+    fi
     serial_ok "$serial" && path_ok "$old_usb" || die 'Повреждена личность локального загрузчика.'
     if [[ $jphase != stage-started ]]; then
         path_ok "$new_usb" && [[ ${new_usb%/*} == "${old_usb%/*}" && $new_usb != "$old_usb" ]] &&
@@ -434,6 +443,9 @@ load_abl_return() {
         if [[ -z $serial_now ]]; then "$root/sleep" 2; continue; fi
         [[ $serial_now == "$serial" ]] || die 'Не вернулся ровно тот же загрузчик.'
         returned=$seen
+        if [[ $action == rollback && $jphase == flash-attempted && $returned == "$attempt_usb" ]]; then
+            die 'Неизвестный результат требует нового подключения того же ABL для явного возврата.'
+        fi
         assert_abl "$returned" "$B_BYTES"
         return
     done
@@ -453,6 +465,7 @@ flash_once() {
     # A kill, timeout, lost cable, nonzero status, incomplete ACK or reboot
     # after this line must never cause another attempt automatically.
     ensure_identity "$returned" "$serial" || die 'Устройство изменилось перед записью.'
+    attempt_usb=$returned
     journal_state "$before" "$receipt_hash" "$created"
     ensure_identity "$returned" "$serial" || die 'USB изменился после фиксации попытки. Повтор запрещён.'
     if ! limited "$USB_TRANSFER_WAIT" "$root/termux-fastboot" -s "$serial" -S 0 flash boot_b "$image" >"$work/flash.log" 2>&1; then
@@ -563,7 +576,7 @@ else
     load_journal
     if [[ $action == status ]]; then printf '%s\n' "$jphase"; exit 0; fi
     case "$action:$jphase" in
-        resume:staged|rollback:abl-acknowledged) : ;;
+        resume:staged|rollback:abl-acknowledged|rollback:flash-attempted) : ;;
         *) die "Запись не разрешена при состоянии $jphase. Повторять неизвестный результат нельзя." ;;
     esac
     receipt="$ledger/receipt.json"
