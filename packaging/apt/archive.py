@@ -3,12 +3,14 @@
 """Build a NEW immutable Spacewar APT tree; no remote access or device writes."""
 import email.utils as mail
 import hashlib
+import io
 import json
 import lzma
 from pathlib import Path
 import re
 import shutil
 import subprocess
+import tarfile
 import time
 
 SUITE = "trixie-spacewar"
@@ -39,6 +41,39 @@ def newer(a, b):
     return p.returncode == 0
 
 
+def repair_control(path, fields, pkg):
+    keys = {
+        "x-spacewar-repair10-sha256": ("usr/lib/spacewar/bootkit/repair-10.json", 0o644, 4096),
+        "x-spacewar-boot-manager-sha256": ("usr/sbin/spacewar-boot", 0o755, 1 << 20),
+    }
+    if not set(keys) & fields.keys():
+        return  # historical boot-manager DEBs unchanged
+    require(pkg == "spacewar-boot-manager" and
+            all(re.fullmatch("[0-9a-f]{64}", fields.get(f, "")) for f in keys) and
+            0 < path.stat().st_size <= 2 << 20, "invalid Spacewar boot repair authority")
+    by_path = {t[0]: (field, t[1], t[2]) for field,t in keys.items()}
+    with subprocess.Popen(["dpkg-deb", "--fsys-tarfile", path], stdout=subprocess.PIPE) as p:
+        raw = p.stdout.read((8 << 20) + 1)
+        if len(raw) > 8 << 20:
+            p.kill()
+        require(p.wait() == 0 and len(raw) <= 8 << 20, "repair DEB payload budget")
+    seen = set()
+    with tarfile.open(fileobj=io.BytesIO(raw), mode="r:") as t:
+        for member in t:
+            name = member.name.removeprefix("./")
+            if name not in by_path:
+                continue
+            field, mode, limit = by_path[name]
+            require(name not in seen and member.isreg() and member.uid == member.gid == 0
+                    and member.mode == mode and 0 < member.size <= limit,
+                    "ambiguous repair authority file: "+name)
+            with t.extractfile(member) as f:
+                require(hashlib.sha256(f.read()).hexdigest() == fields[field],
+                        "repair DEB payload differs from signed field: "+field)
+            seen.add(name)
+    require(seen == set(by_path), "missing repair authority file")
+
+
 def inspect(path):
     require(path.is_file() and not path.is_symlink(), "not a regular DEB")
     raw = subprocess.check_output(["dpkg-deb", "-f", path]).decode().rstrip()
@@ -56,6 +91,7 @@ def inspect(path):
     require(re.fullmatch(PKG, pkg) and re.fullmatch(VERSION, ver), "package outside namespace")
     require(fields["architecture"] == "arm64" and path.name == f"{pkg}_{ver}_arm64.deb",
             "architecture or filename mismatch")
+    repair_control(path, fields, pkg)
     # A Release must not carry local owner/firmware files, even if renamed as a DEB.
     files = subprocess.check_output(["dpkg-deb", "-c", path]).decode()
     require(not re.search(r"/firmware/|\.mbn$|\.nmconnection$|\.key$|\.pem$|ssh_host_|spacewar-login\.hash|/\.ssh/", files, re.M),

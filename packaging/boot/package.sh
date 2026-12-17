@@ -68,5 +68,15 @@ install -Dm644 "$src/README.md" "$doc/README.md"
 install -d "$tree/usr/lib/spacewar-initramfs"
 install -d "$tree/usr/lib/spacewar/bootkit"
 install -m755 "$repo/boot/"{bootimg.py,build.sh,init} "$tree/usr/lib/spacewar/bootkit/"
+python3 -IB - "$src/spacewar-boot" "$tree/usr/lib/spacewar/bootkit/repair-10.json" <<'PY'
+from pathlib import Path
+import runpy,sys
+Path(sys.argv[2]).write_bytes(runpy.run_path(sys.argv[1])['repair_descriptor']())
+PY
+chmod 0644 "$tree/usr/lib/spacewar/bootkit/repair-10.json"
+{
+    echo "X-Spacewar-Repair10-SHA256: $(sha256sum "$tree/usr/lib/spacewar/bootkit/repair-10.json" | cut -d' ' -f1)"
+    echo "X-Spacewar-Boot-Manager-SHA256: $(sha256sum "$tree/usr/sbin/spacewar-boot" | cut -d' ' -f1)"
+} > "$tree/DEBIAN/control"
 printf '%s\n' "$v" > "$tree/usr/lib/spacewar-initramfs/candidate"
 finish "spacewar-boot-$v (= $version), python3, sqv, apt, systemd, util-linux" "Native Spacewar kernel selection and recovery tools"

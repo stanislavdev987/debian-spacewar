@@ -1,0 +1,143 @@
+name: Spacewar • QA combined repair and boot transition
+on:
+  push:
+    branches: [qa/next-repair-combined]
+permissions:
+  contents: read
+concurrency:
+  group: spacewar-combined-repair-${{ github.ref }}
+  cancel-in-progress: false
+env:
+  SOURCE_DATE_EPOCH: '1797033600'
+  SPACEWAR_BUILD_ID: ${{ github.run_id }}
+  SPACEWAR_PROFILE: full
+jobs:
+  kernel:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Подготовка и проверка профиля
+        run: |
+          set -euo pipefail
+          python3 -B extras/prepare.py --apply "$SPACEWAR_PROFILE"
+          echo "Профиль: $SPACEWAR_PROFILE"
+          uname -m
+          python3 -V
+          df -h .
+      - name: Проверки и инструменты
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential patch bc flex bison libelf-dev libssl-dev kmod cpio perl python3-gi device-tree-compiler ccache zstd e2fsprogs openssh-client dbus-daemon dbus-bin
+          test "$(uname -m)" = aarch64
+          gcc --version
+          ld --version
+          node -v
+          bash ci/check
+          bash extras/ci/test-extras
+          /usr/bin/python3 -IB packaging/boot/test.py
+          /usr/bin/python3 -IB packaging/boot/test-repair-adoption.py
+          ccache -M 1200M
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ~/.cache/ccache
+          key: a64-kernel-${{ hashFiles('kernel/**','extras/network/network.config','extras/network/merge-kernel.sh') }}-${{ github.sha }}
+          restore-keys: a64-kernel-${{ hashFiles('kernel/**','extras/network/network.config','extras/network/merge-kernel.sh') }}-
+      - name: Ядро, DTB и модули
+        run: |
+          set -o pipefail
+          df -h .
+          USE_CCACHE=1 SOURCE_TAR=1 bash kernel/build.sh "$RUNNER_TEMP/k" 2>&1 | tee kernel.log
+          bash kernel/test.sh "$RUNNER_TEMP/k"
+          python3 hw/verify-kernel.py "$RUNNER_TEMP/k"
+          if [[ $SPACEWAR_PROFILE == full ]]; then python3 -B extras/network/test.py "$RUNNER_TEMP/k"; fi
+          ccache -s
+          tar -C "$RUNNER_TEMP/k" -cf - . | zstd -T2 -3 > kernel.tar.zst
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: spacewar-kernel
+          path: kernel.tar.zst
+          retention-days: 2
+          compression-level: 0
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: kernel-log
+          path: kernel.log
+          retention-days: 7
+  system:
+    needs: kernel
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Подготовка и проверка профиля
+        run: |
+          set -euo pipefail
+          python3 -B extras/prepare.py --apply "$SPACEWAR_PROFILE"
+          echo "Профиль: $SPACEWAR_PROFILE"
+          uname -m
+          python3 -V
+          df -h .
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          name: spacewar-kernel
+      - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
+        with:
+          path: ~/trixie-debs
+          key: arm64-debs-${{ hashFiles('base/packages.sha256') }}
+      - name: Debian ARM64, GNOME, службы, initramfs и образы
+        run: |
+          set -o pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends e2fsprogs kmod zstd device-tree-compiler qemu-system-arm cpio xz-utils
+          mkdir kernel-out
+          tar -C kernel-out --zstd -xf kernel.tar.zst
+          rm kernel.tar.zst
+          python3 ci/fetch.py "$HOME/trixie-debs"
+          source kernel/source.lock
+          tar -xOzf "kernel-out/linux-$KERNEL_ID.tar.gz" linux/net/wireless/certs/wens.hex > "$RUNNER_TEMP/spacewar-wens.hex"
+          regdb=$(awk '/\/wireless-regdb_[^/]+_all\.deb$/ {sub(/^.*\//,"",$2); print $2}' base/packages.sha256)
+          test -n "$regdb"
+          bash hw/test-regdb.sh "$HOME/trixie-debs/$regdb" "$RUNNER_TEMP/spacewar-wens.hex"
+          df -h .
+          sudo losetup -f
+          bash extras/ci/mkbootimg-ref "$RUNNER_TEMP/ref"
+          sudo env CI=true "SPACEWAR_BUILD_ID=$SPACEWAR_BUILD_ID" "SOURCE_DATE_EPOCH=$SOURCE_DATE_EPOCH" "PATH=$RUNNER_TEMP/ref/usr/bin:/usr/sbin:/usr/bin:/sbin:/bin" unshare --mount --propagation private bash ci/build-root "$PWD/out" "$HOME/trixie-debs" "$PWD/kernel-out" 2>&1 | tee system.log
+          sudo chown -R "$(id -u):$(id -g)" out
+          grep -Fx 'True' system.log
+          grep -F 'SPACEWAR_BASE_SYSTEM_OK' system.log
+          grep -F 'DESKTOP_OFFLINE_OK' system.log
+          grep -F 'SPACEWAR_RETEST_OK' system.log
+          python3 -B extras/probe/qemu-probe.py "$PWD/kernel-out" "$PWD/out" "$RUNNER_TEMP/spacewar-qemu-probe"
+          cat "$RUNNER_TEMP/spacewar-qemu-probe/result.json"
+          if [[ "$SPACEWAR_PROFILE" == full ]]; then
+            bash extras/ci/qemu-userspace.sh "$PWD/out" "$HOME/trixie-debs" 2>&1 | tee -a system.log
+          fi
+          mkdir release
+          cp kernel-out/linux-*.tar.gz release/
+          bash boot/sources.sh "$PWD/release"
+          bash ci/release out release
+          (cd release;sha256sum --quiet -c SHA256SUMS)
+      - name: Отдельно пакеты APT и их исходники (без rootfs, без ключей)
+        if: env.SPACEWAR_PROFILE == 'full'
+        run: bash packaging/apt/input.sh release "$RUNNER_TEMP/spacewar-apt-input"
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: env.SPACEWAR_PROFILE == 'full'
+        with:
+          name: spacewar-apt-${{ github.run_number }}
+          path: ${{ runner.temp }}/spacewar-apt-input/
+          retention-days: 7
+          compression-level: 0
+          if-no-files-found: error
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: system-log
+          path: |
+            system.log
+            ${{ runner.temp }}/spacewar-qemu-probe/*.log
+            ${{ runner.temp }}/spacewar-qemu-probe/result.json
+          retention-days: 7
