@@ -26,6 +26,12 @@ jobs:
           /usr/bin/python3 -IB packaging/cumulative/test_generation.py
           sudo unshare --mount --propagation private env SPACEWAR_DISPOSABLE_NAMESPACE=yes /usr/bin/python3 -IB packaging/cumulative/test_mount_generation.py
           sudo /usr/bin/python3 -IB packaging/cumulative/test_offline_control.py
+          d=$(mktemp -d /tmp/sw-private-jail.XXXXXXXX)
+          trap 'sudo rm -rf -- "$d"' EXIT
+          mkdir -m 0755 "$d/root" "$d/root/"{dev,proc,sys,run,tmp}
+          sudo chown root:root "$d/root" "$d/root/"{dev,proc,sys,run,tmp}
+          cc -O2 -Wall -Wextra -Wconversion -Werror -o "$d/test" packaging/cumulative/qa/test-jail-runtime.c
+          sudo unshare --mount --propagation private "$d/test" "$d/root"
       - name: Read public exact historical source artifact
         env:
           GH_TOKEN: ${{ github.token }}

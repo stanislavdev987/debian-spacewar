@@ -9,7 +9,7 @@ COMMAND_CAP = 4096  # wire command boundary, not raw payload read size
 CHUNK = 64 * 1024
 VERBS = {
     b'getvar:version': b'OKAY0.4',
-    b'getvar:product': b'OKAYSpacewar',
+    b'getvar:product': b'OKAYspacewar-cumulative-receiver',
     b'getvar:is-userspace': b'OKAYyes',
 }
 DOWNLOAD = re.compile(rb'download:([0-9a-fA-F]{8})\Z')

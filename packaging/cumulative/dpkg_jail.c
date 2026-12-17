@@ -7,10 +7,13 @@
 #define _GNU_SOURCE
 #include <errno.h>
 #include <fcntl.h>
+#include <limits.h>
 #include <grp.h>
 #include <linux/audit.h>
 #include <linux/capability.h>
 #include <linux/filter.h>
+#include <linux/mount.h>
+#include <linux/openat2.h>
 #include <linux/seccomp.h>
 #include <sched.h>
 #include <signal.h>
@@ -58,7 +61,7 @@ static const char *environment[]={
     "SYSTEMD_OFFLINE=1", NULL
 };
 
-static void die(const char *what)
+static _Noreturn void die(const char *what)
 {
     fprintf(stderr,"SPACEWAR_JAIL_REFUSED: %s (%s)\n",what,strerror(errno));
     _exit(111);
@@ -85,23 +88,76 @@ static void root_dir(int fd)
               "wrong offline package inode");
     }
 }
+static void inherited_name(int fd,char path[PATH_MAX])
+{
+    char proc[64];
+    int n=snprintf(proc,sizeof(proc),"/proc/self/fd/%d",fd);
+    check(n>0&&(size_t)n<sizeof(proc),"format already open generation path");
+    ssize_t bytes=readlink(proc,path,PATH_MAX-1);
+    callok(bytes,"name of already open generation");
+    check(bytes>1&&bytes<PATH_MAX-1&&path[0]=='/',"absolute generation path");
+    path[bytes]=0;
+}
+static int local_generation(int original,const char *path)
+{
+    /* An FD opened in the parent mount namespace still carries that parent's
+     * struct mount after unshare. Linux rejects mounting atop it (EINVAL).
+     * Re-open without following links, then prove the inode is the same. */
+    struct open_how how={
+        .flags=O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC,
+        .resolve=RESOLVE_NO_MAGICLINKS|RESOLVE_NO_SYMLINKS
+    };
+    int localfd=(int)syscall(SYS_openat2,AT_FDCWD,path,&how,sizeof(how));
+    callok(localfd,"same-generation FD belonging to new mount namespace");
+    struct stat a,b;
+    callok(fstat(original,&a),"original generation fd");
+    callok(fstat(localfd,&b),"namespace-local generation fd");
+    check(a.st_dev==b.st_dev&&a.st_ino==b.st_ino&&a.st_mode==b.st_mode&&a.st_uid==b.st_uid
+          &&a.st_gid==b.st_gid,"generation pathname changed across isolation");
+    root_dir(localfd);
+    return localfd;
+}
+static void private_tmpfs(const char *path,const char *mode,const char *size,unsigned int attrs)
+{
+    struct stat st;
+    int where=open(path,O_PATH|O_DIRECTORY|O_NOFOLLOW|O_CLOEXEC);
+    callok(where,"runtime placeholder FD");
+    callok(fstat(where,&st),"runtime placeholder identity");
+    check(S_ISDIR(st.st_mode)&&st.st_uid==0,"noncanonical runtime placeholder");
+    int ctx=(int)syscall(SYS_fsopen,"tmpfs",FSOPEN_CLOEXEC);
+    callok(ctx,"new private tmpfs context");
+    callok(syscall(SYS_fsconfig,ctx,FSCONFIG_SET_STRING,"mode",mode,0),"private tmpfs mode");
+    callok(syscall(SYS_fsconfig,ctx,FSCONFIG_SET_STRING,"size",size,0),"private tmpfs size");
+    callok(syscall(SYS_fsconfig,ctx,FSCONFIG_CMD_CREATE,NULL,NULL,0),"create private tmpfs");
+    int mount_fd=(int)syscall(SYS_fsmount,ctx,FSMOUNT_CLOEXEC,attrs);
+    callok(mount_fd,"prepare restricted private tmpfs");
+    callok(syscall(SYS_move_mount,mount_fd,"",where,"",MOVE_MOUNT_F_EMPTY_PATH|MOVE_MOUNT_T_EMPTY_PATH),
+           "attach tmpfs solely to validated private generation placeholder");
+    close(mount_fd);close(ctx);close(where);
+}
 static void setup_runtime(void)
 {
     struct stat st;
-    /* Root clone validator ensures placeholders contain no real data or mounts. */
-    const char *paths[]={"/dev","/proc","/sys","/run","/tmp"};
+    /* All names are relative to the held inactive root FD before chroot, and
+     * mounts live exclusively in the detached private namespace. Do not bind
+     * the host /dev, /proc, /sys, or /run; the clone has only empty placeholders. */
+    const char *paths[]={"dev","proc","sys","run","tmp"};
     for(size_t i=0;i<sizeof(paths)/sizeof(paths[0]);i++){
         callok(lstat(paths[i],&st),"runtime empty placeholder");
         check(S_ISDIR(st.st_mode)&&st.st_uid==0,"noncanonical placeholder");
     }
-    /* Do not bind host /dev, /proc, /sys or /run. Devices intentionally limited. */
-    callok(mount("tmpfs","/dev","tmpfs",MS_NOSUID|MS_NOEXEC,"mode=0755,size=1m"),"private minimal /dev");
-    callok(mknod("/dev/null",S_IFCHR|0666,makedev(1,3)),"null device only");
-    callok(mknod("/dev/zero",S_IFCHR|0666,makedev(1,5)),"zero device only");
-    callok(mknod("/dev/random",S_IFCHR|0666,makedev(1,8)),"random device only");
-    callok(mknod("/dev/urandom",S_IFCHR|0666,makedev(1,9)),"urandom device only");
-    callok(mount("tmpfs","/run","tmpfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,"mode=0755,size=32m"),"private /run");
-    callok(mount("tmpfs","/tmp","tmpfs",MS_NOSUID|MS_NODEV|MS_NOEXEC,"mode=1777,size=256m"),"private /tmp");
+    const unsigned int restrict_flags=MOUNT_ATTR_NOSUID|MOUNT_ATTR_NOEXEC;
+    private_tmpfs("dev","0755","1048576",restrict_flags);
+    callok(mknod("dev/null",S_IFCHR|0666,makedev(1,3)),"null device only");
+    callok(chmod("dev/null",0666),"canonical harmless device mode");
+    callok(mknod("dev/zero",S_IFCHR|0666,makedev(1,5)),"zero device only");
+    callok(chmod("dev/zero",0666),"canonical harmless device mode");
+    callok(mknod("dev/random",S_IFCHR|0666,makedev(1,8)),"random device only");
+    callok(chmod("dev/random",0666),"canonical harmless device mode");
+    callok(mknod("dev/urandom",S_IFCHR|0666,makedev(1,9)),"urandom device only");
+    callok(chmod("dev/urandom",0666),"canonical harmless device mode");
+    private_tmpfs("run","0755","33554432",restrict_flags|MOUNT_ATTR_NODEV);
+    private_tmpfs("tmp","1777","268435456",restrict_flags|MOUNT_ATTR_NODEV);
 }
 static int allowed_cap(int c)
 {
@@ -175,8 +231,11 @@ int main(int argc,char **argv)
     int plan=strcmp(argv[2],"plan")==0;
     check(plan||strcmp(argv[2],"apply")==0,"closed action set");
     root_dir((int)fd);
+    char generation_path[PATH_MAX];inherited_name((int)fd,generation_path);
     callok(unshare(CLONE_NEWNS|CLONE_NEWNET|CLONE_NEWIPC|CLONE_NEWUTS|CLONE_NEWPID),"isolated mount, network and PID");
     callok(mount(NULL,"/",NULL,MS_REC|MS_PRIVATE,NULL),"privatize mount propagation");
+    int localfd=local_generation((int)fd,generation_path);
+    close((int)fd);
     int parent_fd=(int)syscall(SYS_pidfd_open,getpid(),0);callok(parent_fd,"parent pidfd");
     pid_t pid=fork();callok(pid,"private init");
     if(pid>0){
@@ -188,12 +247,12 @@ int main(int argc,char **argv)
     struct pollfd watch={.fd=parent_fd,.events=POLLIN};
     check(poll(&watch,1,0)==0,"parent died before guest death signal was bound");
     close(parent_fd);
-    callok(fchdir((int)fd),"pinned inactive generation");
+    callok(fchdir(localfd),"pinned namespace-local inactive generation");
+    umask(022);
+    setup_runtime();
     callok(chroot("."),"generation-only root");
     callok(chdir("/"),"inside rooted working directory");
     callok(syscall(SYS_close_range,3,~0U,0),"close inherited descriptors");
-    umask(022);
-    setup_runtime();
     callok(setgroups(0,NULL),"clear supplementary groups");
     drop();filter();
     const char *args[40];size_t n=0;
