@@ -53,9 +53,9 @@ def call(name, args=None):
             if "error" in response:
                 raise RuntimeError(name)
             return response["return"]
-def key(code):
-    call("send-key", {"keys":[{"type":"qcode","data":code}],"hold-time":130})
-    time.sleep(.23)
+def key(*keys):
+    call("send-key", {"keys":[{"type":"qcode","data":code} for code in keys],"hold-time":220})
+    time.sleep(1.1)
 def image(name):
     call("screendump", {"filename":name})
     contents = Path(name).read_bytes()
@@ -75,15 +75,22 @@ try:
             call("qmp_capabilities")
             wait("GDM Wayland greeter",lambda: "SPACEWAR_QA_GDM_WAYLAND_GREETER" in serial(),240)
             assert "SPACEWAR_QA_GDM_PROFILE_STOCK" in serial()
-            print("SPACEWAR_QA_GDM_WAYLAND_GREETER AND STOCK_PROFILE", flush=True)
+            assert "SPACEWAR_QA_ENROLLED_HASH_EXACT" in serial()
+            print("SPACEWAR_QA_GDM_WAYLAND_GREETER AND STOCK_PROFILE AND EXACT_ENROLLMENT", flush=True)
             time.sleep(7)
             greeter = image("greeter.ppm")
             # GNOME AuthPrompt selects the sole account via Enter when initial focus
             # is not on the password field. A failed marker is reported, never faked.
             key("ret")
-            time.sleep(3)
+            time.sleep(14)
+            prompt = image("password-prompt.ppm")
+            assert prompt[1] != greeter[1] and prompt[0] >= 3, "The greeter did not visibly enter its password prompt"
+            key("ctrl", "a")
+            key("backspace")
             for ch in pw:
                 key(ch)
+            filled = image("password-filled.ppm")
+            assert filled[1] != prompt[1], "No visible response to the queued password"
             key("ret")
             wait("authenticated GNOME Wayland",lambda: "SPACEWAR_QA_GNOME_WAYLAND_CLIENT_OK" in serial(),260)
             assert "SPACEWAR_QA_GDM_PAM_LOGIN_OK" in serial()

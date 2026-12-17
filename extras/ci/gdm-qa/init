@@ -19,6 +19,10 @@ umask 077
 cp /secret /new/root/spacewar-login.hash
 chown 0:0 /new/root/spacewar-login.hash
 chmod 600 /new/root/spacewar-login.hash
+# Verify only the disposable enrolled hash in the watcher, never log it.
+cp /secret /new/root/spacewar-gdm-qa.expected
+chown 0:0 /new/root/spacewar-gdm-qa.expected
+chmod 600 /new/root/spacewar-gdm-qa.expected
 cp /watch /new/root/spacewar-gdm-qa
 chmod 0700 /new/root/spacewar-gdm-qa
 cp /watch.service /new/etc/systemd/system/spacewar-gdm-qa.service

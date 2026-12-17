@@ -57,6 +57,12 @@ echo SPACEWAR_QA_GRAPHICAL_WATCH_STARTED
 ls -d /dev/dri/card* /dev/input/event*
 test ! -e /root/spacewar-login.hash
 passwd -S spacewar | grep -Eq '^spacewar P '
+queued=$(cat /root/spacewar-gdm-qa.expected)
+shadow=$(getent shadow spacewar | cut -d: -f2)
+[[ $queued == "$shadow" && $queued == '$6$'* ]]
+unset queued shadow
+rm -- /root/spacewar-gdm-qa.expected
+echo SPACEWAR_QA_ENROLLED_HASH_EXACT
 for i in {1..90}; do
   if systemctl is-active --quiet display-manager.service && gdm_id=$(session "$uid_gdm" greeter) && gdm_pid=$(shell_pid "$uid_gdm") &&
      journalctl -b --no-pager -o cat "_UID=$uid_gdm" "_COMM=gnome-shell" | grep -F 'Registering session with GDM' >/dev/null; then break; fi
