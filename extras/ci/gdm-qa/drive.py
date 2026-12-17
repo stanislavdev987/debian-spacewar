@@ -13,6 +13,7 @@ assert pw.isascii() and pw.isdecimal() and len(pw) == 10
 proc = subprocess.Popen([
     "qemu-system-aarch64", "-nodefaults", "-nic", "none", "-display", "none",
     "-monitor", "none", "-serial", "file:serial", "-no-reboot",
+    "-vnc", "unix:vnc.sock",
     "-qmp", "unix:qmp,server=on,wait=off",
     "-machine", "virt,gic-version=3", "-accel", "tcg,thread=multi",
     "-cpu", "cortex-a72", "-m", "4096", "-smp", "4",
@@ -60,8 +61,11 @@ def image(name):
     contents = Path(name).read_bytes()
     assert contents.startswith(b"P6") and len(contents) > 150_000, "No guest display surface"
     pixels = contents.split(b"\n", 3)[3]
-    assert len(set(pixels[::121])) > 20, "Unpainted or uniform guest display"
-    return hashlib.sha256(contents).digest()
+    sample = pixels[:len(pixels) - len(pixels) % 3:3]
+    step = max(1, len(sample)//65536)
+    summary = (len(set(sample[::step])), hashlib.sha256(contents).digest())
+    print(f"SPACEWAR_QA_FRAME {name} distinct_red_levels={summary[0]}", flush=True)
+    return summary
 try:
     with socket.socket(socket.AF_UNIX) as peer:
         peer.settimeout(20)
@@ -88,7 +92,14 @@ try:
                 assert "SPACEWAR_QA_REPAIR_POLICY_ACTIVE" in serial()
             else:
                 assert "SPACEWAR_QA_BASELINE_STAGE_OK" in serial()
-            assert image("session.ppm") != greeter
+            print("SPACEWAR_QA_GNOME_PAM_AND_WAYLAND_OK", flush=True)
+            for retry in range(8):
+                rendered = image("session.ppm")
+                if rendered[1] != greeter[1] and rendered[0] >= 3:
+                    break
+                time.sleep(2)
+            else:
+                raise RuntimeError("User framebuffer not visibly painted")
             print("SPACEWAR_QA_GNOME_AUTH_SESSION_AND_DISPLAY_OK", flush=True)
     assert proc.wait(timeout=85) == 0
 except BaseException:

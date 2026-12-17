@@ -58,7 +58,8 @@ ls -d /dev/dri/card* /dev/input/event*
 test ! -e /root/spacewar-login.hash
 passwd -S spacewar | grep -Eq '^spacewar P '
 for i in {1..90}; do
-  if systemctl is-active --quiet display-manager.service && gdm_id=$(session "$uid_gdm" greeter) && gdm_pid=$(shell_pid "$uid_gdm"); then break; fi
+  if systemctl is-active --quiet display-manager.service && gdm_id=$(session "$uid_gdm" greeter) && gdm_pid=$(shell_pid "$uid_gdm") &&
+     journalctl -b --no-pager -o cat "_UID=$uid_gdm" "_COMM=gnome-shell" | grep -F 'Registering session with GDM' >/dev/null; then break; fi
   sleep 2
 done
 test -n "${gdm_id-}"
@@ -85,7 +86,7 @@ for n in {1..110}; do
         echo "SPACEWAR_QA_GDM_PAM_LOGIN_OK seat0 user=$uid_me"
         echo "SPACEWAR_QA_GNOME_WAYLAND_CLIENT_OK user=$uid_me"
         # Allow the QMP host time to sample the displayed desktop.
-        sleep 12
+        sleep 22
         systemctl --no-block poweroff
         exit 0
       fi
