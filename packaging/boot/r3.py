@@ -81,4 +81,4 @@ if __name__=='__main__':
     state=Path('/var/lib/spacewar-r3')
     seed=manager['regular'](state/'seed.img')
     stage(manager,runpy.run_path(str(here/'bootimg.py')),seed,
-          '6b0bd19852de4582fe94c303c297cb3b21afcb242f8e1d01b175121108765549',state/'staged')
+          runpy.run_path('/usr/sbin/spacewar-confirm-boot')['R3_SHA'],state/'staged')
