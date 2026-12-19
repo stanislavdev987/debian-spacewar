@@ -16,7 +16,8 @@ use rmtfs multi-user.target
 use tqftpserv multi-user.target
 use ModemManager multi-user.target
 use bluetooth bluetooth.target
-use hexagonrpcd default.target
+# Keep ADSP audio available until SSC startup is safe on Spacewar.
+ln -sfn /dev/null "$root/etc/systemd/system/hexagonrpcd.service"
 ln -sfn /dev/null "$root/etc/systemd/system/qrtr-ns.service"
 u="$root/usr/share/alsa/ucm2/conf.d/sm8250"
 install -d "$u"
