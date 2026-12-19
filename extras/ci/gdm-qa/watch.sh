@@ -91,6 +91,7 @@ for n in {1..110}; do
           echo 'Unexpected first-login display switch at GNOME startup' >&2
           exit 1
         fi
+        python3 -IB -c 'import runpy,sys; assert runpy.run_path("/usr/sbin/spacewar-confirm-boot")["gnome_wayland"](int(sys.argv[1]))' "$uid_me"
         echo SPACEWAR_QA_GNOME_NATIVE_DEFAULTS_OK
         echo "SPACEWAR_QA_GDM_PAM_LOGIN_OK seat0 user=$uid_me"
         echo "SPACEWAR_QA_GNOME_WAYLAND_CLIENT_OK user=$uid_me"

@@ -40,7 +40,8 @@ class Policy(unittest.TestCase):
         prefix="console=tty1 spacewar.mode=internal "
         tok="androidboot.slot_suffix=_b "
         self.assertTrue(p.cmdline_ok(prefix+tok+"ro\n"))
-        for bad in (prefix+"ro",prefix+tok.rstrip()+"\n",prefix+tok+"androidboot.slot_suffix=_a ro",
+        self.assertTrue(p.cmdline_ok(prefix+tok.rstrip()+"\n"))
+        for bad in (prefix+"ro",prefix+tok+"androidboot.slot_suffix=_a ro",
                     prefix+"androidboot.slot_suffix=_a ro",prefix+"slot_suffix=_b ro",
                     prefix+tok+("x"*4096),prefix+tok+"spacewar.mode=internal ro",
                     "spacewar.mode=probe "+tok+"ro",prefix+"fake.androidboot.slot_suffix=_b ro"):

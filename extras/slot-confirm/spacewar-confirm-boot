@@ -46,11 +46,10 @@ def read_regular(p,maxlen=4096):
         return z
 
 def cmdline_ok(s,slot="b"):
-    # qbootctl 0.2.2 searches this substring and needs a literal trailing
-    # space. Accept only the unambiguous exact ABL suffix with that delimiter.
+    # Patched qbootctl also accepts the suffix at the end of /proc/cmdline.
     xs=[t for t in s.split() if "slot_suffix" in t]
     return (slot in ("a","b") and len(s)<4096 and xs==[f"androidboot.slot_suffix=_{slot}"]
-            and re.search(rf"(?:\A| )androidboot\.slot_suffix=_{slot} ",s) is not None
+            and re.search(rf"(?:\A| )androidboot\.slot_suffix=_{slot}(?: |$)",s) is not None
             and [x for x in s.split() if x.startswith("spacewar.mode=")]==["spacewar.mode=internal"])
 
 def proc_properties(p):
@@ -97,7 +96,7 @@ def bound_profile(cmd,tag):
     must(isinstance(tag,str) and re.fullmatch('[0-9a-f]{32}',tag),'bad R3 trial ID')
     args=cmd.split()
     must(len(cmd)<4096 and [x for x in args if x.startswith('spacewar.mode=')]==['spacewar.mode=internal']
-         and [x for x in args if x.startswith(('spacewar.recovery=','spacewar.image='))]==['spacewar.recovery=r3']
+         and [x for x in args if x.startswith(('spacewar.recovery=','spacewar.image=','spacewar.rescue='))]==['spacewar.recovery=r3']
          and [x for x in args if 'spacewar.trial' in x]==['spacewar.trial='+tag], 'not this R3 installation')
     must(not any('slot_suffix' in x for x in args) or cmdline_ok(cmd,'a'),'conflicting ABL slot')
 
@@ -112,6 +111,19 @@ def health(require_gnome=True, *, slot="b",tag=None):
         must(not any(x.startswith(("spacewar.recovery=","spacewar.image=")) for x in cmd.split()),
              "temporary or trial profile cannot confirm stock B")
     return check_system(cmd,require_gnome)
+
+def gnome_wayland(uid):
+    # Debian GNOME 48 can leave logind Desktop empty. Check the actual compositor.
+    exe=Path('/usr/bin/gnome-shell')
+    prefix=f'0::/user.slice/user-{uid}.slice/user@{uid}.service/'
+    for proc in Path('/proc').glob('[0-9]*'):
+        try:
+            if proc.stat().st_uid!=uid or not (proc/'exe').samefile(exe):continue
+            group=text(proc/'cgroup').strip()
+            if group.startswith(prefix) and group.endswith('/org.gnome.Shell@wayland.service'):
+                return True
+        except (OSError,UnicodeError):continue
+    return False
 
 def check_system(cmd,require_gnome):
     must(os.geteuid()==0,"run as Debian administrator")
@@ -150,7 +162,7 @@ def check_system(cmd,require_gnome):
         if not (v.get("Active")=="yes" and v.get("State")=="active"
                 and v.get("Remote")=="no" and v.get("Type")=="wayland"
                 and v.get("Class")=="user" and v.get("Seat")=="seat0"
-                and v.get("Desktop","").lower() in {"gnome","gnome-wayland","gnome-classic"}
+                and v.get("Desktop","").lower() in {"","gnome","gnome-wayland","gnome-classic"}
                 and v.get("User","").isdecimal() and int(v["User"])>=1000):
             continue
         uid=int(v["User"])
@@ -160,7 +172,7 @@ def check_system(cmd,require_gnome):
         for sock in home.glob("wayland-*"):
             try: ss=sock.lstat()
             except FileNotFoundError: continue
-            if stat.S_ISSOCK(ss.st_mode) and ss.st_uid==uid:
+            if stat.S_ISSOCK(ss.st_mode) and ss.st_uid==uid and gnome_wayland(uid):
                 return boot,sid
     raise Refused("log in to an active local GNOME/Wayland desktop first")
 

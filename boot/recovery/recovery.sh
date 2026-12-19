@@ -13,14 +13,29 @@ case "$action" in
     11|14|auto)
         export LC_ALL=C
         b=/bin/busybox
-        n=/dev/sda10
-        s=/sys/class/block/sda10
-        for i in 1 2 3 4 5 6 7 8 9 10; do [ -b "$n" ] && break; sleep 1; done
-        [ -b "$n" ] && grep -Fxq PARTNAME=userdata "$s/uevent" || stop wrong-partition
-        case "$(readlink -f "$s")" in */1d84000.ufshc/*/sda/sda10|*/1d84000.ufs/*/sda/sda10) ;; *) stop wrong-ufs;; esac
-        [ "$(cat "$s/dev")" = 8:10 ] && [ "$(readlink -f /sys/dev/block/8:10)" = "$(readlink -f "$s")" ] || stop wrong-device
-        [ ! -L "$n" ] && [ "$($b stat -c '%t:%T' "$n")" = 8:a ] || stop wrong-node
-        scale=/sys/bus/platform/devices/1d84000.ufshc/clkscale_enable
+        for i in 1 2 3 4 5 6 7 8 9 10; do
+            s=
+            for part in /sys/class/block/sd*/partition; do
+                [ -f "$part" ] || continue
+                disk=${part%/partition}
+                case "$(readlink -f "$disk")" in
+                    */1d84000.ufshc/*) controller=1d84000.ufshc ;;
+                    */1d84000.ufs/*) controller=1d84000.ufs ;;
+                    *) continue ;;
+                esac
+                grep -Fxq PARTNAME=userdata "$disk/uevent" || continue
+                [ -z "$s" ] || stop ambiguous-root
+                s=$disk
+                n=/dev/${s##*/}
+                scale=/sys/bus/platform/devices/$controller/clkscale_enable
+            done
+            [ -n "$s" ] && [ -b "$n" ] && break
+            sleep 1
+        done
+        [ -n "$s" ] && [ -b "$n" ] || stop wrong-partition
+        mm=$(cat "$s/dev") || stop wrong-device
+        [ "$(readlink -f "/sys/dev/block/$mm")" = "$(readlink -f "$s")" ] || stop wrong-device
+        [ ! -L "$n" ] && [ "$($b stat -c '%t:%T' "$n")" = "$(printf '%x:%x' "${mm%:*}" "${mm#*:}")" ] || stop wrong-node
         guard_clock() {
             # UFS enumeration may finish before the clock-control attribute appears.
             for t in 1 2 3 4 5 6 7 8 9 10; do [ -r "$scale" ] && break; sleep 1; done
@@ -34,10 +49,14 @@ case "$action" in
         [ "$action" = 11 ] || guard_clock
         holders=$(ls -A "$s/holders") || stop unreadable-holders
         [ -z "$holders" ] || stop in-use
-        $b awk '$3=="8:10" {busy=1} END {exit (NR==0 || busy)}' /proc/self/mountinfo || stop mounted
+        $b awk -v dev="$mm" '$3==dev {busy=1} END {exit (NR==0 || busy)}' /proc/self/mountinfo || stop mounted
         [ "$($b blockdev --getro "$n")" = 0 ] || stop already-ro
         hex() { dd if="$n" bs=1 skip="$1" count="$2" 2>/dev/null | hexdump -ve '1/1 "%02x"'; }
-        [ "$(hex 1080 2)" = 53ef ] && [ "$(hex 1024 4)" = 0040e200 ] || stop wrong-superblock
+        [ "$(hex 1080 2)" = 53ef ] && [ "$(hex 1048 4)" = 02000000 ] &&
+            [ "$(hex 1360 4)" = 00000000 ] || stop wrong-superblock
+        # #10 before and after the one-time growth. Never resize or guess a partial layout.
+        case "$(hex 1024 8)" in 0000080000002000|0040e200d3d58803) ;; *) stop wrong-geometry ;; esac
+        [ "$($b blockdev --getsize64 "$n")" = 242889863168 ] || stop wrong-capacity
         [ "$(hex 1128 32)" = @ROOT_UUID@53504143454445423133000000000000 ] || stop wrong-id
         [ "$(hex 1248 8)" = 0800000000000000 ] || stop wrong-journal
         mount -t tmpfs -o size=8m,nosuid,nodev,noexec tmpfs /root || stop no-ram
@@ -72,7 +91,7 @@ case "$action" in
             case "$p:$result" in 0:CLEAN|1:CLEAN) ;; *) stop unsafe-to-mount ;; esac
             [ "$(cat "$scale")" = 0 ] || stop ufs-clock
             umount /root || stop check-logs-busy
-            checked_node=$n
+            echo "$n" >/checked-node || stop no-receipt
             return 0
         else
             sleep 135
@@ -100,7 +119,7 @@ if [ "$auto_fsck:$choice" = 1:10 ]; then
         esac
         stop recovery-only
     fi
-    checked_node=/dev/sda10
+    read -r checked_node </checked-node || stop no-receipt
 else
     run_recovery "$choice"
 fi

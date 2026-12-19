@@ -47,8 +47,8 @@ jobs:
           version=$(python3 -IB extras/ci/public.py --version spacewar-bootctrl)
           deb="spacewar-bootctrl_${version}_arm64.deb"
           python3 -B extras/slot-confirm/validate-integration.py "artifacts/$deb"
-          cc -Os -static -s -Wall -Werror -DAUTO_FSCK boot/recovery/menu.c -o artifacts/menu
-          (cd artifacts && sha256sum "$deb" menu > SHA256SUMS)
+          GH_TOKEN=${{ github.token }} bash boot/recovery/ci.sh artifacts
+          (cd artifacts && sha256sum "$deb" r3-template.bin > SHA256SUMS)
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: spacewar-bootctrl-review-arm64
