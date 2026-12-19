@@ -59,6 +59,14 @@ with tempfile.TemporaryDirectory() as tmp:
             except scope['Refused'] as exc:assert 'trial ID' in str(exc)
             else:raise AssertionError('empty trial ID accepted')
             mkdir.assert_not_called()
+            with patch.dict(scope,check_system=Mock(side_effect=scope['Refused']('no GNOME'))) as env:
+                for serial,why in [('XYZ','differs from USB'),('ABC','no GNOME')]:
+                    scope['backup_receipt'].return_value=(pin,{**images,'r2_present':False,'roles':{}},receipt.R3,False)
+                    try:scope['prepare_trial'](pin,images,b'',True,tag,serial)
+                    except scope['Refused'] as exc:assert why in str(exc)
+                    else:raise AssertionError('unsafe rescue')
+                env['check_system'].assert_called_once()
+            mkdir.assert_not_called()
     marked=ab['personalized'](data,tag)
     cmd=marked[64:576].rstrip(b'\0').decode()
     bound=scope['bound_profile'];bound(cmd,tag);bound(cmd+' androidboot.slot_suffix=_a ro',tag)

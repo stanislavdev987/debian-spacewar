@@ -126,6 +126,9 @@ def check_system(cmd,require_gnome):
     user,_,_,_=partition("userdata")
     st=user.stat()
     must(st.st_rdev==os.stat("/").st_dev,"root is not exactly internal userdata")
+    if 'spacewar.recovery=r3' in cmd.split():
+        must(text(Path('/sys/fs/ext4')/user.name/'errors_count').strip()=='0','ext4 errors on running root')
+        must(text('/sys/bus/platform/devices/1d84000.ufshc/clkscale_enable').strip()=='0','unsafe UFS clock')
     check_root_mount(run(["/usr/bin/findmnt","-n","-o","FSTYPE,OPTIONS","/"]))
     props=run(["/usr/sbin/blkid","-p","-s","LABEL","-s","TYPE","-o","export",str(user)]).splitlines()
     must("LABEL=SPACEDEB13" in props and "TYPE=ext4" in props,"root label or filesystem mismatch")
@@ -351,17 +354,22 @@ R1_SIZE=14913536
 R1_SHA="6b69dc3bf323832f6f0383b3328d44f738aa326c105e003cfe6ab233f9849f32"
 
 R3_SIZE=14913536
-R3_SHA="6b0bd19852de4582fe94c303c297cb3b21afcb242f8e1d01b175121108765549"
+R3_SHA="177505dc9866004d32b87e5163aa4455e82169d96708fb02123998cd9cd6fe73"
 R2_SIZE=14913536
 R2_SHA="4bd4439fd4ef60e14ebfc271fe3c47a219aa5256acb089c2c744ad154b3344d8"
 
-def backup_receipt(*,stage=False):
+def backup_receipt(*,stage=False,rescue=None):
     # GPT selects a stored boot target, not proof of the running kernel's origin.
     cmd=text("/proc/cmdline")
     args=cmd.split()
     must(len(cmd)<4096 and [x for x in args if x.startswith("spacewar.mode=")]==["spacewar.mode=internal"],
          "backup requires internal Debian")
-    must(not any(x.startswith(("spacewar.recovery=","spacewar.image=","spacewar.trial")) for x in args),"boot stock Debian first")
+    markers=[x for x in args if x.startswith(('spacewar.recovery','spacewar.image','spacewar.trial','spacewar.rescue'))]
+    if rescue is None:
+        must(not markers,'boot stock Debian first')
+    else:
+        must(stage and re.fullmatch('[0-9a-f]{32}',rescue) and
+             markers==['spacewar.recovery=r3','spacewar.rescue='+rescue],'not this temporary R3 boot')
     must([x for x in args if "slot_suffix" in x] in ([],["androidboot.slot_suffix=_b"]),
          "conflicting slot marker; no backup receipt")
     check_system(cmd,False)

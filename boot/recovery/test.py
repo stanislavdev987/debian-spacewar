@@ -59,12 +59,22 @@ with tempfile.TemporaryDirectory() as tmp:
             gate=init[init.index(b'result=STOP'):init.index(b'            checked_node=$n')]
             harness=b'''stop() { exit 42; }; umount() { return "$u"; }
 hex() { case "$1" in 1082) echo "$state";; 1120) echo "$flags";; esac; }
-action=auto; p=$1; v=$2; state=$3; flags=$4; u=$5
+scale=clock; cat() { echo "$clock"; }
+action=auto; p=$1; v=$2; state=$3; flags=$4; u=$5; clock=${6:-0}
 '''+gate+b'fi\n'
             for p,v,state,flags,u in [(0,0,'0100','c2',0),(1,0,'0100','c2',0),(2,0,'0100','c2',0),
                                       (4,0,'0100','c2',0),(0,4,'0100','c2',0),(0,0,'0100','c6',0),
                                       (0,0,'0300','c2',0),(0,0,'0100','c2',1)]:
                 rc=sp.run([q,tmp+'/busybox','sh','-c',harness.decode(),'check',str(p),str(v),state,flags,str(u)],capture_output=True).returncode
                 assert rc==(0 if p in (0,1) and not v and state=='0100' and flags=='c2' and not u else 42),rc
-            print('8 ARM64 auto-mount gates OK')
+            assert sp.run([q,tmp+'/busybox','sh','-c',harness.decode(),'check','0','0','0100','c2','0','1'],capture_output=True).returncode==42
+            clock=init[init.index(b'guard_clock()'):init.index(b'        holders=')]
+            check='stop() { exit 42; }; sleep() { :; }; cat() { read -r line < "$1"; echo "$line"; }; action=auto; scale=$1; '+clock.decode()
+            f=Path(tmp)/'scale'
+            for value in (None,'0','1','bad'):
+                if value is not None:f.write_text(value)
+                result=sp.run([q,tmp+'/busybox','sh','-c',check,'test',str(f)],capture_output=True)
+                assert result.returncode==(0 if value in ('0','1') else 42),result
+                if not result.returncode:assert f.read_text().strip()=='0'
+            print('9 ARM64 auto-mount gates + 4 UFS clock cases OK')
         print('ARM64 init/CPIO OK',hashlib.sha256(img).hexdigest())

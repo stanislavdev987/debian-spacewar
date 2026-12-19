@@ -73,6 +73,23 @@ def outcome(state,slot):
     if slot==state['good']['slot']:return 'fallback'
     require(slot==state['next']['slot'],'unexpected pending slot');return 'confirm'
 
+def firmware(m,kit=KIT,root=Path('/')):
+    # No owner binaries in APT. Compare installed files with the two build locks.
+    from hashlib import sha1
+    for row in m['regular'](kit/'firmware-tree.lock').decode().splitlines():
+        gid,size,name=row.split(' ',2)
+        if name.startswith('lib/'):
+            name='usr/'+name.replace('firmware/postmarketos/','firmware/updates/')
+        data=m['regular'](root/name,int(size))
+        require(len(data)==int(size) and sha1(f'blob {size}\0'.encode()+data).hexdigest()==gid,'local firmware mismatch: '+name)
+    for row in m['regular'](kit/'firmware-debian.lock').decode().splitlines():
+        pkg,digest,name=row.split(' ',2)
+        if name.startswith('usr/lib/firmware/'):
+            name=name.replace('firmware/','firmware/updates/',1)
+        else:name='usr/share/doc/spacewar-firmware-local/'+pkg+'.copyright'
+        require(m['sha'](m['regular'](root/name))==digest,'Debian firmware mismatch: '+name)
+
+
 def transaction(m,v,candidate=None):
     journal=STATE/'updates';path=journal/'state.json'; m['ensure_state_dir'](journal)
     store=lambda record:m['store'](journal,record)
@@ -104,6 +121,7 @@ def transaction(m,v,candidate=None):
     def unchanged():
         now,names=inventory()
         require(names==where and now==ds and v['pinned_binary']()==binary and health(m,v,slot,current,media)==h,'state changed')
+    if action=='confirm' or candidate:firmware(m)
     if action=='confirm':
         edits={d:[] for d in ds}
         for name,d in where.items():

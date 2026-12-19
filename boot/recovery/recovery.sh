@@ -21,10 +21,17 @@ case "$action" in
         [ "$(cat "$s/dev")" = 8:10 ] && [ "$(readlink -f /sys/dev/block/8:10)" = "$(readlink -f "$s")" ] || stop wrong-device
         [ ! -L "$n" ] && [ "$($b stat -c '%t:%T' "$n")" = 8:a ] || stop wrong-node
         scale=/sys/bus/platform/devices/1d84000.ufshc/clkscale_enable
-        if [ -e "$scale" ] && [ "$action" != 11 ]; then
-            [ "$(cat "$scale")" = 0 ] || echo 0 >"$scale" || stop ufs-clock
+        guard_clock() {
+            # UFS enumeration may finish before the clock-control attribute appears.
+            for t in 1 2 3 4 5 6 7 8 9 10; do [ -r "$scale" ] && break; sleep 1; done
+            case "$(cat "$scale")" in
+                0) ;;
+                1) echo 0 >"$scale" || stop ufs-clock ;;
+                *) stop ufs-clock ;;
+            esac
             [ "$(cat "$scale")" = 0 ] || stop ufs-clock
-        fi
+        }
+        [ "$action" = 11 ] || guard_clock
         holders=$(ls -A "$s/holders") || stop unreadable-holders
         [ -z "$holders" ] || stop in-use
         $b awk '$3=="8:10" {busy=1} END {exit (NR==0 || busy)}' /proc/self/mountinfo || stop mounted
@@ -63,6 +70,7 @@ case "$action" in
         echo "PREEN=$p VERIFY=$v $result"
         if [ "$action" = auto ]; then
             case "$p:$result" in 0:CLEAN|1:CLEAN) ;; *) stop unsafe-to-mount ;; esac
+            [ "$(cat "$scale")" = 0 ] || stop ufs-clock
             umount /root || stop check-logs-busy
             checked_node=$n
             return 0

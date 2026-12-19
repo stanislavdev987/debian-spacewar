@@ -28,6 +28,7 @@ compile(raw,'remote','exec')
 assert 'StrictHostKeyChecking=yes' in sys.argv
 if b'result=prepare_trial(' in raw:
  assert b'spacewar.recovery=r3' in raw and not Path('ops').exists()
+ if Path('ram').exists(): assert b",'ABC')" in raw
  print('NP1='+json.dumps(['1'*64,False,False,'ABC']))
 else:
  assert b'expected_tag=' in raw and Path('active').exists()
@@ -47,21 +48,28 @@ if cmd=='getvar':
  else:v=d.get(key,'yes')
  print(key+': '+v);sys.exit()
 assert not a
+if cmd=='boot':
+ cmdline=Path(key).read_bytes()[64:576]
+ assert b'spacewar.rescue=' in cmdline and b'spacewar.trial=' not in cmdline
+ Path('ram').touch()
+ print('Booting OKAY [ 0.021s]');sys.exit()
 if cmd=='flash':assert b'spacewar.trial=' in Path(args[4]).read_bytes()[64:576]
 if cmd=='set_active':Path('active').touch()
 with open('ops','a') as f:print(cmd,key,file=f)
 print({'flash':'Writing','erase':'Erasing','set_active':'Setting current slot to'}[cmd]+" '"+key+"' OKAY [ 0.031s]")
 ''')
     for exe in ('ssh','termux-fastboot'):(root/exe).chmod(0o700)
-    def invoke(keys,ok):
+    def invoke(keys,ok,*opts):
         m,s=pty.openpty()
         try:
-            with subprocess.Popen([sys.executable,'-I',app,'--apply'],cwd=work,env={'HOME':tmp,'TERMUX_VERSION':'fixture','PATH':tmp},stdin=s,stdout=subprocess.PIPE,stderr=subprocess.STDOUT) as p:
+            with subprocess.Popen([sys.executable,'-I',app,'--apply',*opts],cwd=work,env={'HOME':tmp,'TERMUX_VERSION':'fixture','PATH':tmp},stdin=s,stdout=subprocess.PIPE,stderr=subprocess.STDOUT) as p:
                 os.write(m,keys);out=p.communicate(timeout=40)[0]
                 assert (p.returncode==0)==ok,out
                 if ok:assert b'A CONFIRMED / B MATCHES' in out,out
         finally:os.close(m);os.close(s)
     invoke(b'ARM\n\nCANCEL\n',False);assert not (work/'ops').exists()
-    invoke(b'ARM\n\nTRIAL A\n\n',True);invoke(b'\n',True)
+    invoke(b'CANCEL\n',False,'--rescue');assert not (work/'ram').exists()
+    invoke(b'R3\n\nARM\n\nTRIAL A\n\n',True,'--rescue');assert (work/'ram').exists()
+    invoke(b'\n',False,'--rescue');invoke(b'\n',True)
     assert (work/'ops').read_text().splitlines()==['flash boot_a','erase vendor_boot_a','erase dtbo_a','set_active a']
     print('PTY Termux: abort, complete migration, status-only reentry OK')

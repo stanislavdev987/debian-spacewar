@@ -64,6 +64,14 @@ class Policy(unittest.TestCase):
                         "androidboot.slot_suffix=_a","androidboot.slot_suffix=_b androidboot.slot_suffix=_b"):
                 line.return_value=cmd+arg
                 with self.assertRaises(p.Refused):p.backup_receipt()
+            rescue='a'*32
+            line.return_value=cmd+'spacewar.recovery=r3 spacewar.rescue='+rescue
+            with patch.object(p,'role_headers'),patch.object(p,'boot_a_digest'):
+                p.backup_receipt(stage=True,rescue=rescue)
+                for opts in ({},{'stage':True},{'rescue':rescue},{'stage':True,'rescue':'b'*32}):
+                    with self.assertRaises(p.Refused):p.backup_receipt(**opts)
+                line.return_value+=' spacewar.trial='+rescue
+                with self.assertRaises(p.Refused):p.backup_receipt(stage=True,rescue=rescue)
             line.return_value=cmd
             for bits in (p.ACTIVE,p.SUCCESS,p.SUCCESS|p.BAD|p.ACTIVE):
                 flags["boot_b"]=bits

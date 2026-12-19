@@ -23,23 +23,44 @@ def build(output,image,boot_b):
         for name in ('host.py','preflight.py','phone.py'):z.write(here.parent/'probe'/name,name)
 
 
-def personalized(data,tag):
+def personalized(data,tag,*,rescue=False):
     from receipt import require,R3
     require(hashlib.sha256(data).hexdigest()==R3 and re.fullmatch('[0-9a-f]{32}',tag),'bad R3 or trial ID')
     cmd=data[64:576].rstrip(b'\0')
     require(b'spacewar.recovery=r3' in cmd.split() and b'spacewar.trial' not in cmd and b'\0' not in cmd,'invalid R3 cmdline')
-    cmd+=b' spacewar.trial='+tag.encode('ascii')
+    cmd+=(b' spacewar.rescue=' if rescue else b' spacewar.trial=')+tag.encode('ascii')
     require(len(cmd)<512,'trial ID does not fit')
     return data[:64]+cmd.ljust(512,b'\0')+data[576:]
 
 
-def arm(host,pin,sums,source,apply,tag):
+def rescue_boot(tools,home,data,tag):
+    from host import lines,serial_rows
+    from preflight import fastboot_report
+    from receipt import require
+    devices=serial_rows(tools.call('fastboot','devices'),adb=False)
+    require(len(devices)==1,'connect one Spacewar in Fastboot')
+    serial=devices[0][0]
+    state,status=fastboot_report(tools,recovery=True,expected_serial=serial)
+    require(status=='b-already-active' and state['has_slot']['boot']=='yes','unsafe B')
+    require(sys.stdin.isatty() and input('Boot R3 in RAM on '+serial+'? Automatic repair may write userdata. Type R3: ')=='R3','cancelled')
+    with tempfile.TemporaryDirectory(dir=home) as d:
+        image=Path(d)/'rescue.img';image.write_bytes(personalized(data,tag,rescue=True))
+        require(fastboot_report(tools,recovery=True,expected_serial=serial)==(state,status),'USB state changed')
+        result=tools.call('fastboot','-s',serial,'boot',str(image),timeout=120)
+        rows=lines(result)
+        require(not result.code and not any(re.search('(?i)FAILED|error:',x) for x in rows) and
+                any(re.fullmatch(r'Booting\s+OKAY(?:\s+\[.*\])?',x) for x in rows),'RAM boot not confirmed')
+    input('Disconnect USB. Log in to GNOME, wait for Wi-Fi, then press Enter here: ')
+    return serial
+
+
+def arm(host,pin,sums,source,apply,tag,rescue_serial=None):
     from receipt import collect,require
     script=source+b'\nconfirm_trial()\n'
     # Reconstruct the installed script from the exact verified package, never from a remote path.
     payload=source+f'''
 try:
-    result=prepare_trial({pin!r},{sums!r},{script!r},{apply!r},{tag!r})
+    result=prepare_trial({pin!r},{sums!r},{script!r},{apply!r},{tag!r},{rescue_serial!r})
     print('NP1='+json.dumps(result))
 except (Refused,OSError,ValueError,subprocess.SubprocessError) as e:
     sys.exit('STOP: '+str(e))
@@ -98,6 +119,7 @@ def main():
     parser=argparse.ArgumentParser(allow_abbrev=False);add_options(parser)
     parser.add_argument('--ip',default='192.0.2.1')
     parser.add_argument('--apply',action='store_true');parser.add_argument('--return-b',action='store_true')
+    parser.add_argument('--rescue',action='store_true',help='Start with temporary R3 over USB before SSH; requires --apply')
     args=parser.parse_args();home=Path.home();folder=home/'np1-r3'
     pin,sums=saved(home,home/'np1-backup.example/boot');tools=Tools(args)
     tools.executable('fastboot')
@@ -106,6 +128,7 @@ def main():
     if os.path.lexists(folder):
         st=folder.lstat()
         require(not folder.is_symlink() and folder.is_dir() and st.st_uid==os.getuid() and not st.st_mode&0o077,'unsafe state directory')
+    require(not args.rescue or (args.apply and not args.return_b and not os.path.lexists(folder/'trial.attempt')),'invalid rescue state')
     if args.return_b:
         import phone
         args.action='return-b';args.tools=tools;args.baseline_b=pin
@@ -115,7 +138,7 @@ def main():
     with zipfile.ZipFile(sys.argv[0]) as z:data=z.read('R3');source=z.read('trial')
     require(hashlib.sha256(data).hexdigest()==R3,'wrong R3 image')
     if not args.apply and not prior:print('Read-only check. No service install or Fastboot writes.',flush=True)
-    if args.apply and not prior:
+    if args.apply and not prior and not args.rescue:
         print('Replaces boot_a, ERASES vendor_boot_a and dtbo_a, then activates A. Android A will no longer boot.')
         require(sys.stdin.isatty() and input('Install one-shot root service on Debian for A confirmation? Type ARM: ')=='ARM','cancelled')
     # Reuse the ID only before any Fastboot write (e.g. cancelled USB prompt).
@@ -132,7 +155,14 @@ def main():
     personalized(data,tag)
     if prior and not args.apply:require(False,'status after a trial requires --apply; no flash replay')
     if not prior:
-        serial,staged,abl=arm(args.ip,pin,sums,source,args.apply,tag)
+        rescue_serial=None
+        if args.rescue:
+            require(not os.path.lexists(home/'np1-r2/boot-a.attempt'),'unresolved old write')
+            rescue_serial=rescue_boot(tools,home,data,tag)
+            print('Next: prepare A. TRIAL A replaces boot_a and erases vendor_boot_a and dtbo_a; Android A will no longer boot.')
+            require(input('Install one-shot root service for A confirmation? Type ARM: ')=='ARM','cancelled')
+        serial,staged,abl=arm(args.ip,pin,sums,source,args.apply,tag,rescue_serial)
+        require(rescue_serial in (None,serial),'wrong device')
         print('B verified. Legacy R2 staged:',staged,'B cmdline suffix:',abl)
         if not abl:print('No B suffix. Using per-install R3 ID + boot_a readback, GPT and saved B.')
         if not args.apply:return

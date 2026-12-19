@@ -14,6 +14,16 @@ f=runpy.run_path(str(repo/'extras/ci/test-spacewar-qbootctl.py'))
 run=a['transaction'];g=run.__globals__
 with tempfile.TemporaryDirectory() as tmp:
     root=Path(tmp);g['STATE']=root
+    from hashlib import sha1,sha256
+    fw=root/'usr/lib/firmware/updates/test';fw.parent.mkdir(parents=True);fw.write_bytes(b'abc')
+    (root/'firmware-tree.lock').write_text(sha1(b'blob 3\0abc').hexdigest()+' 3 lib/firmware/postmarketos/test\n')
+    (root/'firmware-debian.lock').write_text('pkg '+sha256(b'abc').hexdigest()+' usr/lib/firmware/test\n')
+    a['firmware'](m,root,root)
+    fw.write_bytes(b'bad')
+    try:a['firmware'](m,root,root)
+    except ValueError:pass
+    else:raise AssertionError('corrupt firmware')
+    g['firmware']=lambda manager:None
     names=('boot_a','boot_b','dtbo_a','dtbo_b','persist','userdata')
     flags={n:v['SUCCESS']|(v['ACTIVE'] if n.endswith('_a') else 0) for n in names[:4]}
     disk=f['disk']('sda',names,4096,flags)
