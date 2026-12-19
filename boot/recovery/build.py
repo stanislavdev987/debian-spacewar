@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # SPDX-License-Identifier: MIT
 """R2 candidate: stock #10 + matching evdev + static recovery tools."""
-import os, hashlib, struct, sys
+import os, gzip, hashlib, re, struct, sys
 from pathlib import Path
 sys.path.insert(0,str(Path(__file__).resolve().parents[1]))
 import bootimg as b
@@ -33,8 +33,33 @@ def build(stock,drivers,box,fsck,menu,*,auto=False):
                         'systemd.mask=hexagonrpcd.service systemd.mask=spacewar-swap.service')
 
 
+def bind(template, r2):
+    # Only the UUID comes from the owner's previously verified R2.
+    image=pinned(template,'9237f4cc7bceb9f0950a70b37644797fe46f4bb61e75d8b2e80d95c45302f7fc')
+    previous=pinned(r2,'4bd4439fd4ef60e14ebfc271fe3c47a219aa5256acb089c2c744ad154b3344d8')
+    def sections(data):
+        k,r=struct.unpack_from('<I4xI',data,8)
+        start=b.PAGE+((k+4095)&~4095)
+        return start,r,gzip.decompress(data[start:start+r])
+    label=b'53504143454445423133000000000000'
+    uuid,=re.findall(rb'([a-f0-9]{32})'+label,sections(previous)[2])
+    start,r,raw=sections(image)
+    marker=b'0'*32+label
+    b.require(raw.count(marker)==1 and uuid!=b'0'*32,'invalid UUID template')
+    ram=b.compress(raw.replace(marker,uuid+label))
+    k,=struct.unpack_from('<I',image,8)
+    dtb=start+((r+4095)&~4095)
+    size,=struct.unpack_from('<I',image,1648)
+    return b.boot_image(image[b.PAGE:b.PAGE+k],ram,image[dtb:dtb+size],image[64:576].rstrip(b'\0').decode('ascii'))
+
+
 if __name__=='__main__':
     auto=sys.argv[1:2]==['--auto']
-    blob=build(*map(Path,sys.argv[2 if auto else 1:]),auto=auto)
-    Path('np1-r3.img' if auto else 'np1-r2.img').write_bytes(blob)
+    if sys.argv[1:2]==['--bind']:
+        auto=True
+        blob=bind(*map(Path,sys.argv[2:]))
+    else:
+        blob=build(*map(Path,sys.argv[2 if auto else 1:]),auto=auto)
+    with Path('np1-r3.img' if auto else 'np1-r2.img').open('xb') as out:
+        out.write(blob)
     print(hashlib.sha256(blob).hexdigest(),len(blob))

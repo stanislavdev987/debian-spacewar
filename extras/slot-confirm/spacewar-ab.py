@@ -5,7 +5,9 @@ import argparse, base64, hashlib, os, re, sys, tempfile, zipfile
 from pathlib import Path
 
 
-def build(output,image,boot_b):
+def build(output,image,boot_b,host='192.0.2.1',alias='192.0.2.2'):
+    from ipaddress import IPv4Address
+    host,alias=map(IPv4Address,(host,alias))
     here=Path(__file__).resolve().parent
     if not re.fullmatch('[0-9a-f]{64}',boot_b):raise ValueError('boot_b digest')
     source,sep,_=(here/'spacewar-confirm-boot').read_text().partition('def main():')
@@ -13,13 +15,14 @@ def build(output,image,boot_b):
     source+=(here/'trial-r3.py').read_text()
     if len(source.encode())>64000:raise ValueError('service payload too large')
     digest=re.search(r'^R3_SHA="([0-9a-f]{64})"$',source,re.M)[1]
-    if hashlib.sha256(Path(image).read_bytes()).hexdigest()!=digest:raise ValueError('not pinned R3')
+    data=Path(image).read_bytes()
+    if hashlib.sha256(data).hexdigest()!=digest:raise ValueError('not pinned R3')
     compile(source,'trial','exec')
     with zipfile.ZipFile(output,'x',compression=zipfile.ZIP_DEFLATED) as z:
-        z.write(__file__,'__main__.py')
+        z.writestr('__main__.py',Path(__file__).read_text().replace('192.0.2.1',str(host)).replace('192.0.2.2',str(alias)))
         z.writestr('receipt.py',(here/'prepare-r2.py').read_text().replace('@BOOT_B@',boot_b)+f'\nR3={digest!r}\n')
         z.writestr('trial',source)
-        z.write(image,'R3')
+        z.writestr('R3',data)
         for name in ('host.py','preflight.py','phone.py'):z.write(here.parent/'probe'/name,name)
 
 
@@ -118,10 +121,15 @@ def main():
     from receipt import require,saved,R3
     parser=argparse.ArgumentParser(allow_abbrev=False);add_options(parser)
     parser.add_argument('--ip',default='192.0.2.1')
+    parser.add_argument('--backup',type=Path,help='Directory with the six original boot images')
+    parser.add_argument('--enable-ab',action='store_true',help='Authorize future signed A/B rotations after a verified trial')
     parser.add_argument('--apply',action='store_true');parser.add_argument('--return-b',action='store_true')
     parser.add_argument('--rescue',action='store_true',help='Start with temporary R3 over USB before SSH; requires --apply')
     args=parser.parse_args();home=Path.home();folder=home/'np1-r3'
-    pin,sums=saved(home,home/'np1-backup.example/boot');tools=Tools(args)
+    require(not args.enable_ab or (args.apply and not args.return_b),'--enable-ab requires --apply and a verified trial')
+    backups=[args.backup] if args.backup else list(home.glob('np1-backup.*/boot'))
+    require(len(backups)==1,'select the original backup with --backup')
+    pin,sums=saved(home,backups[0]);tools=Tools(args)
     tools.executable('fastboot')
     require(not os.path.lexists(home/'np1-r2/trial.attempt'),'old R2 attempt; check current slot')
     if args.apply:folder.mkdir(mode=0o700,exist_ok=True)
@@ -153,7 +161,6 @@ def main():
             with pending.open('x') as f:
                 f.write(tag);f.flush();os.fsync(f.fileno())
     personalized(data,tag)
-    if prior and not args.apply:require(False,'status after a trial requires --apply; no flash replay')
     if not prior:
         rescue_serial=None
         if args.rescue:
@@ -171,9 +178,9 @@ def main():
         deploy(tools,home,serial,staged,data,tag)
         input('After GNOME login, press Enter here for the confirmation result: ')
     else:
-        print('Existing trial: verify result and enable updates only; no flash replay.')
+        print('Existing trial: verify result without repeating Fastboot.')
     from receipt import collect
-    status=source+f'\nexpected_tag={tag!r}\n'.encode()+b'''
+    status=source+f'\nexpected_tag={tag!r}\nenable={args.enable_ab!r}\nexpected_pin={pin!r}\n'.encode()+b'''
 try:
     boot=text('/proc/sys/kernel/random/boot_id').strip()
     must(read_regular(ROOT/'tag').decode('ascii')==expected_tag,'different trial installation')
@@ -181,11 +188,14 @@ try:
     for i in range(45):
         if (ROOT/'confirmed').is_file():break
         time.sleep(2)
-    must(read_regular(ROOT/'confirmed').decode()==boot,'no confirmation for this boot')
+    confirmed=read_regular(ROOT/'confirmed')
+    must(confirmed==read_regular(ROOT/'attempt') and confirmed,'incomplete trial confirmation')
     state,_=trial_plan(read_regular(ROOT/'baseline').decode())
     must(not state['targets'] and state['boot']==boot,'not confirmed')
-    if not os.path.lexists(ROOT/'enable-ab'):put(ROOT/'enable-ab',expected_tag.encode())
-    must(read_regular(ROOT/'enable-ab')==expected_tag.encode(),'different A/B activation')
+    if enable:
+        must(read_regular(ROOT/'baseline').decode()==expected_pin,'unexpected B baseline')
+        if not os.path.lexists(ROOT/'enable-ab'):put(ROOT/'enable-ab',expected_tag.encode())
+        must(read_regular(ROOT/'enable-ab')==expected_tag.encode(),'different A/B activation')
     print('NP1='+json.dumps(state['baseline']))
 except (OSError,Refused,ValueError,subprocess.SubprocessError) as e:
     sys.exit('STOP: '+str(e))
@@ -194,6 +204,7 @@ except (OSError,Refused,ValueError,subprocess.SubprocessError) as e:
     request=b'import zlib,base64;exec(zlib.decompress(base64.b64decode('+repr(base64.b64encode(zlib.compress(status))).encode()+b')))'
     require(collect(args.ip,request,'192.0.2.2')==pin,'B changed')
     print('A CONFIRMED / B MATCHES')
+    if args.enable_ab:print('A/B rotation authorized')
 
 
 if __name__=='__main__':

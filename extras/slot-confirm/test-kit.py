@@ -32,6 +32,7 @@ if b'result=prepare_trial(' in raw:
  print('NP1='+json.dumps(['1'*64,False,False,'ABC']))
 else:
  assert b'expected_tag=' in raw and Path('active').exists()
+ assert (b'enable=True' in raw)==Path('opt-in').exists()
  print('NP1='+json.dumps('1'*64))
 ''')
     (root/'termux-fastboot').write_text('''#!/usr/bin/python3
@@ -59,10 +60,10 @@ with open('ops','a') as f:print(cmd,key,file=f)
 print({'flash':'Writing','erase':'Erasing','set_active':'Setting current slot to'}[cmd]+" '"+key+"' OKAY [ 0.031s]")
 ''')
     for exe in ('ssh','termux-fastboot'):(root/exe).chmod(0o700)
-    def invoke(keys,ok,*opts):
+    def invoke(keys,ok,*opts,apply=True):
         m,s=pty.openpty()
         try:
-            with subprocess.Popen([sys.executable,'-I',app,'--apply',*opts],cwd=work,env={'HOME':tmp,'TERMUX_VERSION':'fixture','PATH':tmp},stdin=s,stdout=subprocess.PIPE,stderr=subprocess.STDOUT) as p:
+            with subprocess.Popen([sys.executable,'-I',app,*(('--apply',) if apply else ()),*opts],cwd=work,env={'HOME':tmp,'TERMUX_VERSION':'fixture','PATH':tmp},stdin=s,stdout=subprocess.PIPE,stderr=subprocess.STDOUT) as p:
                 os.write(m,keys);out=p.communicate(timeout=40)[0]
                 assert (p.returncode==0)==ok,out
                 if ok:assert b'A CONFIRMED / B MATCHES' in out,out
@@ -71,5 +72,9 @@ print({'flash':'Writing','erase':'Erasing','set_active':'Setting current slot to
     invoke(b'CANCEL\n',False,'--rescue');assert not (work/'ram').exists()
     invoke(b'R3\n\nARM\n\nTRIAL A\n\n',True,'--rescue');assert (work/'ram').exists()
     invoke(b'\n',False,'--rescue');invoke(b'\n',True)
+    invoke(b'\n',True,apply=False)
+    invoke(b'\n',False,'--enable-ab',apply=False)
+    (work/'opt-in').touch()
+    invoke(b'\n',True,'--enable-ab')
     assert (work/'ops').read_text().splitlines()==['flash boot_a','erase vendor_boot_a','erase dtbo_a','set_active a']
     print('PTY Termux: abort, complete migration, status-only reentry OK')
