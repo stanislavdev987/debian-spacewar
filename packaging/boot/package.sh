@@ -68,6 +68,13 @@ install -Dm644 "$src/README.md" "$doc/README.md"
 install -d "$tree/usr/lib/spacewar-initramfs"
 install -d "$tree/usr/lib/spacewar/bootkit"
 install -m755 "$repo/boot/"{bootimg.py,build.sh,init} "$tree/usr/lib/spacewar/bootkit/"
+kit="$tree/usr/lib/spacewar/bootkit"
+install -Dm644 "$repo/boot/recovery/recovery.sh" "$kit/recovery/recovery.sh"
+install -m755 "$src/r3.py" "$src/ab.py" "$repo/extras/slot-confirm/trial-r3.py" "$kit/"
+install -Dm644 "$src/spacewar-r3-stage.service" "$tree/usr/lib/systemd/system/spacewar-r3-stage.service"
+install -Dm644 "$src/spacewar-r3-stage.timer" "$tree/usr/lib/systemd/system/spacewar-r3-stage.timer"
+mkdir -p "$tree/usr/lib/systemd/system/timers.target.wants"
+ln -s ../spacewar-r3-stage.timer "$tree/usr/lib/systemd/system/timers.target.wants/spacewar-r3-stage.timer"
 python3 -IB - "$src/spacewar-boot" "$tree/usr/lib/spacewar/bootkit/repair-10.json" <<'PY'
 from pathlib import Path
 import runpy,sys

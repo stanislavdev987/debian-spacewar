@@ -20,7 +20,7 @@ with tempfile.TemporaryDirectory(prefix='spacewar-bootctrl-deb-') as tmp:
     durability=srcdir/'qbootctl-no-false-success.patch'
     patch_bytes=durability.read_bytes()
     patch_hash=hashlib.sha256(patch_bytes).hexdigest()
-    if patch_hash!="15986cc6925f2f5a9d179384631fe2e9d89520fd564538c918ec43dfa2ad67ce":
+    if patch_hash!="cbebceb265cf2c2c039bd9cd297350e7aa8daf740fb509c735783bc5b0a1c2c7":
         raise ValueError('Unexpected durability patch hash')
     subprocess.run(['patch','--batch','--fuzz=0','-p1','-i',str(durability)],cwd=src,check=True)
     root=t/'pkg';usr=root/'usr';sbin=usr/'sbin';sbin.mkdir(parents=True)

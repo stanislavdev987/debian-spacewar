@@ -61,10 +61,16 @@
  error:
 --- a/bootctrl_impl.c
 +++ b/bootctrl_impl.c
-@@ -418,10 +418,10 @@
- 	}
- 
- 	if (unbootable) {
+@@ -96 +96 @@
+-	char pcmd[MAX_CMDLINE_SIZE];
++	char pcmd[MAX_CMDLINE_SIZE] = { 0 };
+@@ -99 +99 @@
+-	int rc = read(fd, pcmd, MAX_CMDLINE_SIZE);
++	int rc = read(fd, pcmd, sizeof(pcmd) - 1);
+@@ -113 +113 @@
+-	while (*val != ' ') {
++	while (*val && *val != ' ' && *val != '\n') {
+@@ -421,4 +421,4 @@
 -		printf("SLOT %s: was marked unbootable, fixing this"
 -		       " (I hope you know what you're doing...)\n",
 -		       slot_suffix_arr[slot]);
@@ -73,6 +79,26 @@
 +			slot_suffix_arr[slot]);
 +		ret = -1;
 +		goto out;
- 	}
- 
- 	if (successful) {
+@@ -462 +462,2 @@
+-	int rc, i;
++	int rc;
++	size_t i;
+@@ -473 +474,2 @@
+-	for (i = 0, slotA = g_all_ptns[0]; i < ARRAY_SIZE(g_all_ptns); slotA = g_all_ptns[++i]) {
++	for (i = 0; i < ARRAY_SIZE(g_all_ptns); i++) {
++		slotA = g_all_ptns[i];
+@@ -551,8 +553,6 @@
+-		// Mark A as active in primary table
+-		UPDATE_SLOT(pentryA, active_guid, a_state);
+-		// Mark A as active in backup table
+-		UPDATE_SLOT(pentryA_bak, active_guid, a_state);
+-		// Mark B as inactive in primary table
+-		UPDATE_SLOT(pentryB, inactive_guid, b_state);
+-		// Mark B as inactive in backup table
+-		UPDATE_SLOT(pentryB_bak, inactive_guid, b_state);
++		const char *guid_a = slot == 0 ? active_guid : inactive_guid;
++		const char *guid_b = slot == 1 ? active_guid : inactive_guid;
++		UPDATE_SLOT(pentryA, guid_a, a_state);
++		UPDATE_SLOT(pentryA_bak, guid_a, a_state);
++		UPDATE_SLOT(pentryB, guid_b, b_state);
++		UPDATE_SLOT(pentryB_bak, guid_b, b_state);

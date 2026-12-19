@@ -27,7 +27,7 @@ with tempfile.TemporaryDirectory() as d:
     pack=expected('full')
     assert set(pack)!=set(expected('base'))
     num=os.getenv('SPACEWAR_BUILD_ID','')
-    ver='0.2.2-3'+('+ci'+num if num else '')
+    ver='0.2.2-4'+('+ci'+num if num else '')
     assert pack['spacewar-bootctrl_'+ver+'_arm64.deb']==('spacewar-bootctrl',ver)
     assert not any(n.startswith('spacewar-bootctrl_') for n in expected('base'))
     for profile in ('base','full'):

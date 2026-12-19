@@ -100,6 +100,14 @@ class Host(unittest.TestCase):
                 H.Tools(args(adb_bin=str(p))).call('adb',SERIAL,timeout=.05)
             self.assertNotIn(SERIAL,str(e.exception))
 
+    def test_termux_getvar_failed_with_zero_exit(self):
+        key='has-slot:vendor_boot'
+        r=reply(stderr=f"getvar:{key}    FAILED (remote: 'GetVar Variable Not found')\nFinished. Total time: 0.003s",code=0)
+        self.assertIsNone(H.fastboot_value(r,key,optional=True))
+        with self.assertRaises(H.HostError):H.fastboot_value(r,key)
+        mixed=H.Reply(0,b'has-slot:vendor_boot: yes\n',r.stderr)
+        self.assertIsNone(H.fastboot_value(mixed,key,optional=True))
+
     def test_fastboot_channels_conflict_network_or_failure(self):
         self.assertEqual('no', H.fastboot_value(reply(stderr='(bootloader) is-userspace: no\nFinished.'),'is-userspace'))
         self.assertIsNone(H.fastboot_value(reply(stderr='FAILED (remote: GetVar Variable not found)',code=1),'unlocked',optional=True))
@@ -175,6 +183,53 @@ class Preflight(unittest.TestCase):
             with self.assertRaises(H.HostError):P.fastboot_report(t)
             self.assertEqual(mocked.call_count,1)
 
+    def test_recovery_b_read_only(self):
+        t=H.Tools(args(host='termux'))
+        vals={'product':'a063','current-slot':'b','is-userspace':'no','slot-count':'2','unlocked':'yes',
+              'snapshot-update-status':'none','slot-successful:b':'yes','slot-unbootable:b':'no',
+              'slot-successful:a':'no','slot-unbootable:a':'no','slot-retry-count:a':'3'}
+        for name,kind,size in F.parts():
+            vals['partition-size:'+name]=hex(size)
+            vals['has-slot:'+kind]='yes'
+        def call(*cmd):
+            if cmd==('fastboot','devices'):return reply(SERIAL+' fastboot')
+            self.assertEqual(cmd[:4],('fastboot','-s',SERIAL,'getvar'))
+            key=cmd[4]
+            if vals.get(key) is None and key in vals:
+                return reply(stderr=f"getvar:{key}    FAILED (remote: 'GetVar Variable Not found')\nFinished. Total time: 0.003s")
+            return reply(stderr=f'{key}: {vals.get(key,"unknown")}')
+        def check(status):
+            facts,result=P.fastboot_report(t,recovery=True)
+            self.assertEqual(result,status)
+            self.assertNotIn(SERIAL,json.dumps(facts))
+        with patch.object(t,'call',side_effect=call):
+            check('b-already-active')
+            with patch.dict(vals,{'product':'Spacewar','has-slot:vendor_boot':None,'has-slot:dtbo':None}):
+                check('b-already-active')
+                for key,bad in [('has-slot:boot',None),('has-slot:dtbo','no'),('has-slot:vendor_boot','unknown'),
+                                ('partition-size:dtbo_a','0x200'),('partition-size:vendor_boot_b','')]:
+                    with patch.dict(vals,{key:bad}):check('b-fallback-unconfirmed')
+            with patch.dict(vals,{'slot-successful:b':'no'}):
+                check('b-active-not-confirmed')
+                vals['current-slot']='a'
+                check('b-fallback-unconfirmed')
+            for key,bad in [('snapshot-update-status','merging'),('slot-successful:b','unknown'),
+                            ('slot-unbootable:b','yes'),('partition-size:boot_b','0x200'),
+                            ('has-slot:dtbo','no'),('is-userspace','yes'),('product','other')]:
+                with patch.dict(vals,{key:bad}):check('b-fallback-unconfirmed')
+            vals['current-slot']='a'
+            check('a-trial-pending')
+            vals['slot-retry-count:a']='0'
+            check('a-retries-exhausted')
+            vals['slot-retry-count:a']='?'
+            check('a-trial-unconfirmed')
+            def changed(*cmd):
+                result=call(*cmd)
+                if cmd[-1]=='current-slot':vals['current-slot']='b'
+                return result
+            t.call.side_effect=changed
+            with self.assertRaises(H.HostError):P.fastboot_report(t,recovery=True)
+
     def test_new_log_0600_no_symlink_no_overwrite(self):
         with tempfile.TemporaryDirectory() as d:
             target=Path(d)/'report'
@@ -226,6 +281,50 @@ class Phone(unittest.TestCase):
         self.vars['current-slot']='a'
         self.run_action('probe')
         self.assertEqual(self.ops,[])
+
+    def trial(self):
+        self.a.baseline_b='1'*64
+        self.vars.update({k:'unknown' for k in P.FB_KEYS if k not in self.vars})
+        for part in P.FB_SIZES:self.vars.setdefault('partition-size:'+part,'unknown')
+        self.vars.update({'current-slot':'a','slot-successful:a':'no','slot-retry-count:a':'6',
+                          'slot-successful:b':'yes','slot-unbootable:b':'no','slot-retry-count:b':'6',
+                          'has-slot:boot':'yes','has-slot:dtbo':'yes','has-slot:vendor_boot':'yes'})
+
+    def test_return_b_only_switches_once(self):
+        self.trial()
+        def switch(*cmd,**kw):
+            if cmd[3:]==('set_active','b'):self.vars['slot-successful:b']='no'
+            return self.transport(*cmd,**kw)
+        self.a.tools.call.side_effect=switch
+        self.run_action('return-b')
+        with self.assertRaises(ValueError):self.run_action('return-b')
+        self.assertEqual([op for op,_ in self.ops],[('set_active','b')])
+        self.manifest.assert_not_called()
+
+    def test_return_b_refuses_unverified_trial(self):
+        self.trial()
+        self.a.apply=False
+        self.run_action('return-b')
+        self.a.apply=True
+        with patch.dict(self.vars,{'current-slot':'b'}):self.run_action('return-b')
+        for k,v in [('snapshot-update-status','merging'),('slot-successful:a','yes'),
+                    ('slot-successful:b','no'),('slot-unbootable:b','yes'),('slot-retry-count:a','8')]:
+            with patch.dict(self.vars,{k:v}),self.assertRaises(ValueError):self.run_action('return-b')
+        with patch.object(self.a,'baseline_b',None),self.assertRaises(ValueError):self.run_action('return-b')
+        with patch.object(self.a,'serial','OTHER'),self.assertRaises(H.HostError):self.run_action('return-b')
+        self.ask.assert_not_called()
+        self.ask.side_effect=lambda *_: self.vars.update({'slot-retry-count:a':'0'}) or True
+        with self.assertRaises(ValueError):self.run_action('return-b')
+        self.assertEqual(self.ops,[])
+
+    def test_return_b_never_retries_ambiguous_result(self):
+        self.trial()
+        def fail(*cmd,**kw):
+            r=self.transport(*cmd,**kw)
+            return reply(stderr='OKAY\nset_active FAILED') if self.ops else r
+        self.a.tools.call.side_effect=fail
+        with self.assertRaises(H.HostError):self.run_action('return-b')
+        self.assertEqual(len(self.ops),1)
 
     def test_bulk_window_only_for_userdata(self):
         self.run_action()

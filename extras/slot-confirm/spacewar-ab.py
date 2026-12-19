@@ -1,0 +1,177 @@
+#!/usr/bin/env python3
+# SPDX-License-Identifier: MIT
+"""One-time migration: Debian #10 B -> R3 A, with the original B as fallback."""
+import argparse, base64, hashlib, os, re, sys, tempfile, zipfile
+from pathlib import Path
+
+
+def build(output,image,boot_b):
+    here=Path(__file__).resolve().parent
+    if not re.fullmatch('[0-9a-f]{64}',boot_b):raise ValueError('boot_b digest')
+    source,sep,_=(here/'spacewar-confirm-boot').read_text().partition('def main():')
+    if not sep:raise ValueError('unexpected verifier layout')
+    source+=(here/'trial-r3.py').read_text()
+    if len(source.encode())>64000:raise ValueError('service payload too large')
+    digest=re.search(r'^R3_SHA="([0-9a-f]{64})"$',source,re.M)[1]
+    if hashlib.sha256(Path(image).read_bytes()).hexdigest()!=digest:raise ValueError('not pinned R3')
+    compile(source,'trial','exec')
+    with zipfile.ZipFile(output,'x',compression=zipfile.ZIP_DEFLATED) as z:
+        z.write(__file__,'__main__.py')
+        z.writestr('receipt.py',(here/'prepare-r2.py').read_text().replace('@BOOT_B@',boot_b)+f'\nR3={digest!r}\n')
+        z.writestr('trial',source)
+        z.write(image,'R3')
+        for name in ('host.py','preflight.py','phone.py'):z.write(here.parent/'probe'/name,name)
+
+
+def personalized(data,tag):
+    from receipt import require,R3
+    require(hashlib.sha256(data).hexdigest()==R3 and re.fullmatch('[0-9a-f]{32}',tag),'bad R3 or trial ID')
+    cmd=data[64:576].rstrip(b'\0')
+    require(b'spacewar.recovery=r3' in cmd.split() and b'spacewar.trial' not in cmd and b'\0' not in cmd,'invalid R3 cmdline')
+    cmd+=b' spacewar.trial='+tag.encode('ascii')
+    require(len(cmd)<512,'trial ID does not fit')
+    return data[:64]+cmd.ljust(512,b'\0')+data[576:]
+
+
+def arm(host,pin,sums,source,apply,tag):
+    from receipt import collect,require
+    script=source+b'\nconfirm_trial()\n'
+    # Reconstruct the installed script from the exact verified package, never from a remote path.
+    payload=source+f'''
+try:
+    result=prepare_trial({pin!r},{sums!r},{script!r},{apply!r},{tag!r})
+    print('NP1='+json.dumps(result))
+except (Refused,OSError,ValueError,subprocess.SubprocessError) as e:
+    sys.exit('STOP: '+str(e))
+'''.encode()
+    import zlib
+    request=b'import zlib,base64;exec(zlib.decompress(base64.b64decode('+repr(base64.b64encode(zlib.compress(payload))).encode()+b')))'
+    current,staged,abl,serial=collect(host,request,'192.0.2.2')
+    require(current==pin and type(staged) is bool and type(abl) is bool and
+            isinstance(serial,str) and re.fullmatch('[A-Za-z0-9][A-Za-z0-9._-]{1,127}',serial),'invalid device receipt')
+    return serial,staged,abl
+
+
+def deploy(tools,home,serial,staged,data,tag):
+    from host import lines,serial_rows
+    from preflight import fastboot_report
+    from receipt import require
+    data=personalized(data,tag)
+    folder=home/'np1-r3'
+    require(staged or not os.path.lexists(home/'np1-r2/boot-a.attempt'),'unresolved old write')
+    def scan():
+        state,status=fastboot_report(tools,recovery=True,expected_serial=serial)
+        require(status=='b-already-active' and state['has_slot']['boot']=='yes','expected healthy active B')
+        return state
+    before=scan()
+    require(staged or before['boot_slots']['a']=={'successful':'yes','unbootable':'no'},'unexpected A')
+    require(sys.stdin.isatty() and input('Replace A boot chain, select A, arm automatic confirmation on '+serial+'? Type TRIAL A: ')=='TRIAL A','cancelled')
+    with tempfile.TemporaryDirectory(dir=home) as tmp:
+        image=Path(tmp)/'r3.img';image.write_bytes(data)
+        require(scan()==before,'device state changed')
+        with (folder/'trial.attempt').open('x') as f:
+            f.write(serial+'\n');f.flush();os.fsync(f.fileno())
+        fd=os.open(folder,os.O_RDONLY|os.O_DIRECTORY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+        ops=[('flash','boot_a',str(image))]
+        ops.extend([('erase','vendor_boot_a'),('erase','dtbo_a'),('set_active','a')])
+        # Only the original migration can erase Android companion partitions.
+        for op in ops:
+            require(serial_rows(tools.call('fastboot','devices'),adb=False)==[(serial,'fastboot')],'USB changed')
+            print(*op[:2],flush=True)
+            res=tools.call('fastboot','-s',serial,*op,timeout=120)
+            rows=lines(res)
+            action={'flash':'Writing','erase':'Erasing','set_active':'Setting current slot to'}[op[0]]
+            pattern=rf'''(?i){action}\s+['"]?{op[1]}['"]?\s+OKAY\b'''
+            require(not res.code and not any(re.search('(?i)FAILED|error:',x) for x in rows)
+                    and any(re.fullmatch(pattern+r'.*',x) for x in rows),'unconfirmed '+op[0])
+            if op[0]!='set_active':scan()
+        after,status=fastboot_report(tools,recovery=True,expected_serial=serial)
+        require(status=='a-trial-pending' and 1<=after['a_retries']<=7,'trial state not confirmed')
+        print('TRIAL A READY. Disconnect USB. Select START. Log in to GNOME within 10 min.')
+
+
+def main():
+    from host import Tools,add_options
+    from receipt import require,saved,R3
+    parser=argparse.ArgumentParser(allow_abbrev=False);add_options(parser)
+    parser.add_argument('--ip',default='192.0.2.1')
+    parser.add_argument('--apply',action='store_true');parser.add_argument('--return-b',action='store_true')
+    args=parser.parse_args();home=Path.home();folder=home/'np1-r3'
+    pin,sums=saved(home,home/'np1-backup.example/boot');tools=Tools(args)
+    tools.executable('fastboot')
+    require(not os.path.lexists(home/'np1-r2/trial.attempt'),'old R2 attempt; check current slot')
+    if args.apply:folder.mkdir(mode=0o700,exist_ok=True)
+    if os.path.lexists(folder):
+        st=folder.lstat()
+        require(not folder.is_symlink() and folder.is_dir() and st.st_uid==os.getuid() and not st.st_mode&0o077,'unsafe state directory')
+    if args.return_b:
+        import phone
+        args.action='return-b';args.tools=tools;args.baseline_b=pin
+        args.serial=(folder/'trial.attempt').read_text().strip()
+        return phone.main(args)
+    prior=os.path.lexists(folder/'trial.attempt')
+    with zipfile.ZipFile(sys.argv[0]) as z:data=z.read('R3');source=z.read('trial')
+    require(hashlib.sha256(data).hexdigest()==R3,'wrong R3 image')
+    if not args.apply and not prior:print('Read-only check. No service install or Fastboot writes.',flush=True)
+    if args.apply and not prior:
+        print('Replaces boot_a, ERASES vendor_boot_a and dtbo_a, then activates A. Android A will no longer boot.')
+        require(sys.stdin.isatty() and input('Install one-shot root service on Debian for A confirmation? Type ARM: ')=='ARM','cancelled')
+    # Reuse the ID only before any Fastboot write (e.g. cancelled USB prompt).
+    pending=folder/'pending.id'
+    tag=os.urandom(16).hex()
+    if prior:require(os.path.lexists(pending),'missing original trial ID')
+    if args.apply or prior:
+        if os.path.lexists(pending):
+            require(not pending.is_symlink() and pending.is_file() and pending.stat().st_size==32,'invalid pending ID')
+            tag=pending.read_text('ascii')
+        else:
+            with pending.open('x') as f:
+                f.write(tag);f.flush();os.fsync(f.fileno())
+    personalized(data,tag)
+    if prior and not args.apply:require(False,'status after a trial requires --apply; no flash replay')
+    if not prior:
+        serial,staged,abl=arm(args.ip,pin,sums,source,args.apply,tag)
+        print('B verified. Legacy R2 staged:',staged,'B cmdline suffix:',abl)
+        if not abl:print('No B suffix. Using per-install R3 ID + boot_a readback, GPT and saved B.')
+        if not args.apply:return
+        require(staged or not os.path.lexists(home/'np1-r2/boot-a.attempt'),'unresolved old write')
+        input('Enter Fastboot on this Nothing, connect USB to HONOR, then press Enter: ')
+        deploy(tools,home,serial,staged,data,tag)
+        input('After GNOME login, press Enter here for the confirmation result: ')
+    else:
+        print('Existing trial: verify result and enable updates only; no flash replay.')
+    from receipt import collect
+    status=source+f'\nexpected_tag={tag!r}\n'.encode()+b'''
+try:
+    boot=text('/proc/sys/kernel/random/boot_id').strip()
+    must(read_regular(ROOT/'tag').decode('ascii')==expected_tag,'different trial installation')
+    bound_profile(text('/proc/cmdline'),expected_tag)
+    for i in range(45):
+        if (ROOT/'confirmed').is_file():break
+        time.sleep(2)
+    must(read_regular(ROOT/'confirmed').decode()==boot,'no confirmation for this boot')
+    state,_=trial_plan(read_regular(ROOT/'baseline').decode())
+    must(not state['targets'] and state['boot']==boot,'not confirmed')
+    if not os.path.lexists(ROOT/'enable-ab'):put(ROOT/'enable-ab',expected_tag.encode())
+    must(read_regular(ROOT/'enable-ab')==expected_tag.encode(),'different A/B activation')
+    print('NP1='+json.dumps(state['baseline']))
+except (OSError,Refused,ValueError,subprocess.SubprocessError) as e:
+    sys.exit('STOP: '+str(e))
+'''
+    import zlib
+    request=b'import zlib,base64;exec(zlib.decompress(base64.b64decode('+repr(base64.b64encode(zlib.compress(status))).encode()+b')))'
+    require(collect(args.ip,request,'192.0.2.2')==pin,'B changed')
+    print('A CONFIRMED / B MATCHES')
+
+
+if __name__=='__main__':
+    if not zipfile.is_zipfile(sys.argv[0]):build(*sys.argv[1:])
+    else:
+        from host import HostError
+        os.umask(0o077)
+        try:main()
+        except (ValueError,TypeError,KeyError,OSError,HostError,EOFError,KeyboardInterrupt) as e:
+            warning='; no automatic retry. Do not reboot after a possible partial write.' if os.path.lexists(Path.home()/'np1-r3/trial.attempt') else ''
+            sys.exit('STOP: '+str(e)+warning)

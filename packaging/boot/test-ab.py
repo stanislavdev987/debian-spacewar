@@ -1,0 +1,61 @@
+#!/usr/bin/python3 -IB
+# SPDX-License-Identifier: MIT
+"""Dry A/B update with synthetic GPTs and files. No device access."""
+from pathlib import Path
+from contextlib import nullcontext
+from dataclasses import replace
+import tempfile,json,runpy
+from unittest.mock import patch
+here=Path(__file__).resolve().parent
+repo=here.parents[1]
+a=runpy.run_path(str(here/'ab.py'));m=runpy.run_path(str(here/'spacewar-boot'))
+v=runpy.run_path(str(repo/'extras/slot-confirm/spacewar-confirm-boot'))
+f=runpy.run_path(str(repo/'extras/ci/test-spacewar-qbootctl.py'))
+run=a['transaction'];g=run.__globals__
+with tempfile.TemporaryDirectory() as tmp:
+    root=Path(tmp);g['STATE']=root
+    names=('boot_a','boot_b','dtbo_a','dtbo_b','persist','userdata')
+    flags={n:v['SUCCESS']|(v['ACTIVE'] if n.endswith('_a') else 0) for n in names[:4]}
+    disk=f['disk']('sda',names,4096,flags)
+    initial=v['snapshot'](lambda off,n:disk[off:off+n],4096,len(disk)//4096)
+    ds={'d':initial};where={n:'d' for n in names[:4]}
+    tag='1'*32;(root/'tag').write_text(tag)
+    old='7.2.9-spacewar10';new='7.2.9-spacewar11'
+    def img(abi):return (bytes(64)+('spacewar.mode=internal spacewar.recovery=r3 spacewar.kver='+abi).encode()).ljust(4096,b'\0')
+    images={'a':a['stamp'](img(old),tag),'b':bytes(4096)};start=images.copy();events=[]
+    journal=root/'updates';state=journal/'state.json'
+    good=dict(phase='good',good=dict(slot='a',abi=old,tag=tag,hash=m['sha'](images['a'])),reserve=m['sha'](images['b']))
+    def update_gpt(expected):
+        headers,arr=expected['d'];ds['d']=replace(ds['d'],headers=headers,arr=arr)
+    def switch(cmd,timeout):
+        assert cmd==['q','-s','b'];events.append('switch');update_gpt(a['switch_plan'](v,ds,where,'b'))
+    def confirm(binary,expected,slot):
+        assert binary=='q' and slot=='b';events.append('confirm');update_gpt(expected)
+    (root/'roles.json').write_text('{}')
+    v.update(verify_roles=lambda *a:None,inventory=lambda bases:(ds,where),pinned_binary=lambda:'q',read_regular=lambda p:v['DURABILITY_PATCH_SHA256'].encode(),
+             partition=lambda name:(name,None,None,None),run=switch,disk=ds.get,verify_operation=confirm)
+    m.update(LIMIT=4096,power=lambda:None,boot_device=lambda s:('boot_'+s,s),block=lambda pair,slot,writing=False:nullcontext(slot),read_medium=images.get)
+    def write(s,data):
+        assert s=='b';events.append('write');images[s]=data
+        if fault=='short' and len(events)==1:raise OSError('short write')
+    m['write_medium']=write
+    g.update(check_lun=lambda v,s:None,health=lambda *args:('session','gnome'))
+    for fault in ('short','tamper','fallback','success'):
+        ds['d']=initial;images.update(start);events.clear();m['store'](journal,good)
+        if fault=='tamper':images['b']=b'bad'
+        try:run(m,v,(new,img(new)))
+        except (OSError,ValueError):
+            assert fault in ('short','tamper') and 'switch' not in events
+            if fault=='short':assert images==start
+            continue
+        assert events==['write','switch'] and images['a']==start['a'] and json.loads(state.read_bytes())['phase']=='pending'
+        if fault=='fallback':ds['d']=initial
+        with patch.object(g['time'],'sleep'):run(m,v)
+        result=json.loads(state.read_bytes())
+        if fault=='fallback':assert result['phase']=='rolled-back' and 'confirm' not in events
+        else:assert result['good']['slot']=='b' and events[-1]=='confirm'
+    for phase in ('writing','switching','confirming','rolled-back'):
+        try:a['outcome']({'phase':phase},'a')
+        except ValueError:pass
+        else:raise AssertionError(phase)
+    print('A/B rotation, rollback, restore and no-retry gates OK')

@@ -4,11 +4,14 @@ import dataclasses
 import importlib.machinery
 import importlib.util
 import pathlib
+import json
+import zipfile
 import struct
 import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import Mock, patch
 import zlib
 sys.dont_write_bytecode=True
 HERE=pathlib.Path(__file__).resolve().parent
@@ -28,6 +31,11 @@ def fixtures():
     return {"boot_a":p.SUCCESS,"boot_b":p.ACTIVE,"abl_a":p.SUCCESS,"modem_a":p.SUCCESS,"tz_a":p.SUCCESS}
 
 class Policy(unittest.TestCase):
+    def test_emergency_ro_overrides_rw(self):
+        p.check_root_mount("ext4 rw,noatime,errors=remount-ro\n")
+        for line in ("ext4 rw,noatime,errors=remount-ro,emergency_ro", "ext4 ro", "ext4 rw,ro", ""):
+            with self.assertRaises(p.Refused): p.check_root_mount(line)
+
     def test_exact_abl_cmdline(self):
         prefix="console=tty1 spacewar.mode=internal "
         tok="androidboot.slot_suffix=_b "
@@ -37,6 +45,343 @@ class Policy(unittest.TestCase):
                     prefix+tok+("x"*4096),prefix+tok+"spacewar.mode=internal ro",
                     "spacewar.mode=probe "+tok+"ro",prefix+"fake.androidboot.slot_suffix=_b ro"):
             self.assertFalse(p.cmdline_ok(bad),bad[:80])
+
+    def test_backup_only_without_suffix(self):
+        cmd="spacewar.mode=internal "
+        flags={"boot_a":p.SUCCESS,"boot_b":p.ACTIVE|p.SUCCESS}
+        g=Mock();g.attrs.side_effect=flags.__getitem__
+        with patch.object(p,"text",return_value=cmd) as line, patch.object(p,"check_system") as check, \
+             patch.object(p,"inventory",return_value=({"ufs":g},dict.fromkeys(flags,"ufs"))), \
+             patch.object(p,"disk",return_value=g) as disk,patch.object(p,"baseline",return_value="a"*64), \
+             patch.object(p,"verify_operation") as write:
+            self.assertIs(p.backup_receipt()[-1],False)
+            for opts in ({},{"capture":True},{"trial":"a"*64},{"returned":"a"*64}):
+                with self.assertRaises(p.Refused):p.plan(**opts)
+            check.assert_called_once_with(cmd,False)
+            line.return_value=cmd+"androidboot.slot_suffix=_b ro"
+            self.assertIs(p.backup_receipt()[-1],True)
+            for arg in ("spacewar.recovery=r1","spacewar.image=clip10-a1","spacewar.mode=usb",
+                        "androidboot.slot_suffix=_a","androidboot.slot_suffix=_b androidboot.slot_suffix=_b"):
+                line.return_value=cmd+arg
+                with self.assertRaises(p.Refused):p.backup_receipt()
+            line.return_value=cmd
+            for bits in (p.ACTIVE,p.SUCCESS,p.SUCCESS|p.BAD|p.ACTIVE):
+                flags["boot_b"]=bits
+                with self.assertRaises(p.Refused):p.backup_receipt()
+            flags["boot_b"]=p.ACTIVE|p.SUCCESS
+            disk.return_value=Mock()
+            with self.assertRaises(p.Refused):p.backup_receipt()
+            write.assert_not_called()
+
+    def test_ab_audit(self):
+        g=Mock(sec=4096)
+        sizes={f"{k}_{s}":m*256 for k,m in (("boot",96),("vendor_boot",96),("dtbo",24)) for s in "ab"}
+        g.boundary.side_effect=lambda n:(0,sizes[n]-1)
+        where=dict.fromkeys(sizes,"ufs")
+        for slot,peer in (("a","b"),("b","a")):
+            cmd=f"spacewar.mode=internal androidboot.slot_suffix=_{slot} ro"
+            self.assertEqual(p.cmdline_ok(cmd),slot=="b")  # default is B only
+            self.assertFalse(p.cmdline_ok(cmd+" spacewar.mode=usb",slot))
+            flags=dict.fromkeys(where,p.ACTIVE|p.SUCCESS)
+            flags["boot_"+peer]=p.SUCCESS
+            g.attrs.side_effect=flags.__getitem__
+            with patch.object(p,"text",return_value=cmd), patch.object(p,"health") as health, \
+                 patch.object(p,"inventory",return_value=({"ufs":g},where)):
+                result=p.audit_ab()
+                health.assert_called_once_with(require_gnome=False,slot=slot)
+                self.assertEqual((result["running"],result["inactive"]),(slot,peer))
+                self.assertEqual(result["peer_image"],"unverified")
+                flags["boot_"+slot]=p.ACTIVE
+                self.assertFalse(p.audit_ab()["running_successful"])
+                for current,other in ((0,p.ACTIVE),(p.ACTIVE,p.ACTIVE),(0,0),(p.ACTIVE|p.BAD,0)):
+                    flags["boot_"+slot],flags["boot_"+peer]=current,other
+                    with self.assertRaises(p.Refused): p.audit_ab()
+                flags["boot_"+slot]=p.ACTIVE
+                with patch.dict(sizes,{"dtbo_a":1}),self.assertRaises(p.Refused): p.audit_ab()
+                with patch.dict(where):
+                    del where["vendor_boot_b"]
+                    with self.assertRaises(p.Refused): p.audit_ab()
+
+    def test_audit_never_commits(self):
+        with patch.object(p,"audit_ab",return_value={}), patch.object(p,"plan") as plan, \
+             patch.object(sys,"argv",["helper","--audit-ab"]),patch("builtins.print"):
+            p.main()
+            for option in ("--commit","--check-successful"):
+                with patch.object(sys,"argv",["helper","--audit-ab",option]),self.assertRaises(SystemExit) as err:
+                    p.main()
+                self.assertEqual(err.exception.code,2)
+            plan.assert_not_called()
+
+    def test_fallback_is_opt_in_and_b_only(self):
+        names=("boot_a","boot_b","vendor_boot_a","vendor_boot_b","dtbo_a","dtbo_b")
+        pin="a"*64
+        def layout(a,b,dtbo):
+            attrs={"boot_a":a,"boot_b":b,"dtbo_b":dtbo}
+            g=parse(f.disk("sde",names,4096,attrs),4096)
+            return {"sde":g},dict.fromkeys(names,"sde")
+        with patch.object(p,"inventory") as inv,patch.object(p,"health",return_value=("id","session")), \
+             patch.object(p,"baseline",return_value=pin):
+            inv.return_value=layout(p.SUCCESS,p.ACTIVE|p.SUCCESS,p.SUCCESS)
+            self.assertEqual(p.plan(capture=True)[0]["baseline"],pin)
+            for a in (0,p.BAD):
+                inv.return_value=layout(a,p.ACTIVE,0)
+                with self.assertRaises(p.Refused):p.plan(require_gnome=False)
+                with self.assertRaises(p.Refused):p.plan(capture=True)
+                with self.assertRaises(p.Refused):p.plan(returned="b"*64)
+                state,expected=p.plan(returned=pin)
+                self.assertEqual(state["targets"],["boot_b","dtbo_b"])
+                self.assertEqual(expected["sde"],inv.return_value[0]["sde"].expected(state["targets"]))
+                inv.return_value=layout(a,p.ACTIVE|p.SUCCESS,p.SUCCESS)
+                self.assertEqual(p.plan(returned=pin)[0]["targets"],[])
+            for flags in ((p.ACTIVE,p.ACTIVE,0),(p.BAD,0,0),(0,p.ACTIVE|p.BAD,0),(0,p.ACTIVE,p.SUCCESS)):
+                inv.return_value=layout(*flags)
+                with self.assertRaises(p.Refused):p.plan(returned=pin)
+
+    def test_r2_role_swap_preserves_original_pin(self):
+        names=[base+'_'+slot for base in p.BOOT_MIB for slot in 'ab']
+        g=parse(f.disk('sde',names,4096,{}),4096)
+        where=dict.fromkeys(names,'sde')
+        arr=bytearray(g.arr)
+        for name in names:
+            pos=g.names[name];arr[pos:pos+16]=f.guid(name)
+        def disks():return {'sde':dataclasses.replace(g,arr=bytes(arr))}
+        roles=p.role_headers(disks(),where)
+        def pin(saved=None):
+            return p.baseline(disks(),where,roles=saved)
+        head=bytearray(1<<20);head[:8]=b'ANDROID!'
+        struct.pack_into('<II',head,36,4096,2)
+        cmd=b'spacewar.mode=internal spacewar.kver='+p.os.uname().release.encode()
+        head[64:64+len(cmd)]=cmd
+        with patch.object(p,'BOOT_MIB',dict.fromkeys(p.BOOT_MIB,1)), patch.object(p,'partition',return_value=(pathlib.Path('sde35'),'sde',0,2048)), \
+             patch.object(p.Snapshot,'boundary',return_value=(0,255)),patch.object(p.os,'open',return_value=99),patch.object(p.os,'close'), \
+             patch.object(p.os,'fstat',return_value=Mock(st_mode=p.stat.S_IFBLK)),patch.object(p,'sys_node',return_value=pathlib.Path('sde35')), \
+             patch.object(p.os,'pread',return_value=head):
+            original=pin()
+            for base in p.BOOT_MIB:
+                a,b=(g.names[base+'_'+slot] for slot in 'ab')
+                arr[a:a+16],arr[b:b+16]=arr[b:b+16],arr[a:a+16]
+                self.assertNotEqual(original,pin())
+                self.assertEqual(original,pin(roles))
+            head[-1]=1
+            self.assertNotEqual(original,pin(roles))
+        for name in names:
+            for off in (0,16,32,40):
+                pos=g.names[name]+off;arr[pos]^=1
+                with self.assertRaises(p.Refused):p.verify_roles(disks(),where,roles)
+                arr[pos]^=1
+
+    def test_capture_refuses_role_dependent_type_guids(self):
+        names=tuple(f"{base}_{slot}" for base in p.BOOT_MIB for slot in "ab")
+        flags={"boot_a":p.SUCCESS,"boot_b":p.ACTIVE|p.SUCCESS,"dtbo_b":p.SUCCESS}
+        g=parse(f.disk("sde",names,4096,flags),4096)
+        where=dict.fromkeys(names,"sde")
+        p.check_pair_types({"sde":g},where)
+        for n in names:
+            arr=bytearray(g.arr);arr[g.names[n]]^=1
+            ds={"sde":dataclasses.replace(g,arr=bytes(arr))}
+            with patch.object(p,"inventory",return_value=(ds,where)), patch.object(p,"health",return_value=("id","session")), \
+                 patch.object(p,"baseline") as pin, self.assertRaisesRegex(p.Refused,"slot change"):
+                p.plan(capture=True)
+            pin.assert_not_called()
+
+    def test_temporary_menu_cannot_confirm_b_even_with_suffix(self):
+        for marker in ("spacewar.recovery=r2","spacewar.image=clip10-a1"):
+            cmd="spacewar.mode=internal androidboot.slot_suffix=_b "+marker
+            with patch.object(p,"text",return_value=cmd),patch.object(p,"check_system") as check:
+                for opts in ({},{"capture":True},{"returned":"a"*64}):
+                    with self.assertRaisesRegex(p.Refused,"temporary"):p.plan(**opts)
+                check.assert_not_called()
+
+    def test_honor_uses_saved_receipt_without_writer(self):
+        app=load("honor",HERE/"prepare-r2.py")
+        sums={f"{base}_{slot}":"2"*64 for base in p.BOOT_MIB for slot in "ab"}
+        pin="c"*64
+        record={"baseline_b":pin,"images":sums,"scope":"backup-only","abl_cmdline_ok":False,"candidate_sha256":p.R2_SHA}
+        with tempfile.TemporaryDirectory() as tmp, patch.object(app,"backup_hashes",return_value=sums), \
+             patch.object(app,"collect",return_value=["returned-b",pin,["boot_b"]]) as ssh,patch("builtins.print"):
+            home=pathlib.Path(tmp);path=home/"np1-r2/rollback.json";path.parent.mkdir()
+            path.write_text(json.dumps(record))
+            app.build(home/"test.pyz",sums["boot_b"])
+            with zipfile.ZipFile(home/"test.pyz") as z:reader=z.read("audit")
+            self.assertNotIn(b"verify_operation(",reader)
+            args=(home,home,reader,"host","alias","returned-b")
+            app.audit_saved(*args)
+            compile(ssh.call_args.args[1],"payload","exec")
+            ssh.return_value=["returned-b",pin,["boot_a"]]
+            with self.assertRaises(ValueError):app.audit_saved(*args)
+            ssh.reset_mock()
+            for bad in (dict(record,scope="install"),dict(record,images={}),dict(record,abl_cmdline_ok=1)):
+                path.write_text(json.dumps(bad))
+                with self.assertRaises(ValueError):app.audit_saved(*args)
+            ssh.assert_not_called()
+
+    def test_saved_receipt_is_not_boot_evidence(self):
+        pin="1"*64
+        images={f"{base}_{slot}":"2"*64 for base in p.BOOT_MIB for slot in "ab"}
+        g=Mock();g.fingerprint.return_value="gpt"
+        state={"baseline":pin,"targets":[],"disks":[("ufs","gpt")]}
+        def read(ds,where,slot,*,hashes):
+            hashes.update({n:h for n,h in images.items() if n.endswith("_"+slot)})
+        with patch.object(p,"plan",return_value=(state,{})) as plan, \
+             patch.object(p,"inventory",return_value=({"ufs":g},{})),patch.object(p,"disk",return_value=g) as disk, \
+             patch.object(p,"read_images",side_effect=read),patch.object(p,"text") as cmd, \
+             patch.object(p,"verify_operation") as write:
+            p.check_saved("before-a",pin,images)
+            plan.assert_called_once_with(capture=True)
+            with self.assertRaises(p.Refused):p.check_saved("before-a","3"*64,images)
+            with self.assertRaises(p.Refused):p.check_saved("before-a",pin,{**images,"boot_a":"4"*64})
+            disk.return_value=Mock()
+            with self.assertRaises(p.Refused):p.check_saved("before-a",pin,images)
+            cmd.return_value="spacewar.recovery=r1"
+            with self.assertRaises(p.Refused):p.check_saved("trial-a",pin,images)
+            cmd.return_value="spacewar.recovery=r2"
+            p.check_saved("trial-a",pin,images)
+            plan.assert_called_with(trial=pin)
+            p.check_saved("returned-b",pin,images)
+            plan.assert_called_with(returned=pin)
+            with self.assertRaises(p.Refused):p.check_saved("commit",pin,images)
+            write.assert_not_called()
+
+    def test_baseline_reads_whole_partitions(self):
+        names=("boot_b","dtbo_b","vendor_boot_b")
+        g=Mock(sec=512,arr=bytes(384),names=dict(zip(names,(0,128,256))))
+        g.boundary.return_value=(0,2047)
+        head=bytearray(1<<20);head[:8]=b"ANDROID!"
+        struct.pack_into("<II",head,36,4096,2)
+        cmd=b"spacewar.mode=internal spacewar.kver="+p.os.uname().release.encode()
+        head[64:64+len(cmd)]=cmd
+        def digest(last):
+            read.side_effect=[bytes(head),bytes(1<<20),last]
+            return p.baseline({"ufs":g},dict.fromkeys(names,"ufs"))
+        with patch.object(p,"BOOT_MIB",dict.fromkeys(("boot","dtbo","vendor_boot"),1)), \
+             patch.object(p,"partition",return_value=(pathlib.Path("sde35"),"ufs",0,2048)), \
+             patch.object(p.os,"open",return_value=99),patch.object(p.os,"close"), \
+             patch.object(p.os,"fstat",return_value=Mock(st_mode=p.stat.S_IFBLK)), \
+             patch.object(p,"sys_node",return_value=pathlib.Path("sde35")),patch.object(p.os,"pread") as read:
+            a=digest(bytes(1<<20))
+            self.assertNotEqual(a,digest(bytes((1<<20)-1)+b"!"))
+            with self.assertRaises(p.Refused):digest(b"")
+            hashes={}
+            names_ab=names+tuple(n[:-1]+"a" for n in names)
+            g.names.update({n:0 for n in names_ab[3:]})
+            read.side_effect=[bytes(head)]+[bytes(1<<20)]*5
+            self.assertEqual(a,p.baseline({"ufs":g},dict.fromkeys(names_ab,"ufs"),hashes))
+            self.assertEqual(set(hashes),set(names_ab))
+            self.assertEqual(hashes["boot_b"],p.sha(bytes(head)))
+            self.assertEqual(hashes["boot_a"],p.sha(bytes(1<<20)))
+            head[0]=0
+            with self.assertRaises(p.Refused):digest(bytes(1<<20))
+
+    def test_return_cli_never_writes_on_dry_run_or_changed_session(self):
+        state={"targets":["boot_b"],"session":"1"}
+        pin="a"*64
+        with patch.object(p,"plan",return_value=(state,{})) as plan, patch.object(p,"verify_operation") as write, \
+             patch.object(sys,"argv",["helper","--returned-b",pin]),patch("builtins.print"):
+            p.main()
+            plan.assert_called_once_with(returned=pin)
+            sys.argv[1]="--confirm-return-b"
+            plan.side_effect=[(state,{}),({**state,"session":"2"},{})]
+            with patch.object(sys.stdin,"isatty",return_value=True),patch.object(sys.stdout,"isatty",return_value=True), \
+                 patch.object(p.os,"open"),patch.object(p.os,"fdopen"),patch.object(p.fcntl,"flock"), \
+                 patch.object(p.os,"fstat",return_value=Mock(st_mode=p.stat.S_IFREG,st_uid=0)), \
+                 patch.object(p,"pinned_binary"),patch("builtins.input",side_effect=lambda msg:msg[13:-2]):
+                with self.assertRaisesRegex(p.Refused,"live state changed"):p.main()
+            write.assert_not_called()
+
+    def test_a_plan_requires_pinned_b_and_consistent_flags(self):
+        names=tuple(f"{base}_{slot}" for base in p.BOOT_MIB for slot in "ab")
+        pin="a"*64
+        def layout(**flags):
+            attrs={"boot_a":p.ACTIVE,"boot_b":p.SUCCESS,"dtbo_b":p.SUCCESS,**flags}
+            g=parse(f.disk("sde",names,4096,attrs),4096)
+            return {"sde":g},dict.fromkeys(names,"sde")
+        with patch.object(p,"inventory",return_value=layout()) as inv, \
+             patch.object(p,"health",return_value=("id","session")) as health, \
+             patch.object(p,"baseline",return_value=pin),patch.object(p,"check_trial_image") as image:
+            state,expected=p.plan(require_gnome=False,trial=pin)
+            health.assert_called_once_with(require_gnome=True,slot="a")
+            image.assert_called_once()
+            self.assertEqual(state["targets"],["boot_a","dtbo_a"])
+            g=layout(boot_a=p.ACTIVE|p.SUCCESS,dtbo_a=p.SUCCESS)[0]["sde"]
+            self.assertEqual(expected["sde"],(g.headers,g.arr))
+            with self.assertRaises(p.Refused):p.plan(trial="b"*64)
+            with self.assertRaises(p.Refused):p.plan(trial=pin,capture=True)
+            inv.return_value=layout(boot_a=p.ACTIVE|p.SUCCESS,dtbo_a=p.SUCCESS)
+            self.assertEqual(p.plan(trial=pin)[0]["targets"],[])
+            for flags in ({"boot_b":0},{"boot_b":p.BAD|p.SUCCESS},{"boot_b":p.ACTIVE|p.SUCCESS},
+                          {"boot_a":0},{"boot_a":p.ACTIVE|p.BAD},{"dtbo_b":0},
+                          {"dtbo_a":p.SUCCESS},{"dtbo_a":p.BAD}):
+                inv.return_value=layout(**flags)
+                with self.subTest(flags=flags),self.assertRaises(p.Refused):p.plan(trial=pin)
+
+    def test_a_requires_image_on_disk_and_marker(self):
+        cmd="spacewar.image=clip10-a1 systemd.mask=hexagonrpcd.service systemd.mask=spacewar-swap.service"
+        g=Mock(sec=4096)
+        g.boundary.side_effect=lambda n:(0,p.BOOT_MIB[n[:-2]]*256-1)
+        where={base+"_a":"ufs" for base in p.BOOT_MIB}
+        with patch.object(p,"text",return_value=cmd) as args, \
+             patch.object(p.os,"uname",return_value=Mock(release="7.2.9-spacewar49972059687")), \
+             patch.object(p,"partition",return_value=(pathlib.Path("sde35"),"ufs",0,96*2048)), \
+             patch.object(p.os,"open",return_value=99),patch.object(p.os,"close"), \
+             patch.object(p.os,"fstat",return_value=Mock(st_mode=p.stat.S_IFBLK)), \
+             patch.object(p,"sys_node",return_value=pathlib.Path("sde35")), \
+             patch.object(p,"A1_SIZE",3),patch.object(p,"A1_SHA",p.sha(b"abc")), \
+             patch.object(p.os,"pread",return_value=b"abc") as read:
+            p.check_trial_image({"ufs":g},where)
+            read.assert_called_once_with(99,3,0)
+            for bad in (b"abd",b"ab"):
+                read.return_value=bad
+                with self.assertRaises(p.Refused):p.check_trial_image({"ufs":g},where)
+            read.return_value=b"abc"
+            for bad in ("",cmd+" spacewar.image=clip10-a1",cmd.split()[0]):
+                args.return_value=bad
+                with self.assertRaises(p.Refused):p.check_trial_image({"ufs":g},where)
+
+            r1="spacewar.recovery=r1"
+            with patch.object(p,"R1_SIZE",4),patch.object(p,"R1_SHA",p.sha(b"menu")):
+                args.return_value=r1
+                read.return_value=b"menu"
+                p.check_trial_image({"ufs":g},where)
+                read.assert_called_with(99,4,0)
+                for marker,data in ((r1,b"abc"),(r1,b"men!"),(cmd,b"menu"),
+                                    (r1+" "+cmd,b"abc"),(r1+" "+r1,b"menu"),("spacewar.recovery=r2",b"menu")):
+                    args.return_value=marker
+                    read.return_value=data
+                    with self.subTest(marker=marker,data=data),self.assertRaises(p.Refused):
+                        p.check_trial_image({"ufs":g},where)
+
+            r2=cmd.replace("spacewar.image=clip10-a1","spacewar.recovery=r2")
+            with patch.object(p,"R2_SIZE",4),patch.object(p,"R2_SHA",p.sha(b"next")):
+                args.return_value=r2
+                read.return_value=b"next"
+                p.check_trial_image({"ufs":g},where)
+                for marker,data in ((r2,b"menu"),(r2.split()[0],b"next"),(r2+" "+r1,b"next")):
+                    args.return_value=marker
+                    read.return_value=data
+                    with self.assertRaises(p.Refused):p.check_trial_image({"ufs":g},where)
+
+    def test_a_cli_explicit_only(self):
+        pin="a"*64
+        state={"targets":["boot_a"],"session":"1"}
+        with patch.object(p,"plan",return_value=(state,{})) as plan,patch.object(p,"verify_operation") as write, \
+             patch.object(sys,"argv",["helper","--trial-a",pin]),patch("builtins.print"), \
+             patch.object(sys.stdin,"isatty",return_value=True),patch.object(sys.stdout,"isatty",return_value=True), \
+             patch.object(p.os,"open"),patch.object(p.os,"fdopen"),patch.object(p.fcntl,"flock"), \
+             patch.object(p.os,"fstat",return_value=Mock(st_mode=p.stat.S_IFREG,st_uid=0)), \
+             patch.object(p,"pinned_binary",return_value="bin"),patch("builtins.input",return_value="CONFIRM B") as ask:
+            p.main()
+            plan.assert_called_once_with(trial=pin)
+            ask.assert_not_called()
+            sys.argv[1]="--confirm-a"
+            with self.assertRaises(p.Refused):p.main()
+            ask.side_effect=lambda prompt: prompt[13:-2]
+            plan.side_effect=[(state,{}),({**state,"session":"2"},{})]
+            with self.assertRaisesRegex(p.Refused,"live state changed"):p.main()
+            write.assert_not_called()
+            plan.side_effect=None
+            p.main()
+            self.assertIn("CONFIRM A ",ask.call_args.args[0])
+            write.assert_called_once_with("bin",{},slot="a")
 
     def test_slot_sanity(self):
         p.slot_gates(p.SUCCESS,p.ACTIVE,[p.ACTIVE,0])
