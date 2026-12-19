@@ -1,0 +1,192 @@
+# SPDX-License-Identifier: MIT
+"""Transactional R3 updates; the old bootable slot stays intact until acceptance."""
+from pathlib import Path
+import json, os, re, runpy, subprocess, time
+from dataclasses import replace
+
+STATE=Path('/var/lib/spacewar-r3')
+KIT=Path('/usr/lib/spacewar/bootkit')
+
+def require(ok,reason):
+    if not ok: raise ValueError(reason)
+
+def stamp(blob,tag):
+    cmd=blob[64:576].rstrip(b'\0')
+    require(re.fullmatch('[0-9a-f]{32}',tag) and b'spacewar.trial' not in cmd and b'spacewar.recovery=r3' in cmd.split(),'invalid R3')
+    cmd+=b' spacewar.trial='+tag.encode('ascii')
+    require(len(cmd)<512,'cmdline overflow')
+    return blob[:64]+cmd.ljust(512,b'\0')+blob[576:]
+
+def active(v,ds,where):
+    slots=[s for s in 'ab' if ds[where['boot_'+s]].attrs('boot_'+s)&v['ACTIVE']]
+    require(len(slots)==1,'ambiguous active slot')
+    return slots[0]
+
+def switch_plan(v,ds,where,target):
+    # Model exactly the patched qbootctl -s, including both GPT copies.
+    current=active(v,ds,where)
+    require(target in ('a','b') and current!=target,'refusing active slot')
+    tables={d:bytearray(g.arr) for d,g in ds.items()}
+    for base in v['MATCHED']:
+        old,new=base+'_'+current,base+'_'+target
+        if old not in where and new not in where:
+            require(base not in ('boot','dtbo'),'missing required pair');continue
+        require(old in where and new in where and where[old]==where[new],'split pair')
+        d=where[old];g=ds[d];table=tables[d];i,j=g.names[old],g.names[new]
+        a,b=g.attrs(old),g.attrs(new)
+        require(a&v['ACTIVE'] and a&v['SUCCESS'] and not a&v['BAD'] and not b&(v['ACTIVE']|v['BAD']),'unsafe pair: '+base)
+        table[i:i+16],table[j:j+16]=table[j:j+16],table[i:i+16]
+        table[i+54]&=~4;table[j+54]=15
+    return {d:replace(g,arr=bytes(tables[d])).expected([]) for d,g in ds.items()}
+
+def check_lun(v,slot):
+    for s,n in [('a',1),('b',2)]:
+        _,dev,_,_=v['partition']('xbl_'+s)
+        field=Path('/sys/class/block')/dev.name/'device/unit_descriptor/boot_lun_id'
+        require(int(field.read_text(),0)==n,'unexpected XBL boot LUN')
+    controller=Path('/sys/bus/platform/devices/1d84000.ufshc')
+    require(int((controller/'attributes/boot_lun_enabled').read_text(),0)=={'a':1,'b':2}[slot],'UFS selector mismatch')
+    require((controller/'clkscale_enable').read_text().strip()=='0','UFS scaling enabled')
+    require(Path('/dev/bsg/ufs-bsg0').is_char_device(),'missing UFS BSG')
+
+def slot_image(m,v,s):
+    pair=m['boot_device'](s)
+    require(pair[0]==v['partition']('boot_'+s)[0],'device mismatch')
+    with m['block'](pair,slot=s) as fd: return m['read_medium'](fd)
+
+def health(m,v,slot,record,media):
+    cmd=v['text']('/proc/cmdline');args=cmd.split()
+    require(os.uname().release==record['abi'] and m['sha'](media)==record['hash'],'running ABI or boot partition mismatch')
+    expected=media[64:576].rstrip(b'\0').decode('ascii').split()
+    require([a for a in args if a.startswith('spacewar.')]==[a for a in expected if a.startswith('spacewar.')] and
+            [a for a in args if 'spacewar.trial' in a]==['spacewar.trial='+record['tag']] and
+            'spacewar.recovery=r3' in args and 'spacewar.mode=internal' in args,'wrong trial')
+    require(not any('slot_suffix' in x for x in args) or v['cmdline_ok'](cmd,slot),'conflicting slot')
+    require(set(v['platform_values']('slot_suffix'))<={'_'+slot},'conflicting bootconfig')
+    require(all(v['text'](node/'state').strip()=='not attached' for node in Path('/sys/class/udc').iterdir()),'USB attached')
+    return v['check_system'](cmd,True)
+
+def outcome(state,slot):
+    if state['phase']=='good':
+        require(slot==state['good']['slot'],'unexpected boot');return 'update'
+    require(state['phase']=='pending','interrupted transaction: no automatic write')
+    if slot==state['good']['slot']:return 'fallback'
+    require(slot==state['next']['slot'],'unexpected pending slot');return 'confirm'
+
+def firmware(m,kit=KIT,root=Path('/')):
+    # No owner binaries in APT. Compare installed files with the two build locks.
+    from hashlib import sha1
+    for row in m['regular'](kit/'firmware-tree.lock').decode().splitlines():
+        gid,size,name=row.split(' ',2)
+        if name.startswith('lib/'):
+            name='usr/'+name.replace('firmware/postmarketos/','firmware/updates/')
+        data=m['regular'](root/name,int(size))
+        require(len(data)==int(size) and sha1(f'blob {size}\0'.encode()+data).hexdigest()==gid,'local firmware mismatch: '+name)
+    for row in m['regular'](kit/'firmware-debian.lock').decode().splitlines():
+        pkg,digest,name=row.split(' ',2)
+        if name.startswith('usr/lib/firmware/'):
+            name=name.replace('firmware/','firmware/updates/',1)
+        else:name='usr/share/doc/spacewar-firmware-local/'+pkg+'.copyright'
+        require(m['sha'](m['regular'](root/name))==digest,'Debian firmware mismatch: '+name)
+
+
+def transaction(m,v,candidate=None):
+    journal=STATE/'updates';path=journal/'state.json'; m['ensure_state_dir'](journal)
+    store=lambda record:m['store'](journal,record)
+    inventory=lambda:v['inventory']((*v['MATCHED'],'vendor_boot'))
+    ds,where=inventory();slot=active(v,ds,where);peer='b' if slot=='a' else 'a'
+    tag=m['regular'](STATE/'tag').decode('ascii')
+    media=slot_image(m,v,slot)
+    if not path.exists():
+        require(slot=='a' and m['regular'](STATE/'attempt')==m['regular'](STATE/'confirmed'),'unconfirmed migration')
+        seed=m['regular'](STATE/'seed.img')
+        require(m['sha'](seed)==v['R3_SHA'] and media.startswith(stamp(seed,tag)),'invalid seed')
+        pin=m['regular'](STATE/'baseline').decode()
+        require(v['baseline'](ds,where,roles=json.loads(m['regular'](STATE/'roles.json')))==pin,'fallback changed')
+        good=dict(slot='a',tag=tag,abi='7.2.9-spacewar49972059687',hash=m['sha'](media))
+        state=dict(phase='good',good=good,reserve=m['sha'](slot_image(m,v,'b')))
+    else:state=json.loads(m['regular'](path))
+    v['verify_roles'](ds,where,json.loads(m['regular'](STATE/'roles.json')))
+    action=outcome(state,slot)
+    if action=='fallback':
+        health(m,v,slot,state['good'],media);check_lun(v,slot)
+        require(ds[where['boot_'+slot]].attrs('boot_'+slot)&v['SUCCESS'],'unconfirmed fallback')
+        store(dict(state,phase='rolled-back'));return
+    current=state['good'] if action=='update' else state['next']
+    h=health(m,v,slot,current,media);check_lun(v,slot)
+    other=slot_image(m,v,peer)
+    require(m['sha'](other)==(state['reserve'] if action=='update' else state['good']['hash']),'peer changed')
+    binary=v['pinned_binary']()
+    require(v['read_regular'](v['PKG']/'qbootctl.patch.sha256').decode().strip()==v['DURABILITY_PATCH_SHA256'],'old qbootctl')
+    def unchanged():
+        now,names=inventory()
+        require(names==where and now==ds and v['pinned_binary']()==binary and health(m,v,slot,current,media)==h,'state changed')
+    if action=='confirm' or candidate:firmware(m)
+    if action=='confirm':
+        edits={d:[] for d in ds}
+        for name,d in where.items():
+            if name.startswith('vendor_boot_'):continue
+            flags=ds[d].attrs(name)
+            require(not flags&v['BAD'],'unbootable')
+            if name.endswith('_'+slot):
+                require(flags&v['ACTIVE'] and not flags&v['SUCCESS'],'not pending');edits[d].append(name)
+            else:require(flags&v['SUCCESS'] and not flags&v['ACTIVE'],'fallback unsafe')
+        expected={d:g.expected(edits[d]) for d,g in ds.items()}
+        time.sleep(10);unchanged();store(dict(state,phase='confirming'))
+        v['verify_operation'](binary,expected,slot=slot)
+        store(dict(phase='good',good=current,reserve=state['good']['hash']));return
+    if not candidate:return
+    m['power']()
+    abi,image=candidate
+    if abi==current['abi']:return
+    require(subprocess.run(['/usr/bin/dpkg','--compare-versions',abi,'gt',current['abi']]).returncode==0,'downgrade')
+    expected=switch_plan(v,ds,where,peer)
+    tag=os.urandom(16).hex();new=stamp(image,tag)
+    require(len(new)<=m['LIMIT'] and len(new)%4096==0,'image size')
+    new=new.ljust(m['LIMIT'],b'\0');target=dict(abi=abi,tag=tag,slot=peer,hash=m['sha'](new))
+    pair=m['boot_device'](peer);unchanged()
+    require(pair[0]==v['partition']('boot_'+peer)[0] and pair[1]!=m['boot_device'](slot)[1],'target changed')
+    store(dict(state,phase='writing',next=target))
+    with m['block'](pair,writing=True,slot=peer) as fd:
+        require(m['read_medium'](fd)==other,'target changed')
+        try:
+            m['write_medium'](fd,new);require(m['read_medium'](fd)==new,'readback')
+        except BaseException:
+            m['write_medium'](fd,other);require(m['read_medium'](fd)==other,'restore failed')
+            store(state);raise
+    unchanged();check_lun(v,slot);m['power']()
+    require(slot_image(m,v,peer)==new and slot_image(m,v,slot)==media,'media changed before switch')
+    store(dict(state,phase='switching',next=target))
+    v['run']([str(binary),'-s',peer],timeout=90)
+    check_lun(v,peer)
+    for d,(headers,arr) in expected.items():
+        g=v['disk'](d);require(g.headers==headers and g.arr==arr,'unexpected GPT after switch')
+    store(dict(state,phase='pending',next=target,source_boot=h[0]))
+
+
+def main():
+    m=runpy.run_path('/usr/sbin/spacewar-boot')
+    v=runpy.run_path('/usr/sbin/spacewar-confirm-boot')
+    v.update(runpy.run_path(str(KIT/'trial-r3.py'),init_globals=v))
+    require(os.geteuid()==0 and os.uname().machine=='aarch64','native ARM64 only')
+    m['ensure_state_dir'](STATE)
+    require(m['regular'](STATE/'enable-ab')==m['regular'](STATE/'tag'),'unarmed A/B')
+    with m['exclusive']():
+        path=STATE/'updates/state.json'
+        if not path.exists() and m['regular'](STATE/'confirmed').decode()==v['text']('/proc/sys/kernel/random/boot_id').strip():return
+        if path.exists():
+            state=json.loads(m['regular'](path))
+            if state['phase']!='good':
+                # Never let a timer in the old session confirm a future boot.
+                if state['phase']=='pending' and state['next']['tag'] not in v['text']('/proc/cmdline'):
+                    if v['text']('/proc/sys/kernel/random/boot_id').strip()==state.get('source_boot'):return
+                transaction(m,v);return
+        current=m['valid'](m['regular'](m['CURRENT']).decode().strip())
+        if current==os.uname().release:return
+        r=runpy.run_path(str(KIT/'r3.py'))
+        kit=runpy.run_path(str(KIT/'bootimg.py'))
+        from contextlib import nullcontext
+        candidate=r['stage'](dict(m,exclusive=nullcontext),kit,m['regular'](STATE/'seed.img'),v['R3_SHA'],STATE/'staged')
+        transaction(m,v,candidate)
+
+if __name__=='__main__':main()

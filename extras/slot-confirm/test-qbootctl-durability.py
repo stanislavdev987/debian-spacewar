@@ -38,15 +38,17 @@ def build(source,files,dest):
     subprocess.run(cmd,check=True,capture_output=True,text=True)
     return dest/"qbootctl"
 
-def run(base,patched,attrs=None,sec=S,kind="",lun="",n=0,deny=""):
+def run(base,patched,attrs=None,sec=S,kind="",lun="",n=0,deny="",slot="b",suffix=True):
     f=base/"disks";f.mkdir()
     data=A if attrs is None else attrs
     F.make_layout(f,sec,data)
+    if slot=="a": (f/"cmdline").write_text("console=none androidboot.slot_suffix=_a ro\n")
+    if not suffix:(f/"cmdline").write_text("spacewar.mode=internal spacewar.recovery=r3 spacewar.trial="+"a"*32+"\n")
     binary=build(PATCHED if patched else ORIG,f,base/"build")
     env={"FIXTURE_ROOT":str(f),"FIXTURE_SECTOR":str(sec),"FIXTURE_DENY":deny,
          "DURABILITY_FAULT":kind,"DURABILITY_DISK":lun,"DURABILITY_CALL":str(n),
          "PATH":"/usr/bin:/bin","LC_ALL":"C"}
-    p=subprocess.run([str(binary),"-m","b"],capture_output=True,text=True,timeout=10,env=env)
+    p=subprocess.run([str(binary),"-m",slot],capture_output=True,text=True,timeout=10,env=env)
     return f,p
 
 class Durability(unittest.TestCase):
@@ -61,11 +63,66 @@ class Durability(unittest.TestCase):
         self.assertNotEqual(p.returncode,0,p)
         self.assertNotIn("Marked boot successful",p.stdout)
 
+    def test_b_role_guid(self):
+        import zlib,struct
+        from unittest.mock import patch
+        t=self.box(); d=t/'d'; d.mkdir()
+        pairs=['boot','dtbo','abl','modem','tz']
+        attrs={n+'_'+s:F.SUCCESS|(F.SLOT_ACTIVE if s=='a' else 0) for n in pairs for s in 'ab'}
+        with patch.dict(F.BASICS,sda=F.BASICS['sda']+('dtbo_a','dtbo_b')):
+            F.make_layout(d,4096,attrs)
+        (d/'cmdline').write_text('androidboot.slot_suffix=_a ro\n')
+        data=bytearray((d/'sda').read_bytes())
+        def crc(raw):return struct.pack('<I',zlib.crc32(raw))
+        offsets=((4096,8192),(len(data)-4096,len(data)-8192))
+        for h,v in offsets:
+            data[v:v+16]=F.guid('active');data[v+128:v+144]=F.guid('inactive')
+            data[h+88:h+92]=crc(data[v:v+4096]);data[h+16:h+20]=bytes(4)
+            data[h+16:h+20]=crc(data[h:h+92])
+        (d/'sda').write_bytes(data)
+        src=t/'c';src.mkdir()
+        for p in PATCHED.iterdir():
+            if p.suffix in ('.c','.h'):
+                (src/p.name).write_text(p.read_text().replace('/dev/disk/by-partlabel/',str(d/'labels')+'/'))
+        # Never open the real BSG device in the fixture.
+        (src/'ufs-bsg.c').write_text('#include <stdint.h>\nint ufs_bsg_dev_open(void){return 0;} int32_t set_boot_lun(uint8_t id){return id==2?0:-1;}')
+        exe=build(src,d,t/'obj')
+        r=F.invoke(exe,d,4096,'-s','b')
+        self.assertEqual(r.returncode,0,r)
+        after=(d/'sda').read_bytes()
+        for h,v in offsets:
+            self.assertEqual(after[v:v+16],F.guid('inactive'))
+            self.assertEqual(after[v+128:v+144],F.guid('active'))
+            self.assertEqual(after[h+88:h+92],crc(after[v:v+4096]))
+            self.assertEqual(after[v+16:v+48],data[v+16:v+48])
+            self.assertEqual(after[v+144:v+176],data[v+144:v+176])
+
     def test_exact_success_bytes_512_and_4096(self):
         for size in (512,4096):
             f,p=run(self.box(),True,sec=size)
             self.assertEqual(p.returncode,0,p)
             F.verified_same(f,size,F.changed(A,F.LISTED))
+
+    def test_a_confirmation_preserves_b(self):
+        attrs={**dict.fromkeys(F.LISTED,F.SUCCESS),"boot_a":F.SLOT_ACTIVE}
+        for size in (512,4096):
+            f,p=run(self.box(),True,attrs,sec=size,slot="a")
+            self.assertEqual(p.returncode,0,p)
+            F.verified_same(f,size,F.changed(attrs,{n[:-1]+"a" for n in F.LISTED}))
+
+    def test_explicit_a_without_suffix(self):
+        attrs={**dict.fromkeys(F.LISTED,F.SUCCESS),"boot_a":F.SLOT_ACTIVE}
+        for size in (512,4096):
+            f,p=run(self.box(),True,attrs,sec=size,slot="a",suffix=False)
+            self.assertEqual(p.returncode,0,p)
+            F.verified_same(f,size,F.changed(attrs,{n[:-1]+"a" for n in F.LISTED}))
+
+    def test_b_confirmation_preserves_failed_a(self):
+        attrs={**A,"boot_a":F.UNBOOTABLE}
+        for size in (512,4096):
+            f,p=run(self.box(),True,attrs,sec=size)
+            self.assertEqual(p.returncode,0,p)
+            F.verified_same(f,size,F.changed(attrs,F.LISTED))
 
     def test_upstream_false_success_late_fsync(self):
         f,p=run(self.box(),False,kind="fsync",lun="sde",n=5)

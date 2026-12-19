@@ -9,7 +9,7 @@ import stat
 import sys
 from pathlib import Path
 from host import (Tools, HostError, add_options, adb_word, classify, fastboot_value,
-                  serial_rows, USB_PATH)
+                  lines, serial_rows, USB_PATH)
 
 ADB_PROPS = (
     'ro.product.device', 'ro.product.vendor.device', 'ro.product.model',
@@ -55,21 +55,34 @@ def adb_report(tools):
     return d, 'continue-read-only' if 'spacewar' in (d['ro.product.vendor.device'], d['ro.product.device']) else 'identity-unconfirmed'
 
 
-def fastboot_report(tools):
+def fastboot_report(tools, *, recovery=False, expected_serial=None):
     devices = serial_rows(tools.call('fastboot','devices'),adb=False)
     if len(devices)!=1:
         raise HostError('Нужно ровно одно подключение Fastboot по USB')
     serial = devices[0][0]
+    if expected_serial is not None and serial != expected_serial:
+        raise HostError('Подключён другой телефон')
+
+    unsupported = set()
 
     def get(key):
         reply = tools.call('fastboot','-s',serial,'getvar',key)
         try:
-            return fastboot_value(reply,key,optional=True) or ''
+            value = fastboot_value(reply,key,optional=True)
+            # Spacewar ABL: only a clean missing-variable reply permits size evidence.
+            if recovery and value is None and key in ('has-slot:dtbo','has-slot:vendor_boot'):
+                rows = [r for r in lines(reply) if not r.startswith('Finished.')]
+                if len(rows)==1 and re.fullmatch(r"getvar:" + re.escape(key) +
+                        r"\s+FAILED \(remote: 'GetVar Variable Not found'\)", rows[0], re.I):
+                    unsupported.add(key)
+            return value or ''
         except HostError:
             if classify(reply) in ('не предоставлен доступ к USB','устройство не найдено'):
                 raise
             return ''
     vals = {k: get(k) for k in FB_KEYS}
+    if recovery:
+        vals['slot-retry-count:a'] = get('slot-retry-count:a')
     data = {
         'is_userspace': enum(vals['is-userspace'], ('yes', 'no')),
         'product': match_model(vals['product']),
@@ -90,7 +103,35 @@ def fastboot_report(tools):
     verdict = 'continue-read-only' if (data['product'] in ('spacewar','a063') and data['is_userspace']=='no'
                                       and data['slot_count']=='2' and data['current_slot'] in ('a','b')
                                       and data['unlocked_hint']=='yes') else 'identity-or-bootloader-unconfirmed'
-    return data, verdict
+    if not recovery:
+        return data, verdict
+    if serial_rows(tools.call('fastboot','devices'),adb=False) != devices:
+        raise HostError('Изменилось подключение Fastboot')
+    for key in ('current-slot','slot-successful:b','slot-unbootable:b','snapshot-update-status',
+                'slot-successful:a','slot-unbootable:a','slot-retry-count:a'):
+        if get(key) != vals[key]:
+            raise HostError('Состояние загрузчика изменилось: ' + key)
+    retries = vals['slot-retry-count:a']
+    data['a_retries'] = int(retries) if re.fullmatch(r'[0-9]{1,2}', retries) else 'unknown'
+    # ponytail: ABL flags only. Image integrity needs a separate trusted backup.
+    sizes = {'boot':96, 'vendor_boot':96, 'dtbo':24}
+    if (verdict != 'continue-read-only' or data['snapshot_update_status'] != 'none'
+            or data['boot_slots']['b']['unbootable'] != 'no'
+            or any(data['has_slot'][part] != 'yes' and 'has-slot:'+part not in unsupported
+                   for part in sizes)
+            or any(data['partition_sizes_bytes'][part+'_'+slot] != (mib << 20)
+                   for part,mib in sizes.items() for slot in 'ab')):
+        return data, 'b-fallback-unconfirmed'
+    if data['boot_slots']['b']['successful'] != 'yes':
+        if (data['current_slot']=='b' and data['boot_slots']['b']['successful']=='no'
+                and data['boot_slots']['a']['successful']=='no'):
+            return data, 'b-active-not-confirmed'
+        return data, 'b-fallback-unconfirmed'
+    if data['current_slot'] == 'b':
+        return data, 'b-already-active'
+    if data['boot_slots']['a'] != {'successful':'no','unbootable':'no'} or data['a_retries'] == 'unknown':
+        return data, 'a-trial-unconfirmed'
+    return data, 'a-retries-exhausted' if not data['a_retries'] else 'a-trial-pending'
 
 
 def usb_report(tools, requested):
@@ -119,7 +160,7 @@ def write_report(dest, data):
 
 def main():
     p = argparse.ArgumentParser(description=__doc__)
-    p.add_argument('transport', choices=('adb','fastboot','usb'))
+    p.add_argument('transport', choices=('adb','fastboot','usb','recovery-b'))
     p.add_argument('--log', type=Path, help='Новый локальный JSON; не кладите в /sdcard')
     p.add_argument('--request-usb-permission', metavar='USB_PATH',
                    help='Только с usb: запросить штатное USB-разрешение Android на хосте')
@@ -131,6 +172,8 @@ def main():
     try:
         if args.transport=='usb':
             data,outcome = usb_report(tools,args.request_usb_permission)
+        elif args.transport=='recovery-b':
+            data,outcome = fastboot_report(tools,recovery=True)
         else:
             data,outcome = (adb_report if args.transport=='adb' else fastboot_report)(tools)
         print(write_report(args.log, {'host':tools.mode,'transport':args.transport,
@@ -139,7 +182,7 @@ def main():
         p.exit(2,str(e)+'\n')
     except OSError:
         p.exit(2,'Ошибка USB-инструмента или создания приватного файла JSON (0600)\n')
-    return 0 if outcome in ('continue-read-only','usb-inventory') else 2
+    return 0 if outcome in ('continue-read-only','usb-inventory','b-already-active') else 2
 
 
 if __name__ == '__main__':

@@ -344,24 +344,25 @@ def adopt_repair():
         print('Исправленный B зарегистрирован для последующего подписанного обновления. Раздел не менялся.')
 
 
-def boot_device():
-    """Use kernel identity and device numbers, not by-name symlinks or caller input."""
+def boot_device(slot="b"):
+    need(slot in ("a","b"),"invalid boot slot")
+    label="PARTNAME=boot_"+slot
     matches = []
     for p in Path('/sys/class/block').iterdir():
         if not (p/'partition').is_file():
             continue
         labels = [x for x in (p/'uevent').read_text().splitlines() if x.startswith('PARTNAME=')]
-        if 'PARTNAME=boot_b' in labels:
-            need(labels == ['PARTNAME=boot_b'], 'Неоднозначный PARTNAME')
+        if label in labels:
+            need(labels == [label], 'Неоднозначный PARTNAME')
             matches.append(p)
-    need(len(matches) == 1, 'Нужен единственный boot_b')
+    need(len(matches) == 1, 'Нужен единственный раздел '+label)
     p = matches[0]
     path = p.resolve(strict=True)
     need(re.fullmatch(r'sd[a-z]+[1-9][0-9]*', p.name) and
          any(re.fullmatch(r'0*1d84000\.(ufshc|ufs)', s) for s in path.parts) and
          not any(s.startswith('usb') for s in path.parts), 'Это не UFS Spacewar')
     need(int((p/'size').read_text()) * 512 == LIMIT and int((p/'ro').read_text()) == 0
-         and not list((p/'holders').iterdir()), 'Размер или состояние boot_b')
+         and not list((p/'holders').iterdir()), 'Размер или состояние '+label)
     number = os.makedev(*map(int, (p/'dev').read_text().split(':')))
     dev = Path('/dev')/p.name
     st = dev.lstat()
@@ -418,13 +419,13 @@ def replace(fd, source, dest):
 
 
 @contextlib.contextmanager
-def block(pair, writing=False):
+def block(pair, writing=False, *, slot="b"):
     dev, number = pair
     flags = os.O_NOFOLLOW | os.O_CLOEXEC | os.O_DIRECT | os.O_EXCL
     fd = os.open(dev, flags | (os.O_RDWR | os.O_DSYNC if writing else os.O_RDONLY))
     try:
         st = os.fstat(fd)
-        need(stat.S_ISBLK(st.st_mode) and st.st_rdev == number and boot_device() == pair,
+        need(stat.S_ISBLK(st.st_mode) and st.st_rdev == number and boot_device(slot) == pair,
              'Устройство изменилось')
         size, = struct.unpack('Q', fcntl.ioctl(fd, 0x80081272, bytes(8)))  # BLKGETSIZE64
         need(size == LIMIT, 'Неверный размер boot_b')

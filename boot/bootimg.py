@@ -86,7 +86,7 @@ def modules(kernel, usb_adsp=False):
                 visit(names[name])
     return tree.name, result
 
-def initrd(mode, box, mods, adsp=None):
+def initrd(mode, box, mods, adsp=None, *, recovery=None, auto_fsck=False, root_uuid=None):
     buf=bytearray()
     counter=0
     def add(name,mode,contents=b'',dev=(0,0)):
@@ -107,7 +107,24 @@ def initrd(mode, box, mods, adsp=None):
     add('bin/busybox',stat.S_IFREG|0o755,box)
     for name in 'sh mount umount insmod grep uname tr readlink cat sleep ls dd hexdump poweroff switch_root'.split():
         add('bin/'+name,stat.S_IFLNK|0o777,b'busybox')
-    add('init',stat.S_IFREG|0o755,(HERE/'init').read_bytes())
+    init=(HERE/'init').read_bytes()
+    require(not auto_fsck or recovery is not None,'Automatic fsck needs recovery tools')
+    if recovery is not None:
+        anchor=b'done </modules\n'
+        require(mode=='internal' and init.count(anchor)==1, 'Unsupported recovery layout')
+        menu,fsck=recovery
+        for path,data in [('bin/menu',menu),('bin/e2fsck',fsck)]:
+            arm64_static(data)
+            add(path,stat.S_IFREG|0o755,data)
+        require(isinstance(root_uuid,bytes) and re.fullmatch(b'[a-f0-9]{32}',root_uuid),'missing root UUID')
+        recovery_sh=(HERE/'recovery/recovery.sh').read_bytes().replace(b'@ROOT_UUID@',root_uuid)
+        recovery_sh=(b'auto_fsck=1\n' if auto_fsck else b'auto_fsck=0\n')+recovery_sh
+        if auto_fsck:
+            require(b'SPACEWAR R3' in menu and init.count(b'echo "Checking $node"')==1,'Missing R3 warning or root guard')
+            init=init.replace(b'No automatic repair.',b'Check recovery output.')
+            init=init.replace(b'echo "Checking $node"',b'[ "$node" = "$checked_node" ] || stop root-changed')
+        init=init.replace(anchor,anchor+recovery_sh+b'\n')
+    add('init',stat.S_IFREG|0o755,init)
     add('mode',stat.S_IFREG|0o444,mode.encode()+b'\n')
     names=[]
     for i, data in enumerate(mods.values()):

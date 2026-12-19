@@ -1,0 +1,6 @@
+[Unit]
+Description=Prepare Spacewar R3 candidates after APT upgrades
+ConditionPathExists=/var/lib/spacewar-r3/seed.img
+[Timer]
+OnBootSec=90s
+OnUnitInactiveSec=10min

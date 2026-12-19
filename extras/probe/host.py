@@ -67,7 +67,7 @@ def adb_word(reply, pattern=r'[a-zA-Z0-9_.-]{1,128}'):
 
 
 def fastboot_value(reply, key, *, optional=False):
-    if reply.code or any(re.match(r'(?i)^(?:FAILED\b|fastboot: error:)',s) for s in lines(reply)):
+    if reply.code or any(re.match(r'(?i)^(?:(?:getvar:\S+\s+)?FAILED\b|fastboot: error:)',s) for s in lines(reply)):
         if optional and any(re.search(r'(?i)unknown variable|variable not found|not supported|variable not available|not implemented',s)
                             for s in lines(reply)):
             return None

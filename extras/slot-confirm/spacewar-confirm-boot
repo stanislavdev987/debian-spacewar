@@ -1,5 +1,5 @@
 #!/usr/bin/python3 -I
-"""Manually confirm a healthy native Debian B boot through pinned qbootctl."""
+"""Manually confirm a healthy native Debian boot through pinned qbootctl."""
 import argparse
 from dataclasses import dataclass
 import fcntl
@@ -19,7 +19,7 @@ MATCHED = ("abl","aop","apdp","cmnlib","cmnlib64","devcfg","dtbo","hyp","keymast
            "vendor","modem","system_ext","product")
 L=Path("/dev/disk/by-partlabel")
 PKG=Path("/usr/lib/spacewar-bootctrl")
-DURABILITY_PATCH_SHA256="15986cc6925f2f5a9d179384631fe2e9d89520fd564538c918ec43dfa2ad67ce"
+DURABILITY_PATCH_SHA256="cbebceb265cf2c2c039bd9cd297350e7aa8daf740fb509c735783bc5b0a1c2c7"
 ACTIVE=1<<50
 SUCCESS=1<<54
 BAD=1<<55
@@ -45,13 +45,13 @@ def read_regular(p,maxlen=4096):
         must(len(z)<=maxlen,f"file too long: {p}")
         return z
 
-def cmdline_ok(s):
+def cmdline_ok(s,slot="b"):
     # qbootctl 0.2.2 searches this substring and needs a literal trailing
     # space. Accept only the unambiguous exact ABL suffix with that delimiter.
     xs=[t for t in s.split() if "slot_suffix" in t]
-    return (len(s)<4096 and xs==["androidboot.slot_suffix=_b"]
-            and re.search(r"(?:\A| )androidboot\.slot_suffix=_b ",s) is not None
-            and s.split().count("spacewar.mode=internal")==1)
+    return (slot in ("a","b") and len(s)<4096 and xs==[f"androidboot.slot_suffix=_{slot}"]
+            and re.search(rf"(?:\A| )androidboot\.slot_suffix=_{slot} ",s) is not None
+            and [x for x in s.split() if x.startswith("spacewar.mode=")]==["spacewar.mode=internal"])
 
 def proc_properties(p):
     rows={}
@@ -86,12 +86,37 @@ def partition(name):
 def run(argv,timeout=10):
     return subprocess.run(argv,check=True,text=True,capture_output=True,timeout=timeout,env=CLEAN).stdout
 
-def health(require_gnome=True):
+def check_root_mount(line):
+    fields=line.split()
+    must(len(fields)==2 and fields[0]=="ext4","expected one ext4 root mount")
+    options=set(fields[1].split(","))
+    must("rw" in options and not options.intersection({"ro","emergency_ro"}),
+         "root is not a healthy writable ext4 mount")
+
+def bound_profile(cmd,tag):
+    must(isinstance(tag,str) and re.fullmatch('[0-9a-f]{32}',tag),'bad R3 trial ID')
+    args=cmd.split()
+    must(len(cmd)<4096 and [x for x in args if x.startswith('spacewar.mode=')]==['spacewar.mode=internal']
+         and [x for x in args if x.startswith(('spacewar.recovery=','spacewar.image='))]==['spacewar.recovery=r3']
+         and [x for x in args if 'spacewar.trial' in x]==['spacewar.trial='+tag], 'not this R3 installation')
+    must(not any('slot_suffix' in x for x in args) or cmdline_ok(cmd,'a'),'conflicting ABL slot')
+
+def health(require_gnome=True, *, slot="b",tag=None):
+    cmd=text("/proc/cmdline")
+    if tag is not None:
+        must(slot=='a','trial ID cannot authorize B')
+        bound_profile(cmd,tag)
+    else:
+        must(cmdline_ok(cmd,slot),f"cannot verify unambiguous ABL slot _{slot} and internal profile")
+    if slot=="b":
+        must(not any(x.startswith(("spacewar.recovery=","spacewar.image=")) for x in cmd.split()),
+             "temporary or trial profile cannot confirm stock B")
+    return check_system(cmd,require_gnome)
+
+def check_system(cmd,require_gnome):
     must(os.geteuid()==0,"run as Debian administrator")
     tree=Path("/proc/device-tree/compatible").read_bytes()
     must(b"nothing,spacewar" in tree.split(b"\0"),"not Nothing Phone (1) / Spacewar")
-    cmd=text("/proc/cmdline")
-    must(cmdline_ok(cmd),"cannot verify unambiguous ABL slot _b and internal profile")
     must(read_regular("/etc/spacewar-release").splitlines()==[b"SPACEDEB13"],"not the prepared Spacewar system")
     version=os.uname().release
     must(re.fullmatch(r"\d+\.\d+\.\d+-spacewar\d+",version) and
@@ -101,9 +126,10 @@ def health(require_gnome=True):
     user,_,_,_=partition("userdata")
     st=user.stat()
     must(st.st_rdev==os.stat("/").st_dev,"root is not exactly internal userdata")
-    mounted=run(["/usr/bin/findmnt","-n","-o","FSTYPE,OPTIONS","/"]).split()
-    must(len(mounted)==2 and mounted[0]=="ext4" and "rw" in mounted[1].split(","),
-         "root is not a healthy writable ext4 mount")
+    if 'spacewar.recovery=r3' in cmd.split():
+        must(text(Path('/sys/fs/ext4')/user.name/'errors_count').strip()=='0','ext4 errors on running root')
+        must(text('/sys/bus/platform/devices/1d84000.ufshc/clkscale_enable').strip()=='0','unsafe UFS clock')
+    check_root_mount(run(["/usr/bin/findmnt","-n","-o","FSTYPE,OPTIONS","/"]))
     props=run(["/usr/sbin/blkid","-p","-s","LABEL","-s","TYPE","-o","export",str(user)]).splitlines()
     must("LABEL=SPACEDEB13" in props and "TYPE=ext4" in props,"root label or filesystem mismatch")
     boot=text("/proc/sys/kernel/random/boot_id").strip()
@@ -217,23 +243,25 @@ def disk(p):
         return snapshot(lambda off,n:os.pread(fd,n,off),sector,size//sector)
     finally: os.close(fd)
 
-def slot_gates(a,b,paired_b):
-    must(a&SUCCESS and not a&(ACTIVE|BAD),"stock A is not healthy/inactive")
+def slot_gates(a,b,paired_b,*,returned=False):
+    if returned:
+        must(not a&(ACTIVE|SUCCESS),"expected an inactive, unconfirmed trial A")
+    else:
+        must(a&SUCCESS and not a&(ACTIVE|BAD),"stock A is not healthy/inactive")
     must(b&ACTIVE and not b&BAD,"B is not active and bootable")
     must(all(not x&BAD for x in paired_b),"a B entry is marked unbootable")
 
-def success_consistency(b,paired_b):
-    must(bool(paired_b),"no matching B pairs")
+def success_consistency(b,paired_b,slot="b"):
+    must(bool(paired_b),f"no matching {slot.upper()} pairs")
     must(all(bool(x&SUCCESS)==bool(b&SUCCESS) for x in paired_b),
-         "inconsistent B success attributes; refuse repair or automatic retry")
+         f"inconsistent {slot.upper()} success attributes; refuse repair or automatic retry")
 
-def plan(require_gnome=True):
-    boot, session=health(require_gnome=require_gnome)
+def inventory(bases):
     configured={x.name for x in L.iterdir() if x.name.startswith("boot_")}
     must(configured<={"boot_a","boot_b","boot_aging"} and {"boot_a","boot_b"}<=configured,
          "unexpected boot slot listing")
-    ds={}; where={}; edits={}
-    for base in MATCHED:
+    ds={}; where={}
+    for base in bases:
         a,b=f"{base}_a",f"{base}_b"
         pa,pb=os.path.lexists(L/a),os.path.lexists(L/b)
         must(pa==pb,f"incomplete GPT pair {base}")
@@ -248,21 +276,283 @@ def plan(require_gnome=True):
             must(fst*g.sec==start*512 and (lst-fst+1)*g.sec==size*512,
                  f"kernel/GPT partition range differs: {item}")
             where[item]=d
-        edits.setdefault(where[b],[]).append(b)
     must("boot_a" in where and "boot_b" in where,"missing boot slots")
+    return ds,where
+
+BOOT_MIB={"boot":96,"dtbo":24,"vendor_boot":96}
+
+def audit_ab():
+    cmd=text("/proc/cmdline")
+    slots=[s for s in ("a","b") if cmdline_ok(cmd,s)]
+    must(len(slots)==1,"ambiguous ABL slot or mode")
+    slot=slots[0]
+    health(require_gnome=False,slot=slot)
+    ds,where=inventory((*MATCHED,"vendor_boot"))
+    # ponytail: compare boot only (both vendor_boot flags can be active); verify images separately before switching.
+    flags={}
+    for base,mib in BOOT_MIB.items():
+        for suffix in ("a","b"):
+            name=f"{base}_{suffix}"
+            must(name in where,f"missing {name}")
+            g=ds[where[name]]
+            first,last=g.boundary(name)
+            must((last-first+1)*g.sec==(mib<<20),f"unexpected size: {name}")
+            flags[name]=g.attrs(name)
+    peer="b" if slot=="a" else "a"
+    current=flags["boot_"+slot]
+    must(current&ACTIVE and not flags["boot_"+peer]&ACTIVE,"ABL/GPT active slot mismatch")
+    must(not current&BAD,"current boot marked unbootable")
+    return {"running":slot,"inactive":peer,"running_successful":bool(current&SUCCESS),
+            "attributes":{k:hex(v) for k,v in flags.items()},"peer_image":"unverified"}
+
+def read_images(ds,where,slot,*,h=None,hashes=None,original=None):
+    for base,mib in BOOT_MIB.items():
+        name=base+"_"+slot
+        must(name in where,f"missing {name}")
+        g=ds[where[name]]
+        path,lun,start,size=partition(name)
+        first,last=g.boundary(name)
+        must(lun==where[name] and start*512==first*g.sec and
+             size*512==(last-first+1)*g.sec==(mib<<20),f"unexpected range: {name}")
+        pos=g.names[name]
+        if h is not None:
+            # Only canonicalize the type after verifying both sides of a role swap.
+            h.update(g.arr[pos:pos+48] if original is None else original[name])
+        digest=hashlib.sha256() if hashes is not None else None
+        fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+        try:
+            st=os.fstat(fd)
+            must(stat.S_ISBLK(st.st_mode) and sys_node(st).name==path.name,"partition changed")
+            for offset in range(0,mib<<20,1<<20):
+                chunk=os.pread(fd,1<<20,offset)
+                must(len(chunk)==1<<20,f"short read: {name}")
+                if not offset and base=="boot" and slot=="b":
+                    args=chunk[64:576].split(b"\0",1)[0].split()
+                    must(chunk[:8]==b"ANDROID!" and struct.unpack_from("<II",chunk,36)==(4096,2)
+                         and [x for x in args if x.startswith(b"spacewar.mode=")]==[b"spacewar.mode=internal"]
+                         and [x for x in args if x.startswith(b"spacewar.kver=")]==[b"spacewar.kver="+os.uname().release.encode()],
+                         "boot_b does not match running Debian profile")
+                if h is not None: h.update(chunk)
+                if digest is not None: digest.update(chunk)
+        finally:
+            os.close(fd)
+        if digest is not None: hashes[name]=digest.hexdigest()
+
+def baseline(ds,where,hashes=None,*,roles=None):
+    # ponytail: pin this device and B images, not the shared rootfs; keep backups off-device.
+    h=hashlib.sha256(os.uname().release.encode()+b"\0")
+    original=None if roles is None else verify_roles(ds,where,roles)
+    read_images(ds,where,"b",h=h,hashes=hashes,original=original)
+    if hashes is not None: read_images(ds,where,"a",hashes=hashes)
+    return h.hexdigest()
+
+# ponytail: only the pinned #10 candidates. General updates need a signed image manifest.
+A1_SIZE=13778944
+A1_SHA="e1ad5da57fe8596aa6b507ce2b87d0af74391c14a6ed9cde933e2f4a99f17d46"
+
+R1_SIZE=14913536
+R1_SHA="6b69dc3bf323832f6f0383b3328d44f738aa326c105e003cfe6ab233f9849f32"
+
+R3_SIZE=14913536
+R3_SHA="177505dc9866004d32b87e5163aa4455e82169d96708fb02123998cd9cd6fe73"
+R2_SIZE=14913536
+R2_SHA="4bd4439fd4ef60e14ebfc271fe3c47a219aa5256acb089c2c744ad154b3344d8"
+
+def backup_receipt(*,stage=False,rescue=None):
+    # GPT selects a stored boot target, not proof of the running kernel's origin.
+    cmd=text("/proc/cmdline")
+    args=cmd.split()
+    must(len(cmd)<4096 and [x for x in args if x.startswith("spacewar.mode=")]==["spacewar.mode=internal"],
+         "backup requires internal Debian")
+    markers=[x for x in args if x.startswith(('spacewar.recovery','spacewar.image','spacewar.trial','spacewar.rescue'))]
+    if rescue is None:
+        must(not markers,'boot stock Debian first')
+    else:
+        must(stage and re.fullmatch('[0-9a-f]{32}',rescue) and
+             markers==['spacewar.recovery=r3','spacewar.rescue='+rescue],'not this temporary R3 boot')
+    must([x for x in args if "slot_suffix" in x] in ([],["androidboot.slot_suffix=_b"]),
+         "conflicting slot marker; no backup receipt")
+    check_system(cmd,False)
+    ds,where=inventory(BOOT_MIB)
+    a=ds[where["boot_a"]].attrs("boot_a")
+    b=ds[where["boot_b"]].attrs("boot_b")
+    if stage:
+        must(not a&ACTIVE and b&ACTIVE and not b&BAD,"expected active B and inactive A")
+        roles=role_headers(ds,where)
+    else:
+        slot_gates(a,b,[b])
+    must(b&SUCCESS,"boot_b lacks GPT success flag")
+    hashes={}
+    pin=baseline(ds,where,hashes)
+    if stage:
+        hashes["roles"]=roles
+        hashes["r2_present"]=boot_a_digest(ds,where,R2_SIZE)==R2_SHA
+    must(all(disk(d).fingerprint()==g.fingerprint() for d,g in ds.items()),"GPT changed during backup")
+    return [pin,hashes,R2_SHA,cmdline_ok(cmd)]
+
+def check_trial_image(ds,where,tag=None):
+    args=text("/proc/cmdline").split()
+    markers=[a for a in args if a.startswith(("spacewar.image=","spacewar.recovery="))]
+    if tag is not None:
+        bound_profile(' '.join(args),tag)
+        must({'systemd.mask=hexagonrpcd.service','systemd.mask=spacewar-swap.service'}<=set(args),'missing masks')
+        length,digest=R3_SIZE,R3_SHA
+    elif markers==["spacewar.recovery=r1"]:
+        length,digest=R1_SIZE,R1_SHA
+    else:
+        must(markers in (["spacewar.image=clip10-a1"],["spacewar.recovery=r2"]) and
+             "systemd.mask=hexagonrpcd.service" in args and "systemd.mask=spacewar-swap.service" in args,
+             "unexpected or ambiguous trial profile")
+        length,digest=(R2_SIZE,R2_SHA) if markers==["spacewar.recovery=r2"] else (A1_SIZE,A1_SHA)
+    must(os.uname().release=="7.2.9-spacewar49972059687","unexpected trial ABI")
+    for base,mib in BOOT_MIB.items():
+        name=base+"_a"
+        must(name in where,f"missing {name}")
+        g=ds[where[name]]
+        first,last=g.boundary(name)
+        must((last-first+1)*g.sec==mib<<20,f"unexpected size: {name}")
+    if tag is not None:
+        must(boot_a_digest(ds,where,length,tag)==digest,'personalized R3 differs from pinned image')
+    else:
+        must(boot_a_digest(ds,where,length)==digest,"boot_a does not match trial profile")
+
+def boot_a_digest(ds,where,length,tag=None):
+    return sha(boot_a_bytes(ds,where,length,tag))
+
+def boot_a_bytes(ds,where,length,tag=None):
+    path,lun,start,size=partition("boot_a")
+    g=ds[where["boot_a"]]
+    must(lun==where["boot_a"] and start*512==g.boundary("boot_a")[0]*g.sec and
+         size*512==BOOT_MIB["boot"]<<20,"boot_a range changed")
+    fd=os.open(path,os.O_RDONLY|os.O_NOFOLLOW|os.O_CLOEXEC)
+    try:
+        st=os.fstat(fd)
+        must(stat.S_ISBLK(st.st_mode) and sys_node(st).name==path.name,"boot_a changed")
+        data=os.pread(fd,length,0)
+        must(len(data)==length,"short boot_a read")
+        if tag is not None:
+            # v2: restore ONLY the exact final trial argument and hash all R3 bytes.
+            cmd=data[64:576].rstrip(b'\0')
+            suffix=b' spacewar.trial='+tag.encode('ascii')
+            must(len(cmd)<512 and cmd.endswith(suffix),'boot_a trial ID mismatch')
+            data=data[:64]+cmd[:-len(suffix)].ljust(512,b'\0')+data[576:]
+        return data
+    finally:
+        os.close(fd)
+
+def role_headers(ds,where):
+    entries={}
+    for base in BOOT_MIB:
+        for suffix in ('_a','_b'):
+            name=base+suffix
+            must(name in where,'missing GPT entry: '+name)
+            g=ds[where[name]]
+            pos=g.names[name]
+            raw=g.arr[pos:pos+48]
+            must(len(raw)==48 and raw[:16]!=bytes(16) and raw[16:32]!=bytes(16),'invalid GPT identity: '+name)
+            entries[name]=raw.hex()
+    must(len({v[32:64] for v in entries.values()})==len(entries),'duplicate partition GUID')
+    return entries
+
+def verify_roles(ds,where,roles):
+    live=role_headers(ds,where)
+    must(isinstance(roles,dict) and roles.keys()==live.keys() and
+         all(isinstance(v,str) and re.fullmatch('[a-f0-9]{96}',v) for v in roles.values()),'invalid saved GPT roles')
+    for base in BOOT_MIB:
+        names=(base+'_a',base+'_b')
+        must(all(live[n][32:]==roles[n][32:] for n in names),'partition ID or range changed: '+base)
+        must(sorted(live[n][:32] for n in names)==sorted(roles[n][:32] for n in names),
+             'unexpected type GUID change: '+base)
+    return {n:bytes.fromhex(v) for n,v in roles.items()}
+
+def check_pair_types(ds,where):
+    # A role swap can exchange type GUIDs. Never discard them from the saved pin.
+    for base in BOOT_MIB:
+        types=[]
+        for suffix in ("_a","_b"):
+            name=base+suffix
+            must(name in where,"missing GPT entry: "+name)
+            g=ds[where[name]]
+            pos=g.names[name]
+            types.append(g.arr[pos:pos+16])
+        must(types[0]==types[1] and types[0]!=bytes(16),
+             "slot change could invalidate the B baseline: "+base)
+
+def plan(require_gnome=True,*,capture=False,returned=None,trial=None,roles=None,tag=None):
+    recovery=returned is not None
+    is_a=trial is not None
+    must(sum((capture,recovery,is_a))<=1,"incompatible confirmation modes")
+    slot="a" if is_a else "b"
+    must(roles is None or is_a,"role normalization only for a verified trial A")
+    guarded=capture or recovery or is_a
+    if tag is not None:
+        must(is_a and roles is not None,'missing trial baseline or role record')
+        boot,session=health(slot='a',tag=tag)
+    else:
+        boot,session=health(require_gnome=require_gnome or guarded,slot=slot)
+    ds,where=inventory((*MATCHED,"vendor_boot") if guarded else MATCHED)
+    edits={}
+    for name,d in where.items():
+        if name.endswith("_"+slot) and name!="vendor_boot_"+slot:
+            edits.setdefault(d,[]).append(name)
     a=ds[where["boot_a"]].attrs("boot_a"); b=ds[where["boot_b"]].attrs("boot_b")
     pairs=[ds[d].attrs(n) for d,names in edits.items() for n in names]
-    slot_gates(a,b,pairs)
-    success_consistency(b,pairs)
-    todo=[] if b&SUCCESS else sorted(n for d,names in edits.items() for n in names if not ds[d].attrs(n)&SUCCESS)
+    current=a if is_a else b
+    if is_a:
+        must(a&ACTIVE and not a&BAD and not any(v&BAD for v in pairs),"A is inactive or unbootable")
+        must(b&SUCCESS and not b&(ACTIVE|BAD),"B must be confirmed, bootable and inactive")
+        for name,d in where.items():
+            if name.endswith("_b") and name!="vendor_boot_b":
+                flags=ds[d].attrs(name)
+                must(flags&SUCCESS and not flags&BAD,"unsafe fallback entry: "+name)
+    else:
+        slot_gates(a,b,pairs,returned=recovery)
+    success_consistency(current,pairs,slot)
+    if capture:
+        must(b&SUCCESS,"only a confirmed B can be pinned")
+        check_pair_types(ds,where)
+    if guarded:
+        for d,g in ds.items():
+            for base in (*MATCHED,"vendor_boot"):
+                for suffix in ("_a","_b"):
+                    name=base+suffix
+                    must(name not in g.names or where.get(name)==d,"GPT pair missing or ambiguous: "+name)
+        pin=baseline(ds,where,roles=roles)
+        if recovery or is_a:
+            must(pin==(trial if is_a else returned),"B differs from pre-trial baseline; stop")
+        if tag is not None: check_trial_image(ds,where,tag)
+        elif is_a: check_trial_image(ds,where)
+    todo=[] if current&SUCCESS else sorted(n for d,names in edits.items() for n in names if not ds[d].attrs(n)&SUCCESS)
     envelope={"boot":boot,"session":session,"disks":sorted((str(k),v.fingerprint()) for k,v in ds.items()),
               "targets":todo}
+    if guarded: envelope["baseline"]=pin
     expected={d:g.expected(edits.get(d,[]) if todo else []) for d,g in ds.items()}
     return envelope,expected
 
+def check_saved(mode,pin,images):
+    must(mode in ("before-a","trial-a","returned-b"),"invalid audit mode")
+    if mode=="before-a":
+        state,_=plan(capture=True)
+        must(not state["targets"] and state["baseline"]==pin,"B does not match backup")
+        ds,where=inventory(BOOT_MIB)
+        live={}
+        read_images(ds,where,"a",hashes=live)
+        must(live=={k:v for k,v in images.items() if k.endswith("_a")},"A changed since backup")
+        before=dict(state["disks"])
+        must(all(before.get(str(d))==g.fingerprint()==disk(d).fingerprint() for d,g in ds.items()),
+             "partition table changed during audit")
+    elif mode=="trial-a":
+        markers=[x for x in text("/proc/cmdline").split() if x.startswith(("spacewar.image=","spacewar.recovery="))]
+        must(markers==["spacewar.recovery=r2"],"not R2")
+        state,_=plan(trial=pin)
+    else:
+        state,_=plan(returned=pin)
+    return state
+
 def pinned_binary():
     raw_patch=read_regular(PKG/"qbootctl.patch.sha256").decode("ascii").strip()
-    must(raw_patch==DURABILITY_PATCH_SHA256,"qbootctl package does not carry the checked durability patch")
+    # Stock #10 is allowed for explicit -m only, never for switching.
+    must(raw_patch in (DURABILITY_PATCH_SHA256,"15986cc6925f2f5a9d179384631fe2e9d89520fd564538c918ec43dfa2ad67ce"),"qbootctl package does not carry the checked durability patch")
     f=PKG/"qbootctl"; h=read_regular(PKG/"qbootctl.sha256").decode("ascii").strip()
     must(bool(re.fullmatch(r"[0-9a-f]{64}",h)),"invalid qbootctl manifest")
     data=read_regular(f,4<<20)
@@ -271,9 +561,10 @@ def pinned_binary():
          "qbootctl not the verified ARM64 package binary")
     return f
 
-def verify_operation(binary,expected,exec_command=run,read_disk=disk):
+def verify_operation(binary,expected,exec_command=run,read_disk=disk,*,slot="b"):
+    must(slot in ("a","b"),"unknown slot")
     try:
-        exec_command([str(binary),"-m","b"],timeout=60)
+        exec_command([str(binary),"-m",slot],timeout=60)
     except (OSError,subprocess.SubprocessError) as err:
         raise Refused("qbootctl did not finish cleanly; GPT may be partly updated, do not retry") from err
     for d,(headers,arr) in expected.items():
@@ -284,23 +575,46 @@ def verify_operation(binary,expected,exec_command=run,read_disk=disk):
             raise Refused("post-check failed after a write; do not retry, preserve current state") from err
 
 def main():
-    parser=argparse.ArgumentParser(description=__doc__)
+    parser=argparse.ArgumentParser(description=__doc__,allow_abbrev=False)
     group=parser.add_mutually_exclusive_group()
     group.add_argument("--commit",action="store_true",help="verify plan then request explicit interactive consent")
     group.add_argument("--check-successful",action="store_true",
                        help="read-only check of current B; no graphical login required")
+    group.add_argument("--audit-ab",action="store_true",
+                       help="read-only A/B inventory; does not verify images or authorize switching")
+    group.add_argument("--baseline-b",action="store_true",help="fingerprint confirmed B before any trial")
+    group.add_argument("--returned-b",metavar="SHA256",help="check B after ABL fallback; no slot switch")
+    group.add_argument("--confirm-return-b",metavar="SHA256",help="interactive B confirmation only after fallback")
+    group.add_argument("--trial-a",metavar="SHA256",help="inspect R2, R1 or clip10-a1 using the pre-trial B baseline")
+    group.add_argument("--confirm-a",metavar="SHA256",help="interactive confirmation of R2, R1 or clip10-a1 only")
     args=parser.parse_args()
-    state,expected=plan(require_gnome=not args.check_successful)
+    if args.audit_ab:
+        print(json.dumps(audit_ab(),sort_keys=True))
+        return
+    if args.baseline_b:
+        print(plan(capture=True)[0]["baseline"])
+        return
+    pin=args.returned_b if args.returned_b is not None else args.confirm_return_b
+    trial=args.trial_a if args.trial_a is not None else args.confirm_a
+    label="A" if trial is not None else "B"
+    if trial is not None:
+        must(re.fullmatch("[0-9a-f]{64}",trial),"need the pre-trial B baseline")
+        state,expected=plan(trial=trial)
+    elif pin is not None:
+        must(re.fullmatch("[0-9a-f]{64}",pin),"need the pre-trial SHA256 from a trusted copy")
+        state,expected=plan(returned=pin)
+    else:
+        state,expected=plan(require_gnome=not args.check_successful)
     targets=state["targets"]
     if args.check_successful:
         must(not targets,"B has not been successfully confirmed")
         print("Current B is active, bootable and marked successful.")
         return
     if not targets:
-        print("B already marked successful; nothing written.")
+        print(f"{label} already marked successful; nothing written.")
         return
-    print("B SUCCESSFUL bit, partition-table metadata only:\n"+" ".join(targets),flush=True)
-    if not args.commit:
+    print(f"{label} SUCCESSFUL bit, partition-table metadata only:\n"+" ".join(targets),flush=True)
+    if not args.commit and args.confirm_return_b is None and args.confirm_a is None:
         print("Read-only assessment. No disk write.")
         return
     must(sys.stdin.isatty() and sys.stdout.isatty(),"confirmation needs an interactive terminal")
@@ -312,12 +626,12 @@ def main():
         fcntl.flock(lock.fileno(),fcntl.LOCK_EX|fcntl.LOCK_NB)
         binary=pinned_binary()
         token=sha(json.dumps(state,sort_keys=True).encode())[:12]
-        must(input(f"Type exactly CONFIRM B {token}: ").strip()==f"CONFIRM B {token}","not confirmed")
-        state2,_=plan()
+        must(input(f"Type exactly CONFIRM {label} {token}: ").strip()==f"CONFIRM {label} {token}","not confirmed")
+        state2,_=plan(trial=trial) if trial is not None else plan(returned=pin)
         must(state2==state and pinned_binary()==binary,"live state changed; nothing written")
-        verify_operation(binary,expected)
+        verify_operation(binary,expected,slot=label.lower())
 
-    print("B confirmation verified against exact GPT byte plan; GPT headers and entries match the expected status-only diff.")
+    print(f"{label} confirmation verified against exact GPT byte plan; GPT headers and entries match the expected status-only diff.")
 
 if __name__=="__main__":
     try:
