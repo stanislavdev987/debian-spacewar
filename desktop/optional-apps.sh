@@ -9,13 +9,19 @@ if [[ ${1:-} == cider ]]; then
     [[ $# == 3 && $3 =~ ^[[:xdigit:]]{64}$ && -f $2 && ! -L $2 ]] || {
         echo 'Укажите обычный файл Cider .deb и его проверенный SHA-256.' >&2; exit 64; }
 elif (( $# != 1 )); then
-    echo 'Укажите один профиль: desktop, development, docker, telegram, vscode или cider ФАЙЛ.deb SHA256.' >&2; exit 64
+    echo 'Укажите один профиль: desktop, plasma-mobile, development, docker, telegram, vscode или cider ФАЙЛ.deb SHA256.' >&2; exit 64
 fi
 case "$1" in
     desktop)
         sudo apt-get update
         sudo apt-get --no-remove install chromium chromium-sandbox firefox-esr firefox-esr-l10n-ru libreoffice libreoffice-l10n-ru \
             vlc gimp qt6-wayland qtwayland5 libfuse2t64 ffmpeg
+        ;;
+    plasma-mobile)
+        # ponytail: Debian supplies the GDM session. No SDDM or global flashlight udev tweaks.
+        sudo apt-get update
+        sudo apt-get --no-remove --no-install-recommends install plasma-mobile kwin-wayland \
+            qt6-wayland qtwayland5 maliit-keyboard kscreen kde-config-screenlocker bluedevil qmlkonsole
         ;;
     development)
         sudo apt-get update
@@ -85,5 +91,5 @@ PY
         echo 'Установщик Microsoft может отдельно предложить добавить репозиторий.'
         sudo apt-get install ./code.deb
         ;;
-    *) echo 'Использование: spacewar-apps desktop | development | docker | telegram | vscode | cider ФАЙЛ.deb SHA256' >&2; exit 64 ;;
+    *) echo 'Использование: spacewar-apps desktop | plasma-mobile | development | docker | telegram | vscode | cider ФАЙЛ.deb SHA256' >&2; exit 64 ;;
 esac
