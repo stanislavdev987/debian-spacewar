@@ -50,21 +50,28 @@ with tempfile.TemporaryDirectory() as tmp:
         if fault=='short' and len(events)==1:raise OSError('short write')
     m['write_medium']=write
     g.update(check_lun=lambda v,s:None,health=lambda *args:('session','gnome'))
-    for fault in ('short','tamper','fallback','success'):
+    for fault in ('short','tamper','fallback','late-tamper','success'):
         ds['d']=initial;images.update(start);events.clear();m['store'](journal,good)
         if fault=='tamper':images['b']=b'bad'
         try:run(m,v,(new,img(new)))
         except (OSError,ValueError):
             assert fault in ('short','tamper') and 'switch' not in events
-            if fault=='short':assert images==start
+            if fault=='short':
+                assert images==start and json.loads(state.read_bytes())['phase']=='restored'
             continue
         assert events==['write','switch'] and images['a']==start['a'] and json.loads(state.read_bytes())['phase']=='pending'
         if fault=='fallback':ds['d']=initial
+        if fault=='late-tamper':
+            with patch.object(g['time'],'sleep',side_effect=lambda _:images.update(a=b'changed')):
+                try:run(m,v)
+                except ValueError:assert 'confirm' not in events
+                else:raise AssertionError('changed fallback confirmed')
+            continue
         with patch.object(g['time'],'sleep'):run(m,v)
         result=json.loads(state.read_bytes())
         if fault=='fallback':assert result['phase']=='rolled-back' and 'confirm' not in events
         else:assert result['good']['slot']=='b' and events[-1]=='confirm'
-    for phase in ('writing','switching','confirming','rolled-back'):
+    for phase in ('writing','switching','confirming','rolled-back','restored'):
         try:a['outcome']({'phase':phase},'a')
         except ValueError:pass
         else:raise AssertionError(phase)

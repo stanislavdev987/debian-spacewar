@@ -94,15 +94,24 @@ class Policy(unittest.TestCase):
             flags=dict.fromkeys(where,p.ACTIVE|p.SUCCESS)
             flags["boot_"+peer]=p.SUCCESS
             g.attrs.side_effect=flags.__getitem__
-            with patch.object(p,"text",return_value=cmd), patch.object(p,"health") as health, \
+            with patch.object(p,"text",return_value=cmd) as line, patch.object(p,"check_system") as check, \
                  patch.object(p,"inventory",return_value=({"ufs":g},where)):
                 result=p.audit_ab()
-                health.assert_called_once_with(require_gnome=False,slot=slot)
+                check.assert_called_once_with(cmd,False)
                 self.assertEqual((result["running"],result["inactive"]),(slot,peer))
                 self.assertEqual(result["peer_image"],"unverified")
                 flags["boot_"+slot]=p.ACTIVE
                 self.assertFalse(p.audit_ab()["running_successful"])
-                for current,other in ((0,p.ACTIVE),(p.ACTIVE,p.ACTIVE),(0,0),(p.ACTIVE|p.BAD,0)):
+                flags["boot_"+slot],flags["boot_"+peer]=p.SUCCESS,p.ACTIVE
+                result=p.audit_ab()
+                self.assertEqual((result["running"],result["active"]),(slot,peer))
+                flags["boot_"+slot]|=p.BAD
+                self.assertFalse(p.audit_ab()["slots"][slot]["bootable"])
+                for source in ("spacewar.mode=internal",cmd+" spacewar.rescue=test"):
+                    line.return_value=source
+                    self.assertIsNone(p.audit_ab()["running"])
+                line.return_value=cmd
+                for current,other in ((p.ACTIVE,p.ACTIVE),(0,0)):
                     flags["boot_"+slot],flags["boot_"+peer]=current,other
                     with self.assertRaises(p.Refused): p.audit_ab()
                 flags["boot_"+slot]=p.ACTIVE

@@ -19,8 +19,9 @@ def build(output,image,boot_b,host='192.0.2.1',alias='192.0.2.2'):
     if hashlib.sha256(data).hexdigest()!=digest:raise ValueError('not pinned R3')
     compile(source,'trial','exec')
     with zipfile.ZipFile(output,'x',compression=zipfile.ZIP_DEFLATED) as z:
-        z.writestr('__main__.py',Path(__file__).read_text().replace('192.0.2.1',str(host)).replace('192.0.2.2',str(alias)))
-        z.writestr('receipt.py',(here/'prepare-r2.py').read_text().replace('@BOOT_B@',boot_b)+f'\nR3={digest!r}\n')
+        z.write(__file__,'__main__.py')
+        z.writestr('receipt.py',(here/'prepare-r2.py').read_text().replace('@BOOT_B@',boot_b)
+                   +f'\nR3={digest!r}\nHOST="{host}"\nALIAS="{alias}"\n')
         z.writestr('trial',source)
         z.writestr('R3',data)
         for name in ('host.py','preflight.py','phone.py'):z.write(here.parent/'probe'/name,name)
@@ -58,7 +59,7 @@ def rescue_boot(tools,home,data,tag):
 
 
 def arm(host,pin,sums,source,apply,tag,rescue_serial=None):
-    from receipt import collect,require
+    from receipt import ALIAS,collect,require
     script=source+b'\nconfirm_trial()\n'
     # Reconstruct the installed script from the exact verified package, never from a remote path.
     payload=source+f'''
@@ -70,7 +71,7 @@ except (Refused,OSError,ValueError,subprocess.SubprocessError) as e:
 '''.encode()
     import zlib
     request=b'import zlib,base64;exec(zlib.decompress(base64.b64decode('+repr(base64.b64encode(zlib.compress(payload))).encode()+b')))'
-    current,staged,abl,serial=collect(host,request,'192.0.2.2')
+    current,staged,abl,serial=collect(host,request,ALIAS)
     require(current==pin and type(staged) is bool and type(abl) is bool and
             isinstance(serial,str) and re.fullmatch('[A-Za-z0-9][A-Za-z0-9._-]{1,127}',serial),'invalid device receipt')
     return serial,staged,abl
@@ -118,18 +119,27 @@ def deploy(tools,home,serial,staged,data,tag):
 
 def main():
     from host import Tools,add_options
-    from receipt import require,saved,R3
+    from receipt import ALIAS,HOST,require,saved,R3
     parser=argparse.ArgumentParser(allow_abbrev=False);add_options(parser)
-    parser.add_argument('--ip',default='192.0.2.1')
+    parser.add_argument('--ip',default=HOST)
+    parser.add_argument('--check-local',action='store_true',help='Verify the kit and offline backups without SSH or USB')
     parser.add_argument('--backup',type=Path,help='Directory with the six original boot images')
     parser.add_argument('--enable-ab',action='store_true',help='Authorize future signed A/B rotations after a verified trial')
     parser.add_argument('--apply',action='store_true');parser.add_argument('--return-b',action='store_true')
     parser.add_argument('--rescue',action='store_true',help='Start with temporary R3 over USB before SSH; requires --apply')
     args=parser.parse_args();home=Path.home();folder=home/'np1-r3'
+    require(not args.check_local or not (args.apply or args.return_b or args.rescue),'local check only')
     require(not args.enable_ab or (args.apply and not args.return_b),'--enable-ab requires --apply and a verified trial')
     backups=[args.backup] if args.backup else list(home.glob('np1-backup.*/boot'))
     require(len(backups)==1,'select the original backup with --backup')
-    pin,sums=saved(home,backups[0]);tools=Tools(args)
+    pin,sums=saved(home,backups[0])
+    with zipfile.ZipFile(sys.argv[0]) as z:data=z.read('R3');source=z.read('trial')
+    require(hashlib.sha256(data).hexdigest()==R3,'wrong R3 image')
+    if args.check_local:
+        compile(source,'trial','exec')
+        print('R3 and six original backups match. No SSH or USB access.')
+        return
+    tools=Tools(args)
     tools.executable('fastboot')
     require(not os.path.lexists(home/'np1-r2/trial.attempt'),'old R2 attempt; check current slot')
     if args.apply:folder.mkdir(mode=0o700,exist_ok=True)
@@ -143,8 +153,6 @@ def main():
         args.serial=(folder/'trial.attempt').read_text().strip()
         return phone.main(args)
     prior=os.path.lexists(folder/'trial.attempt')
-    with zipfile.ZipFile(sys.argv[0]) as z:data=z.read('R3');source=z.read('trial')
-    require(hashlib.sha256(data).hexdigest()==R3,'wrong R3 image')
     if not args.apply and not prior:print('Read-only check. No service install or Fastboot writes.',flush=True)
     if args.apply and not prior and not args.rescue:
         print('Replaces boot_a, ERASES vendor_boot_a and dtbo_a, then activates A. Android A will no longer boot.')
@@ -202,7 +210,7 @@ except (OSError,Refused,ValueError,subprocess.SubprocessError) as e:
 '''
     import zlib
     request=b'import zlib,base64;exec(zlib.decompress(base64.b64decode('+repr(base64.b64encode(zlib.compress(status))).encode()+b')))'
-    require(collect(args.ip,request,'192.0.2.2')==pin,'B changed')
+    require(collect(args.ip,request,ALIAS)==pin,'B changed')
     print('A CONFIRMED / B MATCHES')
     if args.enable_ab:print('A/B rotation authorized')
 

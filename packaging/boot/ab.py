@@ -110,7 +110,8 @@ def transaction(m,v,candidate=None):
     action=outcome(state,slot)
     if action=='fallback':
         health(m,v,slot,state['good'],media);check_lun(v,slot)
-        require(ds[where['boot_'+slot]].attrs('boot_'+slot)&v['SUCCESS'],'unconfirmed fallback')
+        flags=ds[where['boot_'+slot]].attrs('boot_'+slot)
+        require(flags&v['SUCCESS'] and not flags&v['BAD'],'unconfirmed fallback')
         store(dict(state,phase='rolled-back'));return
     current=state['good'] if action=='update' else state['next']
     h=health(m,v,slot,current,media);check_lun(v,slot)
@@ -132,7 +133,9 @@ def transaction(m,v,candidate=None):
                 require(flags&v['ACTIVE'] and not flags&v['SUCCESS'],'not pending');edits[d].append(name)
             else:require(flags&v['SUCCESS'] and not flags&v['ACTIVE'],'fallback unsafe')
         expected={d:g.expected(edits[d]) for d,g in ds.items()}
-        time.sleep(10);unchanged();store(dict(state,phase='confirming'))
+        time.sleep(10);unchanged();check_lun(v,slot)
+        require(slot_image(m,v,slot)==media and slot_image(m,v,peer)==other,'media changed before confirmation')
+        store(dict(state,phase='confirming'))
         v['verify_operation'](binary,expected,slot=slot)
         store(dict(phase='good',good=current,reserve=state['good']['hash']));return
     if not candidate:return
@@ -153,7 +156,7 @@ def transaction(m,v,candidate=None):
             m['write_medium'](fd,new);require(m['read_medium'](fd)==new,'readback')
         except BaseException:
             m['write_medium'](fd,other);require(m['read_medium'](fd)==other,'restore failed')
-            store(state);raise
+            store(dict(state,phase='restored'));raise
     unchanged();check_lun(v,slot);m['power']()
     require(slot_image(m,v,peer)==new and slot_image(m,v,slot)==media,'media changed before switch')
     store(dict(state,phase='switching',next=target))
@@ -178,8 +181,7 @@ def main():
             state=json.loads(m['regular'](path))
             if state['phase']!='good':
                 # Never let a timer in the old session confirm a future boot.
-                if state['phase']=='pending' and state['next']['tag'] not in v['text']('/proc/cmdline'):
-                    if v['text']('/proc/sys/kernel/random/boot_id').strip()==state.get('source_boot'):return
+                if state['phase']=='pending' and v['text']('/proc/sys/kernel/random/boot_id').strip()==state['source_boot']:return
                 transaction(m,v);return
         current=m['valid'](m['regular'](m['CURRENT']).decode().strip())
         if current==os.uname().release:return

@@ -31,4 +31,19 @@ cc -Os -static -s -Wall -Werror -DAUTO_FSCK "$src/menu.c" -o menu
 SPACEWAR_ROOT_UUID_HEX=00000000000000000000000000000000 python3 -B "$src/build.py" --auto "$boot" \
     "usr/lib/modules/$abi/kernel/drivers" busybox usr/sbin/e2fsck.static menu
 python3 -B "$src/test.py" np1-r3.img
+# Exercise the actual static checker on a disposable file, including metadata_csum.
+truncate -s 32M scratch.ext4
+mkfs.ext4 -q -F -b 4096 -O metadata_csum -L SPACEDEB13 scratch.ext4
+debugfs -w -R 'set_bg 0 block_bitmap_csum_lo 0' scratch.ext4
+debugfs -w -R 'set_bg 0 block_bitmap_csum_hi 0' scratch.ext4
+check() {
+    local rc=0
+    LC_ALL=C usr/sbin/e2fsck.static "$1" -E nodiscard scratch.ext4 >check.log 2>&1 || rc=$?
+    cat check.log
+    test "$rc" = "$2"
+}
+check -fn 4
+grep -Fq 'block bitmap does not match checksum' check.log
+check -fp 1
+check -fn 0
 mv np1-r3.img "$out/r3-template.bin"

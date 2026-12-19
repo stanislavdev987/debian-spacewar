@@ -296,9 +296,10 @@ BOOT_MIB={"boot":96,"dtbo":24,"vendor_boot":96}
 def audit_ab():
     cmd=text("/proc/cmdline")
     slots=[s for s in ("a","b") if cmdline_ok(cmd,s)]
-    must(len(slots)==1,"ambiguous ABL slot or mode")
-    slot=slots[0]
-    health(require_gnome=False,slot=slot)
+    must(slots or ("slot_suffix" not in cmd and
+         [x for x in cmd.split() if x.startswith("spacewar.mode=")]==["spacewar.mode=internal"]),
+         "ambiguous ABL slot or mode")
+    check_system(cmd,False)
     ds,where=inventory((*MATCHED,"vendor_boot"))
     # ponytail: compare boot only (both vendor_boot flags can be active); verify images separately before switching.
     flags={}
@@ -310,11 +311,16 @@ def audit_ab():
             first,last=g.boundary(name)
             must((last-first+1)*g.sec==(mib<<20),f"unexpected size: {name}")
             flags[name]=g.attrs(name)
-    peer="b" if slot=="a" else "a"
-    current=flags["boot_"+slot]
-    must(current&ACTIVE and not flags["boot_"+peer]&ACTIVE,"ABL/GPT active slot mismatch")
-    must(not current&BAD,"current boot marked unbootable")
-    return {"running":slot,"inactive":peer,"running_successful":bool(current&SUCCESS),
+    active=[s for s in "ab" if flags["boot_"+s]&ACTIVE]
+    must(len(active)==1,"ambiguous active slot")
+    # ABL may already have selected the next slot while the old kernel is running.
+    # A RAM boot can inherit the selected slot's suffix.
+    slot=slots[0] if slots and not any(x.startswith(("spacewar.rescue=","spacewar.image="))
+                                      for x in cmd.split()) else None
+    return {"running":slot,"active":active[0],"inactive":"b" if active==["a"] else "a",
+            "running_successful":None if not slot else bool(flags["boot_"+slot]&SUCCESS),
+            "slots":{s:{"successful":bool(flags["boot_"+s]&SUCCESS),
+                        "bootable":not bool(flags["boot_"+s]&BAD)} for s in "ab"},
             "attributes":{k:hex(v) for k,v in flags.items()},"peer_image":"unverified"}
 
 def read_images(ds,where,slot,*,h=None,hashes=None,original=None):
