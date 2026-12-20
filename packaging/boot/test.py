@@ -286,10 +286,10 @@ class Updates(unittest.TestCase):
                 U['power']()
             battery = Path(self.work.name)/'battery'
             battery.mkdir()
-            for name,value in {'type':'Battery','capacity':'70','temp':'280','health':'Good'}.items():
+            for name,value in {'type':'Battery','present':'1','voltage_now':'4010000','capacity':'70','temp':'280','health':'Good'}.items():
                 (battery/name).write_text(value)
             U['power']()
-            for name,value in (('capacity','15'),('temp','430'),('health','Unknown')):
+            for name,value in (('capacity','15'),('temp','430'),('health','Unknown'),('present','0'),('voltage_now','4700000')):
                 p = battery/name
                 old = p.read_text()
                 p.write_text(value)

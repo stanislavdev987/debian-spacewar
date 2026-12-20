@@ -376,7 +376,8 @@ def power():
     need(len(batteries) == 1, 'Нужна одна доступная батарея')
     battery = batteries[0]
     val = lambda name: (battery/name).read_text().strip()
-    need(50 <= int(val('capacity')) <= 100 and 100 <= int(val('temp')) <= 400
+    need(val('present')=='1' and 3500000 <= int(val('voltage_now')) <= 4500000
+         and 50 <= int(val('capacity')) <= 100 and 100 <= int(val('temp')) <= 400
          and val('health') == 'Good', 'Требуются заряд ≥50%, исправная батарея и 10–40 °C')
 
 
@@ -613,8 +614,16 @@ def main():
         print('SPACEWAR_BOOT_PAYLOAD_OK', candidate.abi, candidate.ident['boot'])
     elif a.action == 'status':
         print('Запущено:', os.uname().release, 'Установлено через APT:', regular(CURRENT).decode().strip())
-        print('Журнал (не чтение раздела):', read_state(STATE))
+        r3=Path('/var/lib/spacewar-r3')
+        if (r3/'confirmed').exists():
+            journal=r3/'updates/state.json'
+            info=json.loads(regular(journal)) if journal.exists() else {}
+            print('R3:',info.get('phase','migrated'),'A/B:',(r3/'enable-ab').exists())
+            for name in ('good','next'):
+                if name in info:print(name,info[name]['slot'],info[name]['abi'])
+        else:print('Журнал (не чтение раздела):', read_state(STATE))
     else:
+        need(not Path('/var/lib/spacewar-r3/confirmed').exists(),'Legacy boot_b commands disabled after R3 migration')
         need(os.geteuid() == 0 and os.uname().machine == 'aarch64'
              and sys.stdin.isatty() and sys.stdout.isatty(), 'Требуется локальное интерактивное подтверждение')
         if not a.inhibited:

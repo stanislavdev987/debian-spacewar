@@ -29,6 +29,13 @@ with tempfile.TemporaryDirectory() as tmp:
     stage(blob);stage(blob)
     path=root/'output'/(abi.name+'.img')
     subprocess.run([sys.executable,'-B',here.parents[1]/'boot/recovery/test.py',path],check=True)
+    checker=tree/'usr/sbin/e2fsck.static'
+    checker.write_bytes(b'bad')
+    try:stage(blob)
+    except ValueError:pass
+    else:raise AssertionError('invalid checker accepted')
+    checker.unlink()
+    path.unlink();stage(blob)
     for action in ('seed','cache','index'):
         if action=='cache':path.write_bytes(b'bad')
         if action=='index':

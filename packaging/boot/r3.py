@@ -25,7 +25,7 @@ def unpack(rd):
         off=(off+size+3)&~3
 
 
-def compose(kit, candidate, original):
+def compose(kit, candidate, original, menu, checker):
     # original is the exact, pinned R3 WITHOUT the per-install trial argument.
     k,r=struct.unpack_from('<I4xI',original,8)
     start=4096+((k+4095)&~4095)
@@ -40,7 +40,7 @@ def compose(kit, candidate, original):
     for mod in mods.values():
         need(('vermagic='+candidate.abi+' ').encode() in mod,'wrong module ABI')
     uuid,=re.findall(rb'([a-f0-9]{32})53504143454445423133000000000000',tools['init'])
-    rd=kit['initrd']('internal',base['bin/busybox'],mods,recovery=(tools['bin/menu'],tools['bin/e2fsck']),auto_fsck=True,root_uuid=uuid)
+    rd=kit['initrd']('internal',base['bin/busybox'],mods,recovery=(menu,checker or tools['bin/e2fsck']),auto_fsck=True,root_uuid=uuid)
     need(len(rd)<0xf00000,'ramdisk overlaps DTB')
     blob=candidate.blob
     size,=struct.unpack_from('<I',blob,8)
@@ -58,7 +58,11 @@ def stage(manager, kit, original, digest, destination):
         abi=manager['valid'](manager['regular'](manager['CURRENT']).decode().strip())
         identity=manager['index_identity'](release,packages,abi)
         candidate=manager['Bundle'](manager['ROOT'],abi).verify(identity)
-        out=compose(kit,candidate,original)
+        menu=manager['regular'](kit['HERE']/'recovery/menu',2<<20)
+        fsck=manager['ROOT']/'usr/sbin/e2fsck.static'
+        checker=manager['regular'](fsck,8<<20) if os.path.lexists(fsck) else None
+        if checker is not None:kit['arm64_static'](checker)
+        out=compose(kit,candidate,original,menu,checker)
         manager['ensure_state_dir'](destination)
         path=destination/(abi+'.img')
         if path.exists():

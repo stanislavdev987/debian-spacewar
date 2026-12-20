@@ -3,7 +3,7 @@
 # Disposable Trixie ARM64 runner. Download the candidate without installing it.
 set -euo pipefail
 apt-get update
-apt-get install -y --no-install-recommends ca-certificates python3 gcc libc6-dev sqv
+apt-get install -y --no-install-recommends ca-certificates python3 gcc libc6-dev sqv e2fsck-static
 cp -a /src/boot /src/extras /src/packaging /tmp/
 cd /tmp
 seed=/src/artifacts/r3-template.bin
@@ -21,4 +21,6 @@ apt-get download {linux-image-spacewar,linux-dtb-spacewar,spacewar-initramfs,spa
 for pkg in *_arm64.deb; do dpkg-deb -x "$pkg" tree; done
 cp /var/lib/apt/lists/*_trixie-spacewar_InRelease InRelease
 cp /var/lib/apt/lists/*_trixie-spacewar_main_binary-arm64_Packages Packages
+cc -Os -static -s -Wall -Werror -DAUTO_FSCK boot/recovery/menu.c -o boot/recovery/menu
+install -Dm755 /usr/sbin/e2fsck.static tree/usr/sbin/e2fsck.static
 python3 -B packaging/boot/test-r3.py . tree "$seed"

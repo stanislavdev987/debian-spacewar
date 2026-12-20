@@ -10,5 +10,6 @@ TimeoutStartSec=infinity
 ExecStart=/usr/bin/systemd-inhibit --what=shutdown:sleep --mode=block /usr/bin/python3 -IB /usr/lib/spacewar/bootkit/ab.py
 UMask=0077
 PrivateTmp=yes
+BindReadOnlyPaths=-/tmp/.X11-unix /run/user
 NoNewPrivileges=yes
-ProtectHome=yes
+ProtectHome=tmpfs
