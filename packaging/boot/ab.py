@@ -161,6 +161,7 @@ def transaction(m,v,candidate=None):
     require(slot_image(m,v,peer)==new and slot_image(m,v,slot)==media,'media changed before switch')
     store(dict(state,phase='switching',next=target))
     v['run']([str(binary),'-s',peer],timeout=90)
+    v['wait_boot_partitions']()
     check_lun(v,peer)
     for d,(headers,arr) in expected.items():
         g=v['disk'](d);require(g.headers==headers and g.arr==arr,'unexpected GPT after switch')

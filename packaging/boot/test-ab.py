@@ -42,7 +42,7 @@ with tempfile.TemporaryDirectory() as tmp:
     def confirm(binary,expected,slot):
         assert binary=='q' and slot=='b';events.append('confirm');update_gpt(expected)
     (root/'roles.json').write_text('{}')
-    v.update(verify_roles=lambda *a:None,inventory=lambda bases:(ds,where),pinned_binary=lambda:'q',read_regular=lambda p:v['DURABILITY_PATCH_SHA256'].encode(),
+    v.update(wait_boot_partitions=lambda:events.append('settled'),verify_roles=lambda *a:None,inventory=lambda bases:(ds,where),pinned_binary=lambda:'q',read_regular=lambda p:v['DURABILITY_PATCH_SHA256'].encode(),
              partition=lambda name:(name,None,None,None),run=switch,disk=ds.get,verify_operation=confirm)
     m.update(LIMIT=4096,power=lambda:None,boot_device=lambda s:('boot_'+s,s),block=lambda pair,slot,writing=False:nullcontext(slot),read_medium=images.get)
     def write(s,data):
@@ -59,7 +59,7 @@ with tempfile.TemporaryDirectory() as tmp:
             if fault=='short':
                 assert images==start and json.loads(state.read_bytes())['phase']=='restored'
             continue
-        assert events==['write','switch'] and images['a']==start['a'] and json.loads(state.read_bytes())['phase']=='pending'
+        assert events==['write','switch','settled'] and images['a']==start['a'] and json.loads(state.read_bytes())['phase']=='pending'
         if fault=='fallback':ds['d']=initial
         if fault=='late-tamper':
             with patch.object(g['time'],'sleep',side_effect=lambda _:images.update(a=b'changed')):

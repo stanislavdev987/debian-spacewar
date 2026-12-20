@@ -122,6 +122,11 @@ def confirm_trial():
         put(ROOT/'confirmed',state['boot'].encode())
         print('R3 confirmed; GPT matches exact plan')
 
+def wait_boot_partitions():
+    # udev may still be recreating UFS partition nodes after a GPT change.
+    run(['/usr/bin/udevadm','wait','--settle','--timeout=8',
+         *(str(L/(base+'_'+slot)) for base in BOOT_MIB for slot in 'ab')])
+
 def confirmation_result():
     for _ in range(45):
         if os.path.lexists(ROOT/'confirmed'):break
@@ -130,6 +135,7 @@ def confirmation_result():
     if os.path.lexists(ROOT/'confirmed'):
         confirmed=read_regular(ROOT/'confirmed')
         must(confirmed and confirmed==read_regular(ROOT/'attempt'),'incomplete trial confirmation')
+        wait_boot_partitions()
         return
     if os.path.lexists(ROOT/'attempt'):
         raise Refused('R3 write attempted without verified completion. Preserve GPT and do not retry')

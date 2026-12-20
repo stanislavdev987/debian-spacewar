@@ -103,7 +103,15 @@ with tempfile.TemporaryDirectory() as tmp:
             else:raise AssertionError('incomplete confirmation')
             (home/'attempt').unlink()
         scope['confirm_trial']();write.assert_called_once_with('binary',{},slot='a')
-        with patch.dict(scope,read_regular=Path.read_bytes):scope['confirmation_result']()
+        with patch.dict(scope,read_regular=Path.read_bytes,run=Mock()) as env:
+            scope['confirmation_result']()
+            args=env['run'].call_args.args[0]
+            assert args[:4]==['/usr/bin/udevadm','wait','--settle','--timeout=8']
+            assert {Path(s).name for s in args[4:]}==set(images)
+            env['run'].side_effect=OSError('udev timeout')
+            try:scope['confirmation_result']()
+            except OSError:pass
+            else:raise AssertionError('udev timeout ignored')
         try:scope['confirm_trial']()
         except scope['Refused'] as e:assert 'do not retry' in str(e)
         else:raise AssertionError('second confirmation')
