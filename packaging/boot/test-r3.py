@@ -28,6 +28,7 @@ with tempfile.TemporaryDirectory() as tmp:
     def stage(data):r3['stage'](manager,kit,data,digest,root/'output')
     stage(blob);stage(blob)
     path=root/'output'/(abi.name+'.img')
+    assert b'panic=30' in path.read_bytes()[64:576].split()
     subprocess.run([sys.executable,'-B',here.parents[1]/'boot/recovery/test.py',path],check=True)
     checker=tree/'usr/sbin/e2fsck.static'
     checker.write_bytes(b'bad')

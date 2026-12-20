@@ -54,7 +54,7 @@ def slot_image(m,v,s):
     require(pair[0]==v['partition']('boot_'+s)[0],'device mismatch')
     with m['block'](pair,slot=s) as fd: return m['read_medium'](fd)
 
-def health(m,v,slot,record,media):
+def health(m,v,slot,record,media,*,desktop=True):
     cmd=v['text']('/proc/cmdline');args=cmd.split()
     require(os.uname().release==record['abi'] and m['sha'](media)==record['hash'],'running ABI or boot partition mismatch')
     expected=media[64:576].rstrip(b'\0').decode('ascii').split()
@@ -64,7 +64,13 @@ def health(m,v,slot,record,media):
     require(not any('slot_suffix' in x for x in args) or v['cmdline_ok'](cmd,slot),'conflicting slot')
     require(set(v['platform_values']('slot_suffix'))<={'_'+slot},'conflicting bootconfig')
     require(all(v['text'](node/'state').strip()=='not attached' for node in Path('/sys/class/udc').iterdir()),'USB attached')
-    return v['check_system'](cmd,True,alternatives=True)
+    return v['check_system'](cmd,desktop,alternatives=True)
+
+def failed_display(v):
+    # Waiting for login, a lock screen or a live SSH session is not a boot failure.
+    return (float(v['text']('/proc/uptime').split()[0])>=300 and
+            v['run'](['/usr/bin/systemctl','show','display-manager.service','-p','ActiveState','--value']).strip()=='failed' and
+            not v['run'](['/usr/bin/loginctl','list-sessions','--no-legend','--no-pager']).strip())
 
 def outcome(state,slot):
     if state['phase']=='good':
@@ -73,21 +79,50 @@ def outcome(state,slot):
     if slot==state['good']['slot']:return 'fallback'
     require(slot==state['next']['slot'],'unexpected pending slot');return 'confirm'
 
-def firmware(m,kit=KIT,root=Path('/')):
+def firmware(m,abi,*,stage=False,root=Path('/')):
     # No owner binaries in APT. Compare installed files with the two build locks.
     from hashlib import sha1
+    import tempfile
+    kit=root/m['BOOT']/m['valid'](abi)
     for row in m['regular'](kit/'firmware-tree.lock').decode().splitlines():
         gid,size,name=row.split(' ',2)
         if name.startswith('lib/'):
             name='usr/'+name.replace('firmware/postmarketos/','firmware/updates/')
         data=m['regular'](root/name,int(size))
         require(len(data)==int(size) and sha1(f'blob {size}\0'.encode()+data).hexdigest()==gid,'local firmware mismatch: '+name)
+    base=root/'usr/lib/firmware/updates'
+    dest=base/abi
+    files={}
     for row in m['regular'](kit/'firmware-debian.lock').decode().splitlines():
         pkg,digest,name=row.split(' ',2)
-        if name.startswith('usr/lib/firmware/'):
-            name=name.replace('firmware/','firmware/updates/',1)
-        else:name='usr/share/doc/spacewar-firmware-local/'+pkg+'.copyright'
-        require(m['sha'](m['regular'](root/name))==digest,'Debian firmware mismatch: '+name)
+        if name=='usr/share/doc/'+pkg+'/copyright':continue
+        rel=Path(name).relative_to('usr/lib/firmware')
+        require('..' not in rel.parts and rel not in files,'invalid firmware path')
+        files[rel]=digest
+    require(files and base.resolve(strict=True)==base,'invalid firmware tree')
+    if stage and not os.path.lexists(dest):
+        # Linux searches updates/<uname -r> before the shared updates/ files.
+        with tempfile.TemporaryDirectory(dir=base) as tmp:
+            tree=Path(tmp)/abi
+            for rel,digest in files.items():
+                src=base.parent/rel
+                if not src.exists() or m['sha'](m['regular'](src))!=digest:src=base/rel
+                data=m['regular'](src)
+                require(m['sha'](data)==digest,'missing pinned firmware: '+str(rel))
+                out=tree/rel
+                out.parent.mkdir(parents=True,exist_ok=True)
+                with out.open('xb') as f:
+                    f.write(data);f.flush();os.fsync(f.fileno())
+                m['fsync_state_dir'](out.parent)
+            require(not os.path.lexists(dest),'firmware already staged')
+            tree.rename(dest)
+            m['fsync_state_dir'](dest)
+    require(dest.is_dir() and not dest.is_symlink(),'missing ABI firmware')
+    entries=list(dest.rglob('*'))
+    require(not any(p.is_symlink() for p in entries) and
+            {p.relative_to(dest) for p in entries if not p.is_dir()}==files.keys(),'unexpected firmware overrides')
+    for rel,digest in files.items():
+        require(m['sha'](m['regular'](dest/rel))==digest,'Debian firmware mismatch: '+str(rel))
 
 
 def transaction(m,v,candidate=None):
@@ -114,16 +149,17 @@ def transaction(m,v,candidate=None):
         require(flags&v['SUCCESS'] and not flags&v['BAD'],'unconfirmed fallback')
         store(dict(state,phase='rolled-back'));return
     current=state['good'] if action=='update' else state['next']
-    h=health(m,v,slot,current,media);check_lun(v,slot)
+    failed=action=='confirm' and failed_display(v)
+    h=health(m,v,slot,current,media,desktop=not failed);check_lun(v,slot)
     other=slot_image(m,v,peer)
     require(m['sha'](other)==(state['reserve'] if action=='update' else state['good']['hash']),'peer changed')
     binary=v['pinned_binary']()
     require(v['read_regular'](v['PKG']/'qbootctl.patch.sha256').decode().strip()==v['DURABILITY_PATCH_SHA256'],'old qbootctl')
     def unchanged():
         now,names=inventory()
-        require(names==where and now==ds and v['pinned_binary']()==binary and health(m,v,slot,current,media)==h,'state changed')
-    if action=='confirm' or candidate:firmware(m)
+        require(names==where and now==ds and v['pinned_binary']()==binary and health(m,v,slot,current,media,desktop=not failed)==h,'state changed')
     if action=='confirm':
+        if not failed:firmware(m,current['abi'])
         edits={d:[] for d in ds}
         for name,d in where.items():
             if name.startswith('vendor_boot_'):continue
@@ -135,6 +171,14 @@ def transaction(m,v,candidate=None):
         expected={d:g.expected(edits[d]) for d,g in ds.items()}
         time.sleep(10);unchanged();check_lun(v,slot)
         require(slot_image(m,v,slot)==media and slot_image(m,v,peer)==other,'media changed before confirmation')
+        if failed:
+            # qbootctl -s starts a trial with one retry. Never loop on a stuck ABL.
+            if state.get('reboot_requested') or h[0]==state['source_boot']:return
+            m['power']()
+            require(failed_display(v),'display recovered or session started')
+            store(dict(state,reboot_requested=h[0]))
+            v['run'](['/usr/bin/systemctl','--no-block','reboot'])
+            return
         store(dict(state,phase='confirming'))
         v['verify_operation'](binary,expected,slot=slot)
         store(dict(phase='good',good=current,reserve=state['good']['hash']));return
@@ -144,6 +188,7 @@ def transaction(m,v,candidate=None):
     if abi==current['abi']:return
     require(subprocess.run(['/usr/bin/dpkg','--compare-versions',abi,'gt',current['abi']]).returncode==0,'downgrade')
     expected=switch_plan(v,ds,where,peer)
+    firmware(m,abi,stage=True)
     tag=os.urandom(16).hex();new=stamp(image,tag)
     require(len(new)<=m['LIMIT'] and len(new)%4096==0,'image size')
     new=new.ljust(m['LIMIT'],b'\0');target=dict(abi=abi,tag=tag,slot=peer,hash=m['sha'](new))
@@ -180,6 +225,7 @@ def main():
         if not path.exists() and m['regular'](STATE/'confirmed').decode()==v['text']('/proc/sys/kernel/random/boot_id').strip():return
         if path.exists():
             state=json.loads(m['regular'](path))
+            if state['phase'] in ('restored','rolled-back'):return
             if state['phase']!='good':
                 # Never let a timer in the old session confirm a future boot.
                 if state['phase']=='pending' and v['text']('/proc/sys/kernel/random/boot_id').strip()==state['source_boot']:return

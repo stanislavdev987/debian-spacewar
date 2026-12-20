@@ -16,14 +16,20 @@ with tempfile.TemporaryDirectory() as tmp:
     root=Path(tmp);g['STATE']=root
     from hashlib import sha1,sha256
     fw=root/'usr/lib/firmware/updates/test';fw.parent.mkdir(parents=True);fw.write_bytes(b'abc')
-    (root/'firmware-tree.lock').write_text(sha1(b'blob 3\0abc').hexdigest()+' 3 lib/firmware/postmarketos/test\n')
-    (root/'firmware-debian.lock').write_text('pkg '+sha256(b'abc').hexdigest()+' usr/lib/firmware/test\n')
-    a['firmware'](m,root,root)
+    abi='7.2.9-spacewar11'
+    kit=root/m['BOOT']/abi;kit.mkdir(parents=True)
+    (kit/'firmware-tree.lock').write_text(sha1(b'blob 3\0abc').hexdigest()+' 3 lib/firmware/postmarketos/test\n')
+    (kit/'firmware-debian.lock').write_text('pkg '+sha256(b'new').hexdigest()+' usr/lib/firmware/test\n')
+    (fw.parent.parent/'test').write_bytes(b'new')
+    a['firmware'](m,abi,stage=True,root=root)
+    assert (fw.parent/abi/'test').read_bytes()==b'new' and fw.read_bytes()==b'abc'
+    (fw.parent.parent/'test').write_bytes(b'later')
+    a['firmware'](m,abi,root=root)
     fw.write_bytes(b'bad')
-    try:a['firmware'](m,root,root)
+    try:a['firmware'](m,abi,root=root)
     except ValueError:pass
     else:raise AssertionError('corrupt firmware')
-    g['firmware']=lambda manager:None
+    g['firmware']=lambda *args,**kwargs:None
     names=('boot_a','boot_b','dtbo_a','dtbo_b','persist','userdata')
     flags={n:v['SUCCESS']|(v['ACTIVE'] if n.endswith('_a') else 0) for n in names[:4]}
     disk=f['disk']('sda',names,4096,flags)
@@ -49,8 +55,13 @@ with tempfile.TemporaryDirectory() as tmp:
         assert s=='b';events.append('write');images[s]=data
         if fault=='short' and len(events)==1:raise OSError('short write')
     m['write_medium']=write
-    g.update(check_lun=lambda v,s:None,health=lambda *args:('session','gnome'))
-    for fault in ('short','tamper','fallback','late-tamper','success'):
+    probe=dict(text=lambda _: '305.00 40.00',run=lambda cmd:'failed' if 'show' in cmd else '')
+    assert a['failed_display'](probe)
+    assert not a['failed_display'](dict(probe,run=lambda cmd:'failed' if 'show' in cmd else '1 1000 user'))
+    assert not a['failed_display'](dict(probe,text=lambda _: '90.00 5.00'))
+    g.update(check_lun=lambda v,s:None,health=lambda *args,**kw:('new' if 'switch' in events else 'old','gnome'),
+             failed_display=lambda v:fault=='display')
+    for fault in ('short','tamper','fallback','late-tamper','display','success'):
         ds['d']=initial;images.update(start);events.clear();m['store'](journal,good)
         if fault=='tamper':images['b']=b'bad'
         try:run(m,v,(new,img(new)))
@@ -61,6 +72,12 @@ with tempfile.TemporaryDirectory() as tmp:
             continue
         assert events==['write','switch','settled'] and images['a']==start['a'] and json.loads(state.read_bytes())['phase']=='pending'
         if fault=='fallback':ds['d']=initial
+        if fault=='display':
+            with patch.object(g['time'],'sleep'),patch.dict(v,run=lambda cmd:events.append(cmd)):
+                run(m,v);run(m,v)
+                assert events[3:]==[['/usr/bin/systemctl','--no-block','reboot']]
+                assert json.loads(state.read_bytes())['phase']=='pending'
+                ds['d']=initial
         if fault=='late-tamper':
             with patch.object(g['time'],'sleep',side_effect=lambda _:images.update(a=b'changed')):
                 try:run(m,v)
@@ -69,7 +86,7 @@ with tempfile.TemporaryDirectory() as tmp:
             continue
         with patch.object(g['time'],'sleep'):run(m,v)
         result=json.loads(state.read_bytes())
-        if fault=='fallback':assert result['phase']=='rolled-back' and 'confirm' not in events
+        if fault in ('fallback','display'):assert result['phase']=='rolled-back' and 'confirm' not in events
         else:assert result['good']['slot']=='b' and events[-1]=='confirm'
     for phase in ('writing','switching','confirming','rolled-back','restored'):
         try:a['outcome']({'phase':phase},'a')

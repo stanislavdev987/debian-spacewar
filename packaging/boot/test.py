@@ -153,7 +153,8 @@ class Updates(unittest.TestCase):
             self.b.verify(self.a.ident)
 
     def test_data_tamper(self):
-        for item in (self.b.dtb,self.b.ram,self.b.kernel,self.b.config,self.b.img,self.b.manifest,
+        for item in (self.b.path/'firmware-debian.lock',self.b.path/'firmware-tree.lock',
+                     self.b.dtb,self.b.ram,self.b.kernel,self.b.config,self.b.img,self.b.manifest,
                      self.b.modules/'modules.dep',self.b.modules/'kernel/one.ko'):
             saved = item.read_bytes()
             try:

@@ -38,12 +38,14 @@ begin "spacewar-boot-$v"
 data="$tree/usr/lib/spacewar/boot/$v"
 mkdir -p "$data"
 install -m644 "$b/boot.img" "$data/"
+install -m644 "$repo/hw/firmware-tree.lock" "$repo/hw/firmware-debian.lock" "$data/"
 # Construct the manifest from the actual three DEBs. It covers every module and
 # depmod index, not just the image filename. Verify using the installed validator.
 for name in linux-image-spacewar linux-dtb-spacewar spacewar-initramfs; do
     dpkg-deb -x "$dest/$name-$v"_"$version"_arm64.deb "$scratch/root"
 done
 install -Dm644 "$data/boot.img" "$scratch/root/usr/lib/spacewar/boot/$v/boot.img"
+install -m644 "$data/"*.lock "$scratch/root/usr/lib/spacewar/boot/$v/"
 python3 -IB "$src/build-manifest.py" "$scratch/root" "$v" "$data/manifest.json"
 {
     echo "X-Spacewar-Boot-SHA256: $(sha256sum "$data/boot.img" | cut -d' ' -f1)"
@@ -69,7 +71,6 @@ install -d "$tree/usr/lib/spacewar-initramfs"
 install -d "$tree/usr/lib/spacewar/bootkit"
 install -m755 "$repo/boot/"{bootimg.py,build.sh,init} "$tree/usr/lib/spacewar/bootkit/"
 kit="$tree/usr/lib/spacewar/bootkit"
-install -m644 "$repo/hw/firmware-tree.lock" "$repo/hw/firmware-debian.lock" "$kit/"
 install -Dm644 "$repo/boot/recovery/recovery.sh" "$kit/recovery/recovery.sh"
 cc -Os -static -s -Wall -Werror -DAUTO_FSCK "$repo/boot/recovery/menu.c" -o "$kit/recovery/menu"
 install -m644 "$repo/boot/recovery/menu.c" "$doc/"

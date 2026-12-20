@@ -151,6 +151,8 @@ def retire_trials(units=Path('/etc/systemd/system')):
     if not paths:return
     archive=Path(tempfile.mkdtemp(prefix='retired-',dir=ROOT))
     for unit,script in paths:
+        if run(['/usr/bin/systemctl','show',unit.name,'-p','ActiveState','--value']).strip()=='failed':
+            run(['/usr/bin/systemctl','reset-failed',unit.name])
         run(['/usr/bin/systemctl','disable',unit.name])
         unit.rename(archive/unit.name)
         script.rename(archive/(unit.stem+'.py'))

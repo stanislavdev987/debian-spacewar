@@ -45,6 +45,9 @@ def compose(kit, candidate, original, menu, checker):
     blob=candidate.blob
     size,=struct.unpack_from('<I',blob,8)
     cmd=blob[64:576].rstrip(b'\0').decode('ascii')
+    # Let ABL consume its pending-slot retry budget on early kernel panic.
+    need(cmd.split().count('panic=0')==1,'unknown panic policy')
+    cmd=cmd.replace(' panic=0 ',' panic=30 ')
     cmd+=' consoleblank=0 spacewar.recovery=r3 systemd.mask=hexagonrpcd.service systemd.mask=spacewar-swap.service'
     return kit['boot_image'](blob[4096:4096+size],rd,candidate.dtb.read_bytes(),cmd)
 

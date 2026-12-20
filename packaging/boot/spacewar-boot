@@ -126,6 +126,8 @@ class Bundle:
 
     def pack(self):
         files = [self.kernel, self.dtb, self.ram, self.config, self.img]
+        locks=[self.path/name for name in ('firmware-tree.lock','firmware-debian.lock')]
+        if any(os.path.lexists(p) for p in locks):files.extend(locks)
         count = 0
         for p in self.modules.rglob('*'):
             need(not p.is_symlink(), 'Ссылка в каталоге модулей')
