@@ -7,10 +7,11 @@ import Graphene from 'gi://Graphene';
 import Meta from 'gi://Meta';
 import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import * as SystemActions from 'resource:///org/gnome/shell/misc/systemActions.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
-import {MODS, mergedKeys, PAD, chord, physicalKeyboard, shortcutCharacters} from './logic.js';
+import {MODS, mergedKeys, PAD, chord, panelLayout, physicalKeyboard, shortcutCharacters} from './logic.js';
 
 const KBSETTING = 'screen-keyboard-enabled';
 const KEYBOARD = Clutter.InputDeviceType.KEYBOARD_DEVICE;
@@ -35,35 +36,53 @@ export default class SpacewarTouch extends Extension {
         this._overrideHardware = false;
         this._physicalNodes = new Set();
 
-        this._panel = new PanelMenu.Button(0.0, 'Клавиатура и окна Spacewar');
-        const icons = new St.BoxLayout({style_class: 'spacewar-touch-indicator'});
-        icons.add_child(new St.Icon({icon_name: 'input-keyboard-symbolic', style_class: 'system-status-icon'}));
-        icons.add_child(new St.Icon({icon_name: 'view-restore-symbolic', style_class: 'spacewar-touch-mini-icon'}));
-        this._panel.add_child(icons);
+        this._panel = new PanelMenu.Button(0.5, 'Клавиатура, окна и масштаб');
+        this._panel.add_child(new St.Icon({
+            icon_name: 'input-keyboard-symbolic', style_class: 'spacewar-touch-indicator',
+        }));
+        this._panel.menu.actor.add_style_class_name('spacewar-touch-menu');
         const item = (name, action) => this._panel.menu.addAction(name, () => {
             this._panel.menu.close();
             this._once(action);
         });
-        item('Показать / скрыть клавиатуру', () => this._toggle());
+        item('Экранная клавиатура', () => this._toggle());
+        this._scale = new PopupMenu.PopupSubMenuMenuItem('Масштаб окон');
+        this._scale.hide();
+        this._panel.menu.addMenuItem(this._scale);
+        item('Развернуть / восстановить', () => this._windowMode('toggle'));
+        item('Переместить окно', () => this._windowMode('move'));
+        item('Изменить размер окна', () => this._windowMode('resize'));
         item('Обзор приложений', () => Main.overview.toggle());
-        item('Развернуть / восстановить окно', () => this._windowMode('toggle'));
-        item('Перенести окно пальцем', () => this._windowMode('move'));
-        item('Изменить размер пальцем', () => this._windowMode('resize'));
         this._panel.menu.addMenuItem(new PopupMenu.PopupSeparatorMenuItem());
-        item('Разрешить автопоказ с USB/BT клавиатурой', () => {
+        item('Автопоказ с USB / Bluetooth', () => {
             this._overrideHardware = !this._overrideHardware;
             Main.notify('Spacewar Touch', this._overrideHardware
                 ? 'Автопоказ разрешён' : 'Автопоказ при подключении клавиатуры выключен');
             this._deviceChanged();
         });
-        Main.panel.addToStatusArea('spacewar-touch', this._panel, 1, 'right');
+        Main.panel.addToStatusArea('spacewar-touch', this._panel, 1, 'left');
+        const actions = SystemActions.getDefault();
+        this._lock = new St.Button({
+            style_class: 'panel-button spacewar-touch-lock', accessible_name: 'Заблокировать экран',
+            can_focus: true, reactive: true, track_hover: true, visible: actions.canLockScreen,
+            child: new St.Icon({icon_name: 'system-lock-screen-symbolic'}),
+        });
+        this._lock.connect('clicked', () => {
+            if (actions.canLockScreen)
+                actions.activateLockScreen();
+        });
+        this._watch(actions, 'notify::can-lock-screen', () => {
+            this._lock.visible = actions.canLockScreen;
+        });
+        Main.panel._leftBox.add_child(this._lock);
+        this._updatePanel();
 
         // Patch only the instance in the user session, never shell resources or GDM.
         this._watch(Main.layoutManager.keyboardBox, 'child-added', () => this._queueAttach());
         this._watch(Main.layoutManager.keyboardBox, 'child-removed', () => this._queueAttach());
         this._watch(this._seat, 'device-added', () => this._once(() => this._deviceChanged()));
         this._watch(this._seat, 'device-removed', () => this._once(() => this._deviceChanged()));
-        this._watch(Main.layoutManager, 'monitors-changed', () => this._removeHandle());
+        this._watch(Main.layoutManager, 'monitors-changed', () => this._updatePanel());
         this._watch(global.display, 'notify::focus-window', () => {
             this._manual = false;
             this._clear();
@@ -83,6 +102,99 @@ export default class SpacewarTouch extends Extension {
         this._os.set_boolean(KBSETTING, true);
         this._deviceChanged();
         this._attach();
+    }
+
+    _resetPanel() {
+        if (!this._original)
+            return;
+        const {box, left, right, clock, timeOnly, height} = this._original;
+        Main.panel.remove_style_class_name('spacewar-phone');
+        Main.panel.height = height;
+        box.margin_left = left;
+        box.margin_right = right;
+        clock.time_only = timeOnly;
+        this._strut?.destroy();
+        this._strut = this._original = null;
+        this._scale.hide();
+    }
+
+    _updatePanel() {
+        this._removeHandle();
+        this._query?.cancel();
+        const query = this._query = new Gio.Cancellable();
+        const dest = 'org.gnome.Mutter.DisplayConfig';
+        Gio.DBus.session.call(dest, '/org/gnome/Mutter/DisplayConfig', dest, 'GetCurrentState',
+            null, null, Gio.DBusCallFlags.NONE, 4000, query, (bus, result) => {
+                if (query.is_cancelled())
+                    return;
+                this._resetPanel();
+                try {
+                    const layout = panelLayout(bus.call_finish(result).recursiveUnpack());
+                    if (layout && Main.layoutManager.primaryMonitor)
+                        this._applyPanel(layout);
+                } catch (err) {
+                    this._resetPanel();
+                    console.error('Spacewar Touch:', err);
+                }
+            });
+    }
+
+    _applyPanel({scale, scales, side, edge, inset, portrait}) {
+        const panel = Main.panel;
+        const rtl = panel.get_text_direction() === Clutter.TextDirection.RTL;
+        const right = side === 'right';
+        const box = right === rtl ? panel._leftBox : panel._rightBox;
+        const clock = panel.statusArea.dateMenu._clock;
+        this._original = {
+            box, left: box.margin_left, right: box.margin_right, clock, timeOnly: clock.time_only,
+            height: panel.natural_height_set ? panel.natural_height : -1,
+        };
+        panel.add_style_class_name('spacewar-phone');
+        clock.time_only = portrait || clock.time_only;
+        panel.height = side === 'top' ? Math.max(48, edge) : 48;
+        if (right)
+            box.margin_right += edge;
+        else
+            box.margin_left += inset || (side === 'left' ? edge : 0);
+        if (side !== 'top') {
+            const {width, height} = Main.layoutManager.primaryMonitor;
+            const bottom = side === 'bottom';
+            this._strut = new St.Widget({
+                x: right ? width - edge : 0, y: bottom ? height - edge : 0,
+                width: bottom ? width : edge, height: bottom ? edge : height,
+            });
+            Main.layoutManager.addChrome(this._strut, {affectsStruts: true, affectsInputRegion: false});
+        }
+        const percent = s => `${Math.round(s * 100)}%`;
+        this._scale.label.text = `Масштаб окон  ${percent(scale)}`;
+        this._scale.menu.removeAll();
+        for (const s of scales) {
+            const row = this._scale.menu.addAction(percent(s), () => {
+                if (s !== scale)
+                    this._once(() => this._setScale(s));
+            });
+            if (s === scale)
+                row.setOrnament(PopupMenu.Ornament.CHECK);
+        }
+        this._scale.visible = scales.length > 0;
+    }
+
+    _setScale(scale) {
+        try {
+            const proc = Gio.Subprocess.new(['/usr/bin/spacewar-panel', '--scale', String(scale)],
+                Gio.SubprocessFlags.STDERR_PIPE);
+            proc.communicate_utf8_async(null, null, (p, result) => {
+                try {
+                    const [, , error] = p.communicate_utf8_finish(result);
+                    if (!p.get_successful() && this._active)
+                        Main.notify('Масштаб не изменён', error.trim());
+                } catch (err) {
+                    console.error('Spacewar Touch:', err);
+                }
+            });
+        } catch (err) {
+            Main.notify('Масштаб не изменён', err.message);
+        }
     }
 
     _watch(obj, signal, fn) {
@@ -367,7 +479,8 @@ export default class SpacewarTouch extends Extension {
         pad.add_child(grip);
         this._button(pad, '×', 'Отмена', () => this._removeHandle());
         Main.layoutManager.addTopChrome(pad);
-        pad.set_position(monitor.x + 12, monitor.y + 52);
+        const work = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
+        pad.set_position(work.x + 12, work.y + 8);
         grip.connect('touch-event', (_actor, event) => {
             if (event.type() !== Clutter.EventType.TOUCH_BEGIN)
                 return Clutter.EVENT_PROPAGATE;
@@ -402,6 +515,11 @@ export default class SpacewarTouch extends Extension {
         this._signals = [];
         this._detach();
         this._removeHandle();
+        this._query?.cancel();
+        this._query = null;
+        this._resetPanel();
+        this._lock?.destroy();
+        this._lock = this._scale = null;
         this._panel?.destroy();
         this._panel = null;
         if (this._os.get_boolean(KBSETTING)) {

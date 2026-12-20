@@ -3,8 +3,41 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const code = readFileSync(new URL('./spacewar-touch@spacewar.local/logic.js', import.meta.url), 'utf8');
-const {PAD, MODS, MOD_KEYS, mergedKeys, chord, physicalKeyboard, shortcutCharacters} =
+const {PAD, MODS, MOD_KEYS, mergedKeys, chord, panelLayout, physicalKeyboard, shortcutCharacters} =
     await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
+
+const spec = ['DSI-1', '', '', ''];
+const scales = [1, 1.25, 1.5, 1.7391303777694702, 2, 2.264150857925415, 2.5];
+const mode = ['120Hz', 1080, 2400, 120, 2.5, scales, {'is-current': true}];
+const state = (rotation, scale) => [1, [[spec, [mode], {}]],
+    [[0, 0, scale, rotation, true, [spec], {}]], {'layout-mode': 1}];
+
+test('A063: безопасная область камеры при всех масштабах и поворотах', () => {
+    for (const scale of scales) {
+        for (const [rotation, side] of ['top', 'right', 'bottom', 'left'].entries()) {
+            const p = panelLayout(state(rotation, scale));
+            assert.equal(p.side, side);
+            assert(p.edge * scale >= 135.65);
+            assert.equal(p.inset, rotation === 0 ? Math.ceil(187.83 / scale) : 0);
+            assert.deepEqual(p.scales, scales.slice(0, rotation % 2 ? 3 : 5));
+        }
+    }
+    const current = panelLayout(state(0, 1.5));
+    assert.equal(current.inset, 126);
+    assert.equal(current.edge, 91);
+});
+test('оставляем штатную геометрию для внешнего экрана и неподдерживаемых режимов', () => {
+    for (const change of [
+        s => s[1].push(s[1][0]), s => s[2].push(s[2][0]),
+        s => s[1][0][0][0] = 'HDMI-1', s => s[1][0][1][0][1] = 720,
+        s => s[1][0][1][0][6] = {}, s => s[3]['layout-mode'] = 2,
+        s => s[2][0][3] = 4, s => s[2][0][2] = 0,
+    ]) {
+        const s = JSON.parse(JSON.stringify(state(0, 1.5)));
+        change(s);
+        assert.equal(panelLayout(s), null);
+    }
+});
 
 test('полный блок навигации и терминала', () => {
     const keys = new Set(PAD.nav.flat().map(([,name]) => name));
