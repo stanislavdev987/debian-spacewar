@@ -112,20 +112,43 @@ def health(require_gnome=True, *, slot="b",tag=None):
              "temporary or trial profile cannot confirm stock B")
     return check_system(cmd,require_gnome)
 
-def gnome_wayland(uid):
-    # Debian GNOME 48 can leave logind Desktop empty. Check the actual compositor.
-    exe=Path('/usr/bin/gnome-shell')
+def desktop_processes(uid,required):
+    pending=dict(required)
     prefix=f'0::/user.slice/user-{uid}.slice/user@{uid}.service/'
     for proc in Path('/proc').glob('[0-9]*'):
         try:
-            if proc.stat().st_uid!=uid or not (proc/'exe').samefile(exe):continue
+            if proc.stat().st_uid!=uid:continue
+            exe=os.readlink(proc/'exe')
+            if exe not in pending:continue
             group=text(proc/'cgroup').strip()
-            if group.startswith(prefix) and group.endswith('/org.gnome.Shell@wayland.service'):
-                return True
+            if group.startswith(f'0::/user.slice/user-{uid}.slice/') and (
+                    not pending[exe] or group.startswith(prefix) and group.endswith('/'+pending[exe])):
+                del pending[exe]
+                if not pending:return True
         except (OSError,UnicodeError):continue
     return False
 
-def check_system(cmd,require_gnome):
+def gnome_wayland(uid):
+    return desktop_processes(uid,{'/usr/bin/gnome-shell':'org.gnome.Shell@wayland.service'})
+
+def desktop_ready(uid,kind,desktop,display,alternatives):
+    if alternatives and kind=='x11' and desktop in ('','xfce','xfce4') and re.fullmatch(r':[0-9]{1,3}',display):
+        try:st=Path('/tmp/.X11-unix/X'+display[1:]).lstat()
+        except FileNotFoundError:return False
+        return (stat.S_ISSOCK(st.st_mode) and st.st_uid in (0,uid) and
+                desktop_processes(uid,{'/usr/bin/xfce4-session':'','/usr/bin/xfwm4':''}))
+    if kind!='wayland':return False
+    for sock in Path(f'/run/user/{uid}').glob('wayland-*'):
+        try:ss=sock.lstat()
+        except FileNotFoundError:continue
+        if not stat.S_ISSOCK(ss.st_mode) or ss.st_uid!=uid:continue
+        if desktop in ('','gnome','gnome-wayland','gnome-classic') and gnome_wayland(uid):return True
+        if alternatives and desktop in ('','kde','plasma','plasmawayland') and desktop_processes(uid,{
+                '/usr/bin/kwin_wayland':'plasma-kwin_wayland.service',
+                '/usr/bin/plasmashell':'plasma-plasmashell.service'}):return True
+    return False
+
+def check_system(cmd,require_gnome,*,alternatives=False):
     must(os.geteuid()==0,"run as Debian administrator")
     tree=Path("/proc/device-tree/compatible").read_bytes()
     must(b"nothing,spacewar" in tree.split(b"\0"),"not Nothing Phone (1) / Spacewar")
@@ -151,7 +174,7 @@ def check_system(cmd,require_gnome):
     for unit in ("graphical.target","display-manager.service"):
         must(run(["/usr/bin/systemctl","is-active",unit]).strip()=="active",f"{unit} is not active")
     sessions=run(["/usr/bin/loginctl","list-sessions","--no-legend","--no-pager"]).splitlines()
-    props=("Active","Remote","Type","Class","Desktop","Seat","User","State")
+    props=("Active","Remote","Type","Class","Desktop","Display","Seat","User","State")
     for row in sessions:
         if not row.split(): continue
         sid=row.split()[0]
@@ -160,21 +183,14 @@ def check_system(cmd,require_gnome):
         for prop in props: command+=["--property",prop]
         v=dict(x.split("=",1) for x in run(command).splitlines() if "=" in x)
         if not (v.get("Active")=="yes" and v.get("State")=="active"
-                and v.get("Remote")=="no" and v.get("Type")=="wayland"
+                and v.get("Remote")=="no"
                 and v.get("Class")=="user" and v.get("Seat")=="seat0"
-                and v.get("Desktop","").lower() in {"","gnome","gnome-wayland","gnome-classic"}
                 and v.get("User","").isdecimal() and int(v["User"])>=1000):
             continue
         uid=int(v["User"])
-        home=Path(f"/run/user/{uid}")
-        # A local graphical login must have a compositor socket owned by the
-        # actual session UID, not just GDM or a running graphical.target.
-        for sock in home.glob("wayland-*"):
-            try: ss=sock.lstat()
-            except FileNotFoundError: continue
-            if stat.S_ISSOCK(ss.st_mode) and ss.st_uid==uid and gnome_wayland(uid):
-                return boot,sid
-    raise Refused("log in to an active local GNOME/Wayland desktop first")
+        if desktop_ready(uid,v.get("Type"),v.get("Desktop","").lower(),v.get("Display",""),alternatives):
+            return boot,sid
+    raise Refused("log in to an active local desktop first" if alternatives else "log in to an active local GNOME/Wayland desktop first")
 
 @dataclass(frozen=True)
 class Snapshot:

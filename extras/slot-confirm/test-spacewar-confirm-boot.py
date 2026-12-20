@@ -31,6 +31,20 @@ def fixtures():
     return {"boot_a":p.SUCCESS,"boot_b":p.ACTIVE,"abl_a":p.SUCCESS,"modem_a":p.SUCCESS,"tz_a":p.SUCCESS}
 
 class Policy(unittest.TestCase):
+    def test_desktop_rotation_only(self):
+        sock=Mock()
+        sock.lstat.return_value=Mock(st_mode=p.stat.S_IFSOCK,st_uid=1000)
+        with patch.object(p.Path,'glob',return_value=[sock]),patch.object(p.Path,'lstat',sock.lstat), \
+             patch.object(p,'desktop_processes',return_value=True) as processes:
+            for kind,de,display in [('wayland','kde',''),('x11','xfce',':0')]:
+                self.assertFalse(p.desktop_ready(1000,kind,de,display,False))
+                self.assertTrue(p.desktop_ready(1000,kind,de,display,True))
+                self.assertFalse(p.desktop_ready(1001,kind,de,display,True))
+            self.assertFalse(p.desktop_ready(1000,'x11','xfce','localhost:10',True))
+            processes.return_value=False
+            self.assertFalse(p.desktop_ready(1000,'wayland','kde','',True))
+            self.assertFalse(p.desktop_ready(1000,'x11','xfce',':0',True))
+
     def test_emergency_ro_overrides_rw(self):
         p.check_root_mount("ext4 rw,noatime,errors=remount-ro\n")
         for line in ("ext4 rw,noatime,errors=remount-ro,emergency_ro", "ext4 ro", "ext4 rw,ro", ""):

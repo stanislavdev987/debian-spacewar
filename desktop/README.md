@@ -2,7 +2,11 @@
 
 Это обычный сеанс **GNOME 48 на Wayland**. Рабочий стол и GDM из Debian, а не Phosh, Android или прошивка с подменённым DPI. Программы X11 запускаются через XWayland. Штатные Nautilus, Console, GNOME Software (PackageKit/DEB и Flatpak), Settings, текстовый редактор, системный монитор и средства диагностики входят в список `packages.txt`. Конкретную версию сборки показывают `cat /etc/debian_version` и `dpkg-query -W gnome-shell mutter mesa-vulkan-drivers`.
 
-На установленной системе `spacewar-apps plasma-mobile` добавляет сеанс Wayland из Debian с клавиатурой Maliit. Перед подтверждением проверьте список APT и место на диске. Выйдите из GNOME, выберите пользователя в GDM и через шестерёнку — **Plasma Mobile**. Вернуться можно там же, выбрав **GNOME**. Профиль не заменяет GDM и не входит в базовый образ.
+Через `spacewar-apps plasma` устанавливается настольная Plasma 6 Wayland с Maliit,
+через `spacewar-apps xfce` — XFCE 4.20 с Xorg и Onboard. Для выбора сеанса выйдите
+из рабочего стола, выберите пользователя в GDM и нажмите шестерёнку. GNOME остаётся
+доступным. Настройки Mutter и экранной клавиатуры GNOME действуют только в GNOME.
+Отдельный профиль `plasma-mobile` устанавливается только по явному запросу.
 
 ## Установка в образ и обновление
 

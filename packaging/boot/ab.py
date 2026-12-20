@@ -64,7 +64,7 @@ def health(m,v,slot,record,media):
     require(not any('slot_suffix' in x for x in args) or v['cmdline_ok'](cmd,slot),'conflicting slot')
     require(set(v['platform_values']('slot_suffix'))<={'_'+slot},'conflicting bootconfig')
     require(all(v['text'](node/'state').strip()=='not attached' for node in Path('/sys/class/udc').iterdir()),'USB attached')
-    return v['check_system'](cmd,True)
+    return v['check_system'](cmd,True,alternatives=True)
 
 def outcome(state,slot):
     if state['phase']=='good':

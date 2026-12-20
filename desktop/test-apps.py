@@ -29,6 +29,11 @@ sudo() { [[ $1 == apt-get ]] || exit 1; echo "$*" >>"$TRACE"; }
         return set(lines[1].split(' install ')[1].split())
 
     desktop = run('desktop')
+    plasma = run('plasma')
+    xfce = run('xfce')
+    assert {'plasma-desktop','kwin-wayland','maliit-keyboard'} <= plasma
+    assert {'xfce4','xserver-xorg-core','xserver-xorg-input-libinput','onboard'} <= xfce
+    assert not {'sddm','lightdm','plasma-mobile'} & (plasma | xfce)
     mobile = run('plasma-mobile')
     assert {'plasma-mobile','kwin-wayland','maliit-keyboard','kscreen'} <= mobile
     assert '--no-install-recommends' in trace.read_text()
@@ -65,13 +70,13 @@ Description: Empty control metadata fixture only
         else:
             run('cider',file,digest,ok=False)
     assert not list(folder.glob('tmp.*'))
-    print('SPACEWAR_APPS_OK: четыре APT-профиля, Docker только явно, Cider: имя/архитектура/SHA')
+    print('SPACEWAR_APPS_OK: GNOME, Plasma, XFCE, Docker только явно, Cider: имя/архитектура/SHA')
 
 if len(sys.argv)>1:
     # Необязательная проверка входа по тому же SHA, что и у источников выпуска.
     import runpy
     index=runpy.run_path(str(repo/'extras/ci/source-index.py'))
-    required = desktop | dev | docker | set((repo/'android/packages.txt').read_text().split())
+    required = desktop | plasma | xfce | dev | docker | set((repo/'android/packages.txt').read_text().split())
     available = {s.splitlines()[0][9:] for s in index['chunks'](sys.argv[1],index['P'])
                  if re.search(r'^Architecture: (arm64|all)$',s,re.M)}
     assert required | mobile <= available, sorted((required | mobile)-available)
@@ -108,15 +113,15 @@ APT::Architectures {{"arm64";}};
 Acquire::Languages "none";
 Debug::NoLocking "true";
 """)
-        for name,pkgs in [('plasma-mobile',mobile),('desktop',desktop),('development',dev),('docker',docker),
+        for name,pkgs in [('plasma',plasma),('xfce',xfce),('plasma-mobile',mobile),('desktop',desktop),('development',dev),('docker',docker),
                           ('android',set((repo/'android/packages.txt').read_text().split())),
                           ('combined',required)]:
             cmd=['/usr/bin/apt-get','-s','--no-remove','install',*sorted(pkgs)]
-            if name=='plasma-mobile': cmd.insert(3,'--no-install-recommends')
+            if name in ('plasma','xfce','plasma-mobile','combined'): cmd.insert(3,'--no-install-recommends')
             proc=subprocess.run(cmd,text=True,capture_output=True,check=True,
                                 env={'PATH':'/usr/bin:/bin','APT_CONFIG':str(cfg),'LC_ALL':'C'})
             additions=set(re.findall(r'^Inst (\S+)', proc.stdout, re.M))
-            if name=='plasma-mobile':
+            if name in ('plasma','xfce','plasma-mobile'):
                 assert not {'sddm','lightdm','plasma-mobile-tweaks','pulseaudio','hexagonrpcd'} & additions
             if name in ('desktop','development','android'):
                 assert not {'docker.io','docker-cli','docker-buildx'} & additions
