@@ -96,6 +96,7 @@ try:
             assert "SPACEWAR_QA_GDM_PAM_LOGIN_OK" in serial()
             assert "SPACEWAR_QA_BASELINE_STAGE_OK" in serial()
             assert "SPACEWAR_QA_GNOME_NATIVE_DEFAULTS_OK" in serial()
+            assert "SPACEWAR_QA_PACKAGEKIT_GNOME_SOFTWARE_OK" in serial()
             assert "SPACEWAR_QA_TOUCH_ENABLE_DISABLE_OK" in serial()
             print("SPACEWAR_QA_GNOME_PAM_AND_WAYLAND_OK", flush=True)
             for retry in range(8):

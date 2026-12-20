@@ -87,6 +87,16 @@ for n in {1..110}; do
         [[ $(as_uid "$uid_me" gsettings get org.gnome.desktop.a11y always-show-universal-access-status) == true ]]
         [[ $(as_uid "$uid_me" gsettings get org.gnome.desktop.input-sources sources) == "[('xkb', 'us'), ('xkb', 'ru')]" ]]
         [[ $(as_uid "$uid_me" gsettings get org.gnome.shell enabled-extensions) == '@as []' ]]
+        test "$(dpkg-query -W -f='${db:Status-Status}' gnome-software)" = installed
+        test "$(dpkg-query -W -f='${db:Status-Status}' gnome-software-plugin-deb)" = installed
+        test "$(dpkg-query -W -f='${db:Status-Status}' packagekit)" = installed
+        gs=$(as_uid "$uid_me" gnome-software --version)
+        [[ $gs =~ ^gnome-software\ [0-9] ]]
+        pk=$(gdbus call --system --dest org.freedesktop.PackageKit \
+          --object-path /org/freedesktop/PackageKit \
+          --method org.freedesktop.PackageKit.GetDaemonState)
+        [[ $pk == "('State:"* ]]
+        echo SPACEWAR_QA_PACKAGEKIT_GNOME_SOFTWARE_OK
         if as_uid "$uid_me" systemctl --user is-active --quiet 'app-spacewar\x2ddisplay\x2dinit@autostart.service'; then
           echo 'Unexpected first-login display switch at GNOME startup' >&2
           exit 1
