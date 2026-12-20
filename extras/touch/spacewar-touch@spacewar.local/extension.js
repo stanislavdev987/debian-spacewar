@@ -93,6 +93,10 @@ export default class SpacewarTouch extends Extension {
             this._removeHandle();
             this._schedulePanelRepair();
         });
+        this._watch(Main.overview, 'showing', () => this._repairPanel());
+        this._watch(Main.overview, 'hiding', () => this._repairPanel());
+        this._watch(Main.overview, 'shown', () => this._schedulePanelRepair());
+        this._watch(Main.overview, 'hidden', () => this._schedulePanelRepair());
         // Track the last physical input without consuming an event.
         this._watch(global.stage, 'captured-event', (_stage, event) => {
             const type = event.type();
