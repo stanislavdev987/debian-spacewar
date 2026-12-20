@@ -221,15 +221,11 @@ try:
     boot=text('/proc/sys/kernel/random/boot_id').strip()
     must(read_regular(ROOT/'tag').decode('ascii')==expected_tag,'different trial installation')
     bound_profile(text('/proc/cmdline'),expected_tag)
-    for i in range(45):
-        if (ROOT/'confirmed').is_file():break
-        time.sleep(2)
-    confirmed=read_regular(ROOT/'confirmed')
-    must(confirmed==read_regular(ROOT/'attempt') and confirmed,'incomplete trial confirmation')
-    state,_=trial_plan(read_regular(ROOT/'baseline').decode())
+    confirmation_result()
+    must(read_regular(ROOT/'baseline').decode()==expected_pin,'unexpected B baseline')
+    state,_=trial_plan(expected_pin)
     must(not state['targets'] and state['boot']==boot,'not confirmed')
     if enable:
-        must(read_regular(ROOT/'baseline').decode()==expected_pin,'unexpected B baseline')
         if not os.path.lexists(ROOT/'enable-ab'):put(ROOT/'enable-ab',expected_tag.encode())
         must(read_regular(ROOT/'enable-ab')==expected_tag.encode(),'different A/B activation')
     print('NP1='+json.dumps(state['baseline']))

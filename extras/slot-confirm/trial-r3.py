@@ -108,6 +108,7 @@ def confirm_trial():
         st=os.fstat(fd)
         must(stat.S_ISREG(st.st_mode) and st.st_uid==0 and not st.st_mode&0o077,'invalid lock')
         fcntl.flock(fd,fcntl.LOCK_EX|fcntl.LOCK_NB)
+        must(not any(os.path.lexists(ROOT/n) for n in ('attempt','confirmed')),'prior R3 confirmation, do not retry')
         binary=pinned_binary()
         state,expected=trial_plan(pin)
         must(state['targets'] and 'boot_a' in state['targets'] and all(n.endswith('_a') for n in state['targets']),'not pending A')
@@ -120,3 +121,16 @@ def confirm_trial():
         verify_operation(binary,expected,slot='a')
         put(ROOT/'confirmed',state['boot'].encode())
         print('R3 confirmed; GPT matches exact plan')
+
+def confirmation_result():
+    for _ in range(45):
+        if os.path.lexists(ROOT/'confirmed'):break
+        if run(['/usr/bin/systemctl','show',UNIT,'-p','ActiveState','--value']).strip()=='failed':break
+        time.sleep(2)
+    if os.path.lexists(ROOT/'confirmed'):
+        confirmed=read_regular(ROOT/'confirmed')
+        must(confirmed and confirmed==read_regular(ROOT/'attempt'),'incomplete trial confirmation')
+        return
+    if os.path.lexists(ROOT/'attempt'):
+        raise Refused('R3 write attempted without verified completion. Preserve GPT and do not retry')
+    raise Refused('No R3 write marker. Check sudo journalctl -b -u '+UNIT+' before proceeding')

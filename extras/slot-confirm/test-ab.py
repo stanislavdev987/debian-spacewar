@@ -93,9 +93,19 @@ with tempfile.TemporaryDirectory() as tmp:
     fd=home/'lock';fd.touch(mode=0o600);real_open=scope['os'].open
     def opened(path,*args):return real_open(fd if str(path).startswith('/run/') else path,*args)
     with patch.object(scope['os'],'open',opened),patch.object(scope['time'],'sleep'),patch.object(Path,'iterdir',return_value=[]),patch.object(scope['os'],'fstat',return_value=Mock(st_mode=0o100600,st_uid=0)):
+        with patch.dict(scope,run=lambda argv:'failed'):
+            try:scope['confirmation_result']()
+            except scope['Refused'] as e:assert 'No R3 write marker' in str(e)
+            else:raise AssertionError('missing confirmation')
+            (home/'attempt').touch()
+            try:scope['confirmation_result']()
+            except scope['Refused'] as e:assert 'do not retry' in str(e)
+            else:raise AssertionError('incomplete confirmation')
+            (home/'attempt').unlink()
         scope['confirm_trial']();write.assert_called_once_with('binary',{},slot='a')
+        with patch.dict(scope,read_regular=Path.read_bytes):scope['confirmation_result']()
         try:scope['confirm_trial']()
-        except FileExistsError:pass
+        except scope['Refused'] as e:assert 'do not retry' in str(e)
         else:raise AssertionError('second confirmation')
         write.assert_called_once()
     print('A/B package, SSH payload, USB sequencing and single-use confirmation OK')

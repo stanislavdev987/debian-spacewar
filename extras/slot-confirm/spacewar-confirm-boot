@@ -525,7 +525,16 @@ def plan(require_gnome=True,*,capture=False,returned=None,trial=None,roles=None,
                 must(flags&SUCCESS and not flags&BAD,"unsafe fallback entry: "+name)
     else:
         slot_gates(a,b,pairs,returned=recovery)
-    success_consistency(current,pairs,slot)
+    # Spacewar fastboot set_active can clear SUCCESS on boot_a alone.
+    # Only the personalized R3 trial can use this layout.
+    if tag is not None and not a&SUCCESS and any(v&SUCCESS for v in pairs):
+        for name,d in where.items():
+            if name=="boot_a":continue
+            flags=ds[d].attrs(name)
+            must(flags&SUCCESS and not flags&BAD and bool(flags&ACTIVE)==name.endswith("_a"),
+                 "unexpected R3 companion flags: "+name)
+    else:
+        success_consistency(current,pairs,slot)
     if capture:
         must(b&SUCCESS,"only a confirmed B can be pinned")
         check_pair_types(ds,where)

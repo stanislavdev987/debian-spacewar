@@ -117,6 +117,13 @@ class Durability(unittest.TestCase):
             self.assertEqual(p.returncode,0,p)
             F.verified_same(f,size,F.changed(attrs,{n[:-1]+"a" for n in F.LISTED}))
 
+    def test_fastboot_pending_boot_a_only(self):
+        attrs={**dict.fromkeys(F.LISTED,0x7b<<48),**{n[:-1]+"a":0x107f<<48 for n in F.LISTED},
+               "boot_a":0x37<<48,"boot_b":0x62<<48}
+        f,p=run(self.box(),True,attrs,sec=4096,slot="a",suffix=False)
+        self.assertEqual(p.returncode,0,p)
+        F.verified_same(f,4096,F.changed(attrs,{"boot_a"}))
+
     def test_b_confirmation_preserves_failed_a(self):
         attrs={**A,"boot_a":F.UNBOOTABLE}
         for size in (512,4096):

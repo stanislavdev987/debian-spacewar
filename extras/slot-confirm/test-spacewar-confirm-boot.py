@@ -332,6 +332,26 @@ class Policy(unittest.TestCase):
                 inv.return_value=layout(**flags)
                 with self.subTest(flags=flags),self.assertRaises(p.Refused):p.plan(trial=pin)
 
+    def test_fastboot_only_cleared_boot_a(self):
+        flags={"boot_a":0x37<<48,"boot_b":0x62<<48}
+        for base in ("dtbo","vendor_boot","abl"):
+            flags[base+"_a"]=0x7f<<48
+            flags[base+"_b"]=0x7b<<48
+        def layout():
+            return parse(f.disk("sde",tuple(flags),4096,flags),4096)
+        opts=dict(trial="a"*64,roles={},tag="1"*32)
+        with patch.object(p,"inventory",side_effect=lambda _:({"sde":layout()},dict.fromkeys(flags,"sde"))), \
+             patch.object(p,"health",return_value=("id","session")),patch.object(p,"baseline",return_value=opts["trial"]), \
+             patch.object(p,"check_trial_image") as image:
+            state,expected=p.plan(**opts)
+            self.assertEqual(state["targets"],["boot_a"])
+            self.assertEqual(expected["sde"],layout().expected(["boot_a"]))
+            image.assert_called_once()
+            with self.assertRaises(p.Refused):p.plan(trial=opts["trial"])
+            for name,bit in (("abl_a",p.SUCCESS),("dtbo_a",p.ACTIVE),("abl_b",p.ACTIVE),
+                             ("vendor_boot_b",p.BAD),("dtbo_b",p.SUCCESS)):
+                with patch.dict(flags,{name:flags[name]^bit}),self.assertRaises(p.Refused):p.plan(**opts)
+
     def test_a_requires_image_on_disk_and_marker(self):
         cmd="spacewar.image=clip10-a1 systemd.mask=hexagonrpcd.service systemd.mask=spacewar-swap.service"
         g=Mock(sec=4096)
