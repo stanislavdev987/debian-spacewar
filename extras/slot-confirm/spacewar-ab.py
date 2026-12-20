@@ -129,7 +129,10 @@ def main():
     parser.add_argument('--apply',action='store_true');parser.add_argument('--return-b',action='store_true')
     parser.add_argument('--rescue',action='store_true',help='Start with temporary R3 over USB before SSH; requires --apply')
     parser.add_argument('--ram-only',action='store_true',help='Test R3 via fastboot boot only. Automatic ext4 repair may write userdata.')
+    parser.add_argument('--from-ram',action='store_true',help='Continue in the verified --ram-only session without a second RAM boot')
     args=parser.parse_args();home=Path.home();folder=home/'np1-r3'
+    require(not args.from_ram or not (args.ram_only or args.check_local or args.return_b or args.rescue or args.enable_ab),
+            'incompatible --from-ram options')
     require(not args.ram_only or not (args.apply or args.check_local or args.return_b or args.rescue),
             '--ram-only cannot be combined with another operation')
     require(not args.check_local or not (args.apply or args.return_b or args.rescue),'local check only')
@@ -146,7 +149,7 @@ def main():
     tools=Tools(args)
     tools.executable('fastboot')
     require(not os.path.lexists(home/'np1-r2/trial.attempt'),'old R2 attempt; check current slot')
-    if args.apply:folder.mkdir(mode=0o700,exist_ok=True)
+    if args.apply or args.ram_only:folder.mkdir(mode=0o700,exist_ok=True)
     if os.path.lexists(folder):
         st=folder.lstat()
         require(not folder.is_symlink() and folder.is_dir() and st.st_uid==os.getuid() and not st.st_mode&0o077,'unsafe state directory')
@@ -157,6 +160,7 @@ def main():
         args.serial=(folder/'trial.attempt').read_text().strip()
         return phone.main(args)
     prior=os.path.lexists(folder/'trial.attempt')
+    receipt=folder/'ram.ok'
     if args.ram_only:
         require(not prior and not os.path.lexists(home/'np1-r2/boot-a.attempt'),'unresolved trial')
         tag=os.urandom(16).hex()
@@ -164,26 +168,37 @@ def main():
         input('B verified. Shut down Debian normally. Enter Fastboot, connect USB to HONOR, then press Enter: ')
         rescue_boot(tools,home,data,tag,expected=serial)
         arm(args.ip,pin,sums,source,False,tag,serial)
+        with tempfile.NamedTemporaryFile(dir=folder,delete=False) as f:
+            f.write((tag+' '+serial).encode('ascii'));f.flush();os.fsync(f.fileno())
+        os.replace(f.name,receipt)
         print('R3 RAM / GNOME OK. Boot images unchanged. No slot selected or confirmed.')
         return
+    rescue_serial=None
+    if args.from_ram:
+        require(not prior and not receipt.is_symlink() and receipt.is_file() and receipt.stat().st_size<=161,
+                'missing RAM receipt or existing trial')
+        ram_tag,rescue_serial=receipt.read_text('ascii').split()
+        require(re.fullmatch('[0-9a-f]{32}',ram_tag) and re.fullmatch('[A-Za-z0-9][A-Za-z0-9._-]{1,127}',rescue_serial),
+                'invalid RAM receipt')
     if not args.apply and not prior:print('Read-only check. No service install or Fastboot writes.',flush=True)
     if args.apply and not prior and not args.rescue:
         print('Replaces boot_a, ERASES vendor_boot_a and dtbo_a, then activates A. Android A will no longer boot.')
         require(sys.stdin.isatty() and input('Install one-shot root service on Debian for A confirmation? Type ARM: ')=='ARM','cancelled')
     # Reuse the ID only before any Fastboot write (e.g. cancelled USB prompt).
     pending=folder/'pending.id'
-    tag=os.urandom(16).hex()
+    tag=ram_tag if args.from_ram else os.urandom(16).hex()
     if prior:require(os.path.lexists(pending),'missing original trial ID')
     if args.apply or prior:
         if os.path.lexists(pending):
             require(not pending.is_symlink() and pending.is_file() and pending.stat().st_size==32,'invalid pending ID')
-            tag=pending.read_text('ascii')
+            saved_tag=pending.read_text('ascii')
+            require(not args.from_ram or saved_tag==tag,'another trial already prepared')
+            tag=saved_tag
         else:
             with pending.open('x') as f:
                 f.write(tag);f.flush();os.fsync(f.fileno())
     personalized(data,tag)
     if not prior:
-        rescue_serial=None
         if args.rescue:
             require(not os.path.lexists(home/'np1-r2/boot-a.attempt'),'unresolved old write')
             rescue_serial=rescue_boot(tools,home,data,tag)

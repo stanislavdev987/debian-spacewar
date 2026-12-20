@@ -69,13 +69,19 @@ print({'flash':'Writing','erase':'Erasing','set_active':'Setting current slot to
                 if ok:assert (b'R3 RAM / GNOME OK' if '--ram-only' in opts else b'A CONFIRMED / B MATCHES') in out,out
         finally:os.close(m);os.close(s)
     invoke(b'\n',False,'--ram-only')
+    invoke(b'\n',False,'--from-ram',apply=False)
     invoke(b'\nR3\n\n',True,'--ram-only',apply=False)
-    assert (work/'ram').exists() and not (work/'ops').exists() and not (root/'np1-r3').exists()
+    folder=root/'np1-r3'
+    assert (work/'ram').exists() and not (work/'ops').exists() and list(folder.iterdir())==[folder/'ram.ok']
+    invoke(b'ARM\n\nCANCEL\n',False,'--from-ram')
+    assert (folder/'pending.id').read_text()==(folder/'ram.ok').read_text().split()[0]
+    assert not (work/'ops').exists()
     (work/'ram').unlink()
     invoke(b'ARM\n\nCANCEL\n',False);assert not (work/'ops').exists()
     invoke(b'CANCEL\n',False,'--rescue');assert not (work/'ram').exists()
     invoke(b'R3\n\nARM\n\nTRIAL A\n\n',True,'--rescue');assert (work/'ram').exists()
     invoke(b'\n',False,'--rescue');invoke(b'\n',True)
+    invoke(b'\n',False,'--from-ram')
     invoke(b'\n',True,apply=False)
     invoke(b'\n',False,'--enable-ab',apply=False)
     (work/'opt-in').touch()
