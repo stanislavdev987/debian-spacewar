@@ -1,9 +1,10 @@
 # Debian 13 Desktop · Nothing Phone (1) / Spacewar A063
 
-**Для установленного Debian №10 в B** подготовлен [переход на R3](extras/slot-confirm/README-RU.md)
-с [Recovery и проверкой EXT4](boot/recovery/README-RU.md). Он сохраняет общую
-userdata. Режим `install` старого установщика стирает её. Автооткат ABL на A063
-ещё требует аппаратной проверки.
+Для установленного Debian подготовлен [переход на R3](extras/slot-confirm/README-RU.md)
+с [Recovery и проверкой EXT4](boot/recovery/README-RU.md). На проверенном A063
+оба слота A и B подтверждены, а `userdata` сохраняется как общий EXT4-раздел.
+Автооткат ABL после намеренно неудачной загрузки ещё требует отдельной
+аппаратной проверки. Режим `install` старого установщика userdata стирает.
 
 **Профиль 0.1.1:** [обновлённая проверка USB с Honor / Termux без root и с Linux](extras/HOST-RU.md) · [GNOME, SSH и VPN](extras/README.md) · [проверки на аппарате](extras/ACCEPTANCE.md). Для 0.1.1 используйте `extras/probe/phone.py` вместо `boot/phone.py`.
 
