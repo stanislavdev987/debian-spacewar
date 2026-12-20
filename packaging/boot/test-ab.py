@@ -61,15 +61,27 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not a['failed_display'](dict(probe,text=lambda _: '90.00 5.00'))
     g.update(check_lun=lambda v,s:None,health=lambda *args,**kw:('new' if 'switch' in events else 'old','gnome'),
              failed_display=lambda v:fault=='display')
-    for fault in ('short','tamper','fallback','late-tamper','display','success'):
+    protected=b'\n'.join(b'APT::NeverAutoRemove:: '+row.strip() for row in
+                         (here/'retention.conf').read_bytes().splitlines() if row.strip().startswith(b'"'))
+    def command(*args):
+        if args==('/usr/bin/dpkg','--audit'):return b'unconfigured' if fault=='dpkg' else b''
+        if args==('/usr/bin/apt-config','dump'):return b'' if fault=='autoremove' else protected
+        assert args==('/usr/bin/sync','-f','/')
+        if fault=='sync':raise OSError('ext4 writeback')
+    m['run']=m['check_packages'].__globals__['run']=command
+    for fault in ('dpkg','autoremove','sync','short','tamper','fallback','late-tamper','display','success'):
         ds['d']=initial;images.update(start);events.clear();m['store'](journal,good)
         if fault=='tamper':images['b']=b'bad'
         try:run(m,v,(new,img(new)))
         except (OSError,ValueError):
+            if fault in ('dpkg','autoremove','sync'):
+                assert not events and images==start and json.loads(state.read_bytes())==good
+                continue
             assert fault in ('short','tamper') and 'switch' not in events
             if fault=='short':
                 assert images==start and json.loads(state.read_bytes())['phase']=='restored'
             continue
+        assert fault not in ('dpkg','autoremove','sync','short','tamper')
         assert events==['write','switch','settled'] and images['a']==start['a'] and json.loads(state.read_bytes())['phase']=='pending'
         if fault=='fallback':ds['d']=initial
         if fault=='display':

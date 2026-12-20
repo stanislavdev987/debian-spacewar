@@ -386,7 +386,7 @@ def power():
 def read_medium(fd):
     # O_DIRECT requires aligned buffers for both reads and writes.
     with mmap.mmap(-1, LIMIT) as buf:
-        need(os.preadv(fd, [buf], 0) == LIMIT, 'Короткое чтение boot_b')
+        need(os.preadv(fd, [buf], 0) == LIMIT, 'Короткое чтение boot')
         return buf[:]
 
 
@@ -395,7 +395,7 @@ def write_medium(fd, data):
     with mmap.mmap(-1, len(data)) as buf:
         buf[:] = data
         if os.pwrite(fd, buf, 0) != len(data):
-            raise OSError('Короткая запись boot_b')
+            raise OSError('Короткая запись boot')
     os.fsync(fd)
 
 
@@ -431,7 +431,7 @@ def block(pair, writing=False, *, slot="b"):
         need(stat.S_ISBLK(st.st_mode) and st.st_rdev == number and boot_device(slot) == pair,
              'Устройство изменилось')
         size, = struct.unpack('Q', fcntl.ioctl(fd, 0x80081272, bytes(8)))  # BLKGETSIZE64
-        need(size == LIMIT, 'Неверный размер boot_b')
+        need(size == LIMIT, 'Неверный размер boot_'+slot)
         yield fd
     finally:
         os.close(fd)
@@ -552,6 +552,13 @@ def checked(item):
     return Bundle(ROOT, item['abi']).verify(item)
 
 
+def check_packages():
+    need(not run('/usr/bin/dpkg', '--audit'), 'Незавершённое обновление пакетов')
+    protected = run('/usr/bin/apt-config', 'dump').decode()
+    for key in ('linux-image-spacewar', 'linux-dtb-spacewar', 'spacewar-boot', 'spacewar-initramfs'):
+        need('APT::NeverAutoRemove:: "^'+key+'-[0-9]";' in protected, 'Нарушена защита autoremove')
+
+
 def execute(action):
     with exclusive():
         pair = live()
@@ -568,13 +575,10 @@ def execute(action):
         del media
         candidate = None
         if action == 'activate':
-            need(not run('/usr/bin/dpkg', '--audit'), 'Незавершённое обновление пакетов')
+            check_packages()
             run('/usr/lib/spacewar/apt-guard', 'check')
             abi = valid(regular(CURRENT).decode().strip())
             candidate = checked(authenticated(abi)).ident
-            protected = run('/usr/bin/apt-config', 'dump').decode()
-            for key in ('linux-image-spacewar', 'linux-dtb-spacewar', 'spacewar-boot', 'spacewar-initramfs'):
-                need('APT::NeverAutoRemove:: "^'+key+'-[0-9]";' in protected, 'Нарушена защита autoremove')
         after, target = plan(action, state, active, old.ident, candidate)
         name = target if target else after['good']
         label = action+' B '+name['abi']+' '+name['boot'][:12]

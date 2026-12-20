@@ -188,11 +188,14 @@ def transaction(m,v,candidate=None):
     if abi==current['abi']:return
     require(subprocess.run(['/usr/bin/dpkg','--compare-versions',abi,'gt',current['abi']]).returncode==0,'downgrade')
     expected=switch_plan(v,ds,where,peer)
+    m['check_packages']()
     firmware(m,abi,stage=True)
+    # Flush modules and firmware on the shared EXT4 before touching the spare boot.
+    m['run']('/usr/bin/sync','-f','/')
     tag=os.urandom(16).hex();new=stamp(image,tag)
     require(len(new)<=m['LIMIT'] and len(new)%4096==0,'image size')
     new=new.ljust(m['LIMIT'],b'\0');target=dict(abi=abi,tag=tag,slot=peer,hash=m['sha'](new))
-    pair=m['boot_device'](peer);unchanged()
+    pair=m['boot_device'](peer);unchanged();m['power']()
     require(pair[0]==v['partition']('boot_'+peer)[0] and pair[1]!=m['boot_device'](slot)[1],'target changed')
     store(dict(state,phase='writing',next=target))
     with m['block'](pair,writing=True,slot=peer) as fd:
