@@ -87,6 +87,18 @@ with tempfile.TemporaryDirectory() as tmp:
             try:digest()
             except scope['Refused']:pass
             else:raise AssertionError('unexpected image')
+    units=home/'units';units.mkdir()
+    root=home/'spacewar-r3';root.mkdir(mode=0o700)
+    (root/'seed.img').write_bytes(data)
+    for name in ('attempt','confirmed'):(root/name).write_bytes(b'id')
+    for version in ('r2','r3'):
+        script=home/('spacewar-'+version)/'trial.py'
+        script.parent.mkdir(exist_ok=True);script.write_bytes(b'script')
+        (units/('spacewar-'+version+'.service')).write_text('ConditionKernelCommandLine=spacewar.recovery='+version+'\nExecStart=/usr/bin/python3 -IB '+str(script)+'\n')
+    with patch.dict(scope,ROOT=root,read_regular=lambda p,*a:p.read_bytes(),run=lambda cmd:'inactive'):
+        archive=root/scope['retire_trials'](units)
+        assert len(list(archive.iterdir()))==4 and not list(units.iterdir())
+        assert scope['retire_trials'](units) is None and (root/'seed.img').exists()
     write=Mock();state={'targets':['boot_a'],'boot':'uuid'}
     scope.update(ROOT=home,save_seed=Mock(),platform_values=lambda k:[],read_regular=lambda p:{'roles.json':b'{}','tag':tag.encode(),'baseline':pin.encode()}[p.name],health=Mock(),pinned_binary=lambda:'binary',verify_operation=write,
                  text=lambda p:cmd,plan=Mock(return_value=(state,{})))

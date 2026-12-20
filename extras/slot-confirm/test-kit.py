@@ -70,6 +70,7 @@ print({'flash':'Writing','erase':'Erasing','set_active':'Setting current slot to
         finally:os.close(m);os.close(s)
     invoke(b'\n',False,'--ram-only')
     invoke(b'\n',False,'--from-ram',apply=False)
+    invoke(b'\n',False,'--retire',apply=False)
     invoke(b'\nR3\n\n',True,'--ram-only',apply=False)
     folder=root/'np1-r3'
     assert (work/'ram').exists() and not (work/'ops').exists() and list(folder.iterdir())==[folder/'ram.ok']
@@ -83,6 +84,8 @@ print({'flash':'Writing','erase':'Erasing','set_active':'Setting current slot to
     invoke(b'\n',False,'--rescue');invoke(b'\n',True)
     invoke(b'\n',False,'--from-ram')
     invoke(b'\n',True,apply=False)
+    invoke(b'\n',False,'--retire')
+    invoke(b'\n',True,'--retire',apply=False)
     invoke(b'\n',False,'--enable-ab',apply=False)
     (work/'opt-in').touch()
     invoke(b'\n',True,'--enable-ab')

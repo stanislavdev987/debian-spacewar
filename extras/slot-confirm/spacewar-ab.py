@@ -124,6 +124,7 @@ def main():
     parser=argparse.ArgumentParser(allow_abbrev=False);add_options(parser)
     parser.add_argument('--ip',default=HOST)
     parser.add_argument('--check-local',action='store_true',help='Verify the kit and offline backups without SSH or USB')
+    parser.add_argument('--retire',action='store_true',help='Archive the one-shot installer units after verified migration')
     parser.add_argument('--backup',type=Path,help='Directory with the six original boot images')
     parser.add_argument('--enable-ab',action='store_true',help='Authorize future signed A/B rotations after a verified trial')
     parser.add_argument('--apply',action='store_true');parser.add_argument('--return-b',action='store_true')
@@ -131,6 +132,9 @@ def main():
     parser.add_argument('--ram-only',action='store_true',help='Test R3 via fastboot boot only. Automatic ext4 repair may write userdata.')
     parser.add_argument('--from-ram',action='store_true',help='Continue in the verified --ram-only session without a second RAM boot')
     args=parser.parse_args();home=Path.home();folder=home/'np1-r3'
+    require(not args.retire or (os.path.lexists(folder/'trial.attempt') and not any(
+        (args.apply,args.return_b,args.ram_only,args.from_ram,args.rescue,args.enable_ab,args.check_local))),
+        '--retire requires an existing trial and no other operation')
     require(not args.from_ram or not (args.ram_only or args.check_local or args.return_b or args.rescue or args.enable_ab),
             'incompatible --from-ram options')
     require(not args.ram_only or not (args.apply or args.check_local or args.return_b or args.rescue),
@@ -147,7 +151,7 @@ def main():
         print('R3 and six original backups match. No SSH or USB access.')
         return
     tools=Tools(args)
-    tools.executable('fastboot')
+    if not args.retire:tools.executable('fastboot')
     require(not os.path.lexists(home/'np1-r2/trial.attempt'),'old R2 attempt; check current slot')
     if args.apply or args.ram_only:folder.mkdir(mode=0o700,exist_ok=True)
     if os.path.lexists(folder):
@@ -216,7 +220,7 @@ def main():
     else:
         print('Existing trial: verify result without repeating Fastboot.')
     from receipt import collect
-    status=source+f'\nexpected_tag={tag!r}\nenable={args.enable_ab!r}\nexpected_pin={pin!r}\n'.encode()+b'''
+    status=source+f'\nexpected_tag={tag!r}\nenable={args.enable_ab!r}\nretire={args.retire!r}\nexpected_pin={pin!r}\n'.encode()+b'''
 try:
     boot=text('/proc/sys/kernel/random/boot_id').strip()
     must(read_regular(ROOT/'tag').decode('ascii')==expected_tag,'different trial installation')
@@ -225,6 +229,8 @@ try:
     must(read_regular(ROOT/'baseline').decode()==expected_pin,'unexpected B baseline')
     state,_=trial_plan(expected_pin)
     must(not state['targets'] and state['boot']==boot,'not confirmed')
+    if retire:
+        print('Installer archive:',retire_trials() or 'already retired')
     if enable:
         if not os.path.lexists(ROOT/'enable-ab'):put(ROOT/'enable-ab',expected_tag.encode())
         must(read_regular(ROOT/'enable-ab')==expected_tag.encode(),'different A/B activation')

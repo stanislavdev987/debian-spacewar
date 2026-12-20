@@ -127,6 +127,36 @@ def wait_boot_partitions():
     run(['/usr/bin/udevadm','wait','--settle','--timeout=8',
          *(str(L/(base+'_'+slot)) for base in BOOT_MIB for slot in 'ab')])
 
+def retire_trials(units=Path('/etc/systemd/system')):
+    # Keep the seed, receipts, rollback journal and all boot media intact.
+    import tempfile
+    confirmed=read_regular(ROOT/'confirmed')
+    must(confirmed and confirmed==read_regular(ROOT/'attempt'),'incomplete trial')
+    must(sha(read_regular(ROOT/'seed.img',R3_SIZE))==R3_SHA,'invalid seed')
+    must(not os.path.lexists(ROOT.with_name('spacewar-r2')/'attempt'),'unresolved R2 trial')
+    paths=[]
+    for version in ('r2','r3'):
+        unit=units/('spacewar-'+version+'.service')
+        if not os.path.lexists(unit):continue
+        script=ROOT.with_name('spacewar-'+version)/'trial.py'
+        st=script.parent.lstat()
+        must(stat.S_ISDIR(st.st_mode) and st.st_uid==os.geteuid() and not st.st_mode&0o022,'unsafe trial directory')
+        body=read_regular(unit)
+        must(b'ConditionKernelCommandLine=spacewar.recovery='+version.encode() in body.splitlines()
+             and b'ExecStart=/usr/bin/python3 -IB '+bytes(script) in body.splitlines(),'different trial unit')
+        must(run(['/usr/bin/systemctl','show',unit.name,'-p','ActiveState','--value']).strip()
+             in ('inactive','failed'),'trial still running')
+        read_regular(script,65536)
+        paths.append((unit,script))
+    if not paths:return
+    archive=Path(tempfile.mkdtemp(prefix='retired-',dir=ROOT))
+    for unit,script in paths:
+        run(['/usr/bin/systemctl','disable',unit.name])
+        unit.rename(archive/unit.name)
+        script.rename(archive/(unit.stem+'.py'))
+    run(['/usr/bin/systemctl','daemon-reload'])
+    return archive.name
+
 def confirmation_result():
     for _ in range(45):
         if os.path.lexists(ROOT/'confirmed'):break
