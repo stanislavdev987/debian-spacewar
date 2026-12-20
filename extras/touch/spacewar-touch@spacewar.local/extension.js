@@ -35,6 +35,8 @@ export default class SpacewarTouch extends Extension {
         this._synthetic = false;
         this._overrideHardware = false;
         this._physicalNodes = new Set();
+        this._panelRepair = null;
+        this._panelRepairTimer = 0;
 
         this._panel = new PanelMenu.Button(0.5, 'Клавиатура, окна и масштаб');
         this._panel.add_child(new St.Icon({
@@ -62,9 +64,10 @@ export default class SpacewarTouch extends Extension {
         });
         Main.panel.addToStatusArea('spacewar-touch', this._panel, 1, 'left');
         const actions = SystemActions.getDefault();
+        this._canLock = actions.canLockScreen;
         this._lock = new St.Button({
             style_class: 'panel-button spacewar-touch-lock', accessible_name: 'Заблокировать экран',
-            can_focus: true, reactive: true, track_hover: true, visible: actions.canLockScreen,
+            can_focus: true, reactive: true, track_hover: true, visible: this._canLock,
             child: new St.Icon({icon_name: 'system-lock-screen-symbolic'}),
         });
         this._lock.connect('clicked', () => {
@@ -72,7 +75,8 @@ export default class SpacewarTouch extends Extension {
                 actions.activateLockScreen();
         });
         this._watch(actions, 'notify::can-lock-screen', () => {
-            this._lock.visible = actions.canLockScreen;
+            this._canLock = actions.canLockScreen;
+            this._lock.visible = this._canLock;
         });
         Main.panel._leftBox.add_child(this._lock);
         this._updatePanel();
@@ -87,7 +91,13 @@ export default class SpacewarTouch extends Extension {
             this._manual = false;
             this._clear();
             this._removeHandle();
+            this._schedulePanelRepair();
         });
+        this._watch(Main.sessionMode, 'updated', () => this._schedulePanelRepair());
+        this._watch(Main.panel, 'notify::visible', () => this._schedulePanelRepair());
+        this._watch(Main.panel, 'style-changed', () => this._schedulePanelRepair());
+        this._watch(Main.panel._leftBox, 'child-added', () => this._schedulePanelRepair());
+        this._watch(Main.panel._leftBox, 'child-removed', () => this._schedulePanelRepair());
         // Track the last physical input without consuming an event.
         this._watch(global.stage, 'captured-event', (_stage, event) => {
             const type = event.type();
@@ -116,6 +126,43 @@ export default class SpacewarTouch extends Extension {
         this._strut?.destroy();
         this._strut = this._original = null;
         this._scale.hide();
+    }
+
+    _schedulePanelRepair() {
+        if (!this._active || !this._panelRepair || this._panelRepairTimer)
+            return;
+        this._panelRepairTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 180, () => {
+            this._panelRepairTimer = 0;
+            this._repairPanel();
+            return GLib.SOURCE_REMOVE;
+        });
+    }
+
+    _repairPanel() {
+        const saved = this._panelRepair;
+        if (!saved || !this._active)
+            return;
+        const {box, left, right, height, edge, inset, side} = saved;
+        if (!box || box.get_parent() !== Main.panel)
+            return;
+        if (!Main.panel.has_style_class_name('spacewar-phone'))
+            Main.panel.add_style_class_name('spacewar-phone');
+        Main.panel.height = side === 'top' ? Math.max(48, edge) : 48;
+        box.margin_left = left + (side === 'left' ? edge : inset || 0);
+        box.margin_right = right + (side === 'right' ? edge : 0);
+        if (this._panel?.container?.get_parent() !== box) {
+            const container = this._panel?.container;
+            if (container) {
+                const parent = container.get_parent();
+                parent?.remove_child(container);
+                box.insert_child_at_index(container, 1);
+            }
+        }
+        if (this._lock && this._lock.get_parent() !== Main.panel._leftBox)
+            Main.panel._leftBox.add_child(this._lock);
+        if (this._lock)
+            this._lock.visible = this._canLock;
+        this._scale?.show();
     }
 
     _updatePanel() {
@@ -149,6 +196,10 @@ export default class SpacewarTouch extends Extension {
             box, left: box.margin_left, right: box.margin_right, clock, timeOnly: clock.time_only,
             height: panel.natural_height_set ? panel.natural_height : -1,
         };
+        this._panelRepair = {
+            box, left: box.margin_left, right: box.margin_right,
+            height: this._original.height, edge, inset, side,
+        };
         panel.add_style_class_name('spacewar-phone');
         clock.time_only = portrait || clock.time_only;
         panel.height = side === 'top' ? Math.max(48, edge) : 48;
@@ -177,6 +228,7 @@ export default class SpacewarTouch extends Extension {
                 row.setOrnament(PopupMenu.Ornament.CHECK);
         }
         this._scale.visible = scales.length > 0;
+        this._repairPanel();
     }
 
     _setScale(scale) {
@@ -517,6 +569,11 @@ export default class SpacewarTouch extends Extension {
         this._removeHandle();
         this._query?.cancel();
         this._query = null;
+        if (this._panelRepairTimer) {
+            GLib.source_remove(this._panelRepairTimer);
+            this._panelRepairTimer = 0;
+        }
+        this._panelRepair = null;
         this._resetPanel();
         this._lock?.destroy();
         this._lock = this._scale = null;
