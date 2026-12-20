@@ -37,13 +37,14 @@ def personalized(data,tag,*,rescue=False):
     return data[:64]+cmd.ljust(512,b'\0')+data[576:]
 
 
-def rescue_boot(tools,home,data,tag):
+def rescue_boot(tools,home,data,tag,expected=None):
     from host import lines,serial_rows
     from preflight import fastboot_report
     from receipt import require
     devices=serial_rows(tools.call('fastboot','devices'),adb=False)
     require(len(devices)==1,'connect one Spacewar in Fastboot')
     serial=devices[0][0]
+    require(expected is None or serial==expected,'USB serial differs from Debian')
     state,status=fastboot_report(tools,recovery=True,expected_serial=serial)
     require(status=='b-already-active' and state['has_slot']['boot']=='yes','unsafe B')
     require(sys.stdin.isatty() and input('Boot R3 in RAM on '+serial+'? Automatic repair may write userdata. Type R3: ')=='R3','cancelled')
@@ -127,7 +128,10 @@ def main():
     parser.add_argument('--enable-ab',action='store_true',help='Authorize future signed A/B rotations after a verified trial')
     parser.add_argument('--apply',action='store_true');parser.add_argument('--return-b',action='store_true')
     parser.add_argument('--rescue',action='store_true',help='Start with temporary R3 over USB before SSH; requires --apply')
+    parser.add_argument('--ram-only',action='store_true',help='Test R3 via fastboot boot only. Automatic ext4 repair may write userdata.')
     args=parser.parse_args();home=Path.home();folder=home/'np1-r3'
+    require(not args.ram_only or not (args.apply or args.check_local or args.return_b or args.rescue),
+            '--ram-only cannot be combined with another operation')
     require(not args.check_local or not (args.apply or args.return_b or args.rescue),'local check only')
     require(not args.enable_ab or (args.apply and not args.return_b),'--enable-ab requires --apply and a verified trial')
     backups=[args.backup] if args.backup else list(home.glob('np1-backup.*/boot'))
@@ -153,6 +157,15 @@ def main():
         args.serial=(folder/'trial.attempt').read_text().strip()
         return phone.main(args)
     prior=os.path.lexists(folder/'trial.attempt')
+    if args.ram_only:
+        require(not prior and not os.path.lexists(home/'np1-r2/boot-a.attempt'),'unresolved trial')
+        tag=os.urandom(16).hex()
+        serial,_,_=arm(args.ip,pin,sums,source,False,tag)
+        input('B verified. Shut down Debian normally. Enter Fastboot, connect USB to HONOR, then press Enter: ')
+        rescue_boot(tools,home,data,tag,expected=serial)
+        arm(args.ip,pin,sums,source,False,tag,serial)
+        print('R3 RAM / GNOME OK. Boot images unchanged. No slot selected or confirmed.')
+        return
     if not args.apply and not prior:print('Read-only check. No service install or Fastboot writes.',flush=True)
     if args.apply and not prior and not args.rescue:
         print('Replaces boot_a, ERASES vendor_boot_a and dtbo_a, then activates A. Android A will no longer boot.')

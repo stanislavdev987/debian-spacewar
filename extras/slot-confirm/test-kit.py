@@ -66,8 +66,12 @@ print({'flash':'Writing','erase':'Erasing','set_active':'Setting current slot to
             with subprocess.Popen([sys.executable,'-I',app,*(('--apply',) if apply else ()),*opts],cwd=work,env={'HOME':tmp,'TERMUX_VERSION':'fixture','PATH':tmp},stdin=s,stdout=subprocess.PIPE,stderr=subprocess.STDOUT) as p:
                 os.write(m,keys);out=p.communicate(timeout=40)[0]
                 assert (p.returncode==0)==ok,out
-                if ok:assert b'A CONFIRMED / B MATCHES' in out,out
+                if ok:assert (b'R3 RAM / GNOME OK' if '--ram-only' in opts else b'A CONFIRMED / B MATCHES') in out,out
         finally:os.close(m);os.close(s)
+    invoke(b'\n',False,'--ram-only')
+    invoke(b'\nR3\n\n',True,'--ram-only',apply=False)
+    assert (work/'ram').exists() and not (work/'ops').exists() and not (root/'np1-r3').exists()
+    (work/'ram').unlink()
     invoke(b'ARM\n\nCANCEL\n',False);assert not (work/'ops').exists()
     invoke(b'CANCEL\n',False,'--rescue');assert not (work/'ram').exists()
     invoke(b'R3\n\nARM\n\nTRIAL A\n\n',True,'--rescue');assert (work/'ram').exists()

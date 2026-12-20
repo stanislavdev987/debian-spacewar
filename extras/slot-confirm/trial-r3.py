@@ -56,8 +56,8 @@ def prepare_trial(pin,images,script,apply,tag,rescue_serial=None):
         serials=[Path('/proc/device-tree/serial-number').read_bytes().rstrip(b'\0').decode('ascii')]
     must(len(serials)==1 and re.fullmatch('[A-Za-z0-9][A-Za-z0-9._-]{1,127}',serials[0]),'no unique serial')
     must(rescue_serial is None or serials==[rescue_serial],'SSH device differs from USB')
+    if rescue_serial is not None:check_system(text('/proc/cmdline'),True)
     if apply:
-        if rescue_serial is not None:check_system(text('/proc/cmdline'),True)
         must(not os.path.lexists('/var/lib/spacewar-r2/attempt'),'old R2 confirmation attempt')
         for path in ('/usr/bin/python3','/usr/bin/systemctl','/usr/bin/loginctl','/usr/bin/findmnt','/usr/sbin/blkid'):
             must(os.access(path,os.X_OK),'missing '+path)
