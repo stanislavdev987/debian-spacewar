@@ -93,11 +93,6 @@ export default class SpacewarTouch extends Extension {
             this._removeHandle();
             this._schedulePanelRepair();
         });
-        this._watch(Main.sessionMode, 'updated', () => this._schedulePanelRepair());
-        this._watch(Main.panel, 'notify::visible', () => this._schedulePanelRepair());
-        this._watch(Main.panel, 'style-changed', () => this._schedulePanelRepair());
-        this._watch(Main.panel._leftBox, 'child-added', () => this._schedulePanelRepair());
-        this._watch(Main.panel._leftBox, 'child-removed', () => this._schedulePanelRepair());
         // Track the last physical input without consuming an event.
         this._watch(global.stage, 'captured-event', (_stage, event) => {
             const type = event.type();
@@ -147,9 +142,15 @@ export default class SpacewarTouch extends Extension {
             return;
         if (!Main.panel.has_style_class_name('spacewar-phone'))
             Main.panel.add_style_class_name('spacewar-phone');
-        Main.panel.height = side === 'top' ? Math.max(48, edge) : 48;
-        box.margin_left = left + (side === 'left' ? edge : inset || 0);
-        box.margin_right = right + (side === 'right' ? edge : 0);
+        const panelHeight = side === 'top' ? Math.max(48, edge) : 48;
+        const targetLeft = left + (side === 'left' ? edge : inset || 0);
+        const targetRight = right + (side === 'right' ? edge : 0);
+        if (Main.panel.height !== panelHeight)
+            Main.panel.height = panelHeight;
+        if (box.margin_left !== targetLeft)
+            box.margin_left = targetLeft;
+        if (box.margin_right !== targetRight)
+            box.margin_right = targetRight;
         if (this._panel?.container?.get_parent() !== box) {
             const container = this._panel?.container;
             if (container) {
