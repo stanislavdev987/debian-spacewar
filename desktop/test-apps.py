@@ -12,7 +12,13 @@ with tempfile.TemporaryDirectory() as name:
     folder = Path(name)
     script = folder/'profile'
     script.write_text('''dpkg() { [[ $1 == --print-architecture ]] && echo arm64; }
-sudo() { [[ $1 == apt-get ]] || exit 1; echo "$*" >>"$TRACE"; }
+sudo() {
+    if [[ "$*" == 'systemctl enable --now spacewar-voice.service' ]]; then
+        grep -q 'python3-alsaaudio' "$TRACE" || exit 1
+        return
+    fi
+    [[ $1 == apt-get ]] || exit 1; echo "$*" >>"$TRACE"
+}
 ''' + src.replace('. /etc/os-release', 'ID=debian; VERSION_CODENAME=trixie'))
     trace = folder/'calls'
 
@@ -29,6 +35,8 @@ sudo() { [[ $1 == apt-get ]] || exit 1; echo "$*" >>"$TRACE"; }
         return set(lines[1].split(' install ')[1].split())
 
     desktop = run('desktop')
+    phone = run('phone')
+    assert phone == {'gnome-calls','chatty','callaudiod','python3-alsaaudio','python3-gi'}
     plasma = run('plasma')
     xfce = run('xfce')
     assert {'plasma-desktop','kwin-wayland','maliit-keyboard'} <= plasma
@@ -76,7 +84,7 @@ if len(sys.argv)>1:
     # Необязательная проверка входа по тому же SHA, что и у источников выпуска.
     import runpy
     index=runpy.run_path(str(repo/'extras/ci/source-index.py'))
-    required = desktop | plasma | xfce | dev | docker | set((repo/'android/packages.txt').read_text().split())
+    required = desktop | phone | plasma | xfce | dev | docker | set((repo/'android/packages.txt').read_text().split())
     available = {s.splitlines()[0][9:] for s in index['chunks'](sys.argv[1],index['P'])
                  if re.search(r'^Architecture: (arm64|all)$',s,re.M)}
     assert required | mobile <= available, sorted((required | mobile)-available)

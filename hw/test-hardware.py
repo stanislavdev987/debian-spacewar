@@ -173,6 +173,28 @@ class Runtime(unittest.TestCase):
         probe.write_text('')
         AUDIO['run'](self.r,lambda _:self.fail('Карта уже обнаружена'))
         self.assertFalse(probe.read_text())
+    def test_voice(self):
+        from unittest.mock import Mock
+        voice=runpy.run_path(HERE/'files/usr/lib/spacewar/voice')
+        self.write('pcm0p/info','id: MultiMedia1 (*)\n')
+        for n in (6,3):
+            for side in 'pc':
+                self.write(f'pcm{n}{side}/info','id: CS-Voice (*)\n')
+            if n==6:
+                self.assertEqual(voice['device'](self.r),'hw:NP1,6')
+        with self.assertRaises(RuntimeError):
+            voice['device'](self.r)
+        manager=Mock()
+        modem=Mock()
+        manager.get_objects.return_value=[modem]
+        props={'Plugin':'qcom-soc','Calls':['call1','call2']}
+        modem.get_interface.return_value.get_cached_property.side_effect=lambda k: Mock(unpack=lambda:props[k])
+        manager.get_interface.side_effect=lambda path,_: Mock(get_cached_property=lambda k: Mock(unpack=lambda:props[path]))
+        for a,b,on in [(3,0,False),(1,6,True),(2,7,True),(5,4,True),(7,7,False)]:
+            props.update(call1=a,call2=b)
+            self.assertEqual(voice['active'](manager),on)
+        props.update(Plugin='other',call1=4)
+        self.assertFalse(voice['active'](manager))
     def test_audio_unsafe(self):
         probe,c=self.platform()
         for path,value in [(c/'driver','busy'),(c/'driver_override','other'),

@@ -55,6 +55,17 @@ python3 hw/prepare-private.py "$raw" "$ref" "$owner" \
 варианта платы и сигнала под нагрузкой остаются параметры драйвера Linux.
 Настройками зарядки управляет прошивка через PMIC GLINK.
 
+## Звонки и SMS
+
+`spacewar-apps phone` устанавливает из Debian GNOME Calls, Chatty, callaudiod
+и зависимости, затем включает `spacewar-voice.service`. Служба использует
+принцип [q6voiced](https://gitlab.nura.eco/nura/q6voiced) и находит дуплексный
+CS-Voice на карте NP1 по имени. При исходящем или принятом звонке встроенного
+модема она открывает аппаратные каналы ALSA без записи аудио. При завершении
+последнего активного звонка освобождает оба канала. Вызовы через Bluetooth,
+работа VoLTE и слышимость в обоих направлениях требуют аппаратной проверки.
+Отключить обработчик можно командой `sudo systemctl disable --now spacewar-voice.service`.
+
 ## Что запускается и почему
 
 - **Firmware.** Путь OEM `lib/firmware/qcom/sm7325/nothing/spacewar/` переходит в `/usr/lib/firmware/qcom/sm7325/nothing/spacewar/`. Семь ссылок в итоговом DTB: ADSP, CDSP, MPSS (modem), WPSS, IPA, A660 ZAP и VPU. Модуль FT3680 запрашивает там же `focaltech_ts_novatek.bin` (119 284 байта, SHA-256 `04205403dd3fab89edc9e361e3b9cd8abbdac574e2b9e7cafc9cab310c514726`). Данные DSP, ACDB и сенсоров остаются в `/usr/share/qcom/sm7325/Nothing/spacewar/`. Одна лишь поставка ACDB не означает загрузку голосовой калибровки. Поддержка звонков здесь не заявлена.

@@ -14,7 +14,8 @@ fi
 case "$1" in
     phone)
         sudo apt-get update
-        sudo apt-get --no-remove --no-install-recommends install gnome-calls chatty
+        sudo apt-get --no-remove --no-install-recommends install gnome-calls chatty callaudiod python3-alsaaudio python3-gi
+        sudo systemctl enable --now spacewar-voice.service
         ;;
     desktop)
         sudo apt-get update
