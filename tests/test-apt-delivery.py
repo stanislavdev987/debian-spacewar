@@ -28,7 +28,8 @@ def main():
     require("kernel/package.sh", "pkg=linux-$kind-spacewar-$v")
     require("boot/package.sh", "spacewar-initramfs")
     require("packaging/boot/package.sh", "spacewar-boot-manager",
-            "spacewar-r3-stage.timer", "try-restart spacewar-r3-stage.timer")
+            "spacewar-r3-stage.timer", "90spacewar-stage-boot")
+    require("packaging/boot/90spacewar-stage-boot", "DPkg::Post-Invoke-Success", "try-restart spacewar-r3-stage.timer")
     require("packaging/boot/spacewar-r3-stage.service",
             "ConditionPathExists=/var/lib/spacewar-r3/enable-ab")
     require("packaging/boot/README.md", "подписанный APT", "FastbootD",
