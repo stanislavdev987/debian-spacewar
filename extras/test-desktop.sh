@@ -159,6 +159,8 @@ PY
 if (( !base )); then
     assert_package gir1.2-gudev-1.0
     assert_package spacewar-workstation
+    ctrl=$(dpkg-query -W -f='${Version}' spacewar-bootctrl)
+    dpkg-query -W -f='${Depends}\n' spacewar-boot-manager | grep -Fq "spacewar-bootctrl (= $ctrl)"
     UUID=spacewar-touch@spacewar.local
     active=$(gsettings get org.gnome.shell enabled-extensions)
     [[ "$active" != *"'$UUID'"* ]]

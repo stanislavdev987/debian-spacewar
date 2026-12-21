@@ -26,15 +26,6 @@ def put(path,data):
     try:os.fsync(fd)
     finally:os.close(fd)
 
-def platform_values(key):
-    values=[]
-    for path in ('/proc/bootconfig','/proc/device-tree/chosen/bootargs'):
-        try:raw=Path(path).read_bytes().rstrip(b'\0').decode('ascii')
-        except FileNotFoundError:continue
-        for m in re.finditer(r'(?:^|\s)androidboot\.'+re.escape(key)+r'\s*=\s*([^\s]*)',raw):
-            values.append(m[1].strip('"'))
-    return values
-
 def prepare_trial(pin,images,script,apply,tag,rescue_serial=None):
     pinned_binary()
     current,live,_,abl=backup_receipt(stage=True,rescue=tag if rescue_serial is not None else None)
@@ -121,11 +112,6 @@ def confirm_trial():
         verify_operation(binary,expected,slot='a')
         put(ROOT/'confirmed',state['boot'].encode())
         print('R3 confirmed; GPT matches exact plan')
-
-def wait_boot_partitions():
-    # udev may still be recreating UFS partition nodes after a GPT change.
-    run(['/usr/bin/udevadm','wait','--settle','--timeout=8',
-         *(str(L/(base+'_'+slot)) for base in BOOT_MIB for slot in 'ab')])
 
 def retire_trials(units=Path('/etc/systemd/system')):
     # Keep the seed, receipts, rollback journal and all boot media intact.

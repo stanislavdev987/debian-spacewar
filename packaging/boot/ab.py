@@ -125,6 +125,16 @@ def firmware(m,abi,*,stage=False,root=Path('/')):
         require(m['sha'](m['regular'](dest/rel))==digest,'Debian firmware mismatch: '+str(rel))
 
 
+def verify_bundle(m,record):
+    # The APT index may already have moved on by the time this slot boots.
+    abi=record['abi']
+    pin=record.get('bundle')
+    require(isinstance(pin,dict) and pin.get('abi')==abi,'missing signed bundle identity')
+    m['Bundle'](m['ROOT'],abi).verify(pin)
+    if abi!=m['REPAIR']['abi']:
+        firmware(m,abi)
+
+
 def transaction(m,v,candidate=None):
     journal=STATE/'updates';path=journal/'state.json'; m['ensure_state_dir'](journal)
     store=lambda record:m['store'](journal,record)
@@ -138,7 +148,7 @@ def transaction(m,v,candidate=None):
         require(m['sha'](seed)==v['R3_SHA'] and media.startswith(stamp(seed,tag)),'invalid seed')
         pin=m['regular'](STATE/'baseline').decode()
         require(v['baseline'](ds,where,roles=json.loads(m['regular'](STATE/'roles.json')))==pin,'fallback changed')
-        good=dict(slot='a',tag=tag,abi='7.2.9-spacewar49972059687',hash=m['sha'](media))
+        good=dict(slot='a',tag=tag,abi=m['REPAIR']['abi'],bundle=m['base_repair_id'](),hash=m['sha'](media))
         state=dict(phase='good',good=good,reserve=m['sha'](slot_image(m,v,'b')))
     else:state=json.loads(m['regular'](path))
     v['verify_roles'](ds,where,json.loads(m['regular'](STATE/'roles.json')))
@@ -147,6 +157,7 @@ def transaction(m,v,candidate=None):
         health(m,v,slot,state['good'],media);check_lun(v,slot)
         flags=ds[where['boot_'+slot]].attrs('boot_'+slot)
         require(flags&v['SUCCESS'] and not flags&v['BAD'],'unconfirmed fallback')
+        verify_bundle(m,state['good'])
         store(dict(state,phase='rolled-back'));return
     current=state['good'] if action=='update' else state['next']
     failed=action=='confirm' and failed_display(v)
@@ -159,7 +170,8 @@ def transaction(m,v,candidate=None):
         now,names=inventory()
         require(names==where and now==ds and v['pinned_binary']()==binary and health(m,v,slot,current,media,desktop=not failed)==h,'state changed')
     if action=='confirm':
-        if not failed:firmware(m,current['abi'])
+        if failed and (state.get('reboot_requested') or h[0]==state['source_boot']):return
+        verify_bundle(m,state['good'] if failed else current)
         edits={d:[] for d in ds}
         for name,d in where.items():
             if name.startswith('vendor_boot_'):continue
@@ -173,7 +185,6 @@ def transaction(m,v,candidate=None):
         require(slot_image(m,v,slot)==media and slot_image(m,v,peer)==other,'media changed before confirmation')
         if failed:
             # qbootctl -s starts a trial with one retry. Never loop on a stuck ABL.
-            if state.get('reboot_requested') or h[0]==state['source_boot']:return
             m['power']()
             require(failed_display(v),'display recovered or session started')
             store(dict(state,reboot_requested=h[0]))
@@ -184,17 +195,19 @@ def transaction(m,v,candidate=None):
         store(dict(phase='good',good=current,reserve=state['good']['hash']));return
     if not candidate:return
     m['power']()
-    abi,image=candidate
+    identity,image=candidate
+    abi=identity['abi']
     if abi==current['abi']:return
     require(subprocess.run(['/usr/bin/dpkg','--compare-versions',abi,'gt',current['abi']]).returncode==0,'downgrade')
     expected=switch_plan(v,ds,where,peer)
     m['check_packages']()
+    verify_bundle(m,current)
     firmware(m,abi,stage=True)
     # Flush modules and firmware on the shared EXT4 before touching the spare boot.
     m['run']('/usr/bin/sync','-f','/')
     tag=os.urandom(16).hex();new=stamp(image,tag)
     require(len(new)<=m['LIMIT'] and len(new)%4096==0,'image size')
-    new=new.ljust(m['LIMIT'],b'\0');target=dict(abi=abi,tag=tag,slot=peer,hash=m['sha'](new))
+    new=new.ljust(m['LIMIT'],b'\0');target=dict(abi=abi,bundle=identity,tag=tag,slot=peer,hash=m['sha'](new))
     pair=m['boot_device'](peer);unchanged();m['power']()
     require(pair[0]==v['partition']('boot_'+peer)[0] and pair[1]!=m['boot_device'](slot)[1],'target changed')
     store(dict(state,phase='writing',next=target))
@@ -219,7 +232,6 @@ def transaction(m,v,candidate=None):
 def main():
     m=runpy.run_path('/usr/sbin/spacewar-boot')
     v=runpy.run_path('/usr/sbin/spacewar-confirm-boot')
-    v.update(runpy.run_path(str(KIT/'trial-r3.py'),init_globals=v))
     require(os.geteuid()==0 and os.uname().machine=='aarch64','native ARM64 only')
     m['ensure_state_dir'](STATE)
     require(m['regular'](STATE/'enable-ab')==m['regular'](STATE/'tag'),'unarmed A/B')

@@ -25,7 +25,10 @@ with tempfile.TemporaryDirectory() as tmp:
     manager.update(ROOT=tree,CURRENT=current,exclusive=nullcontext,
                    run=lambda *a:guard(root,manager['INDEX'],'check'),
                    signed_index=lambda **kw:index(lists,key,**kw))
-    def stage(data):r3['stage'](manager,kit,data,digest,root/'output')
+    def stage(data):
+        identity,image=r3['stage'](manager,kit,data,digest,root/'output')
+        assert identity==manager['Bundle'](tree,abi.name).verify().ident
+        assert image==(root/'output'/(abi.name+'.img')).read_bytes()
     stage(blob);stage(blob)
     path=root/'output'/(abi.name+'.img')
     assert b'panic=30' in path.read_bytes()[64:576].split()

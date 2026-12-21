@@ -79,7 +79,7 @@ def stage(manager, kit, original, digest, destination):
                 os.rename(file,path)
             manager['fsync_state_dir'](destination)
         print('R3 staged:',abi,manager['sha'](out))
-        return abi,out
+        return identity,out
 
 
 if __name__=='__main__':

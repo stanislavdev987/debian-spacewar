@@ -74,7 +74,7 @@ kit="$tree/usr/lib/spacewar/bootkit"
 install -Dm644 "$repo/boot/recovery/recovery.sh" "$kit/recovery/recovery.sh"
 cc -Os -static -s -Wall -Werror -DAUTO_FSCK "$repo/boot/recovery/menu.c" -o "$kit/recovery/menu"
 install -m644 "$repo/boot/recovery/menu.c" "$doc/"
-install -m755 "$src/r3.py" "$src/ab.py" "$repo/extras/slot-confirm/trial-r3.py" "$kit/"
+install -m755 "$src/r3.py" "$src/ab.py" "$kit/"
 install -Dm644 "$src/spacewar-r3-stage.service" "$tree/usr/lib/systemd/system/spacewar-r3-stage.service"
 install -Dm644 "$src/spacewar-r3-stage.timer" "$tree/usr/lib/systemd/system/spacewar-r3-stage.timer"
 mkdir -p "$tree/usr/lib/systemd/system/timers.target.wants"
@@ -90,5 +90,11 @@ chmod 0644 "$tree/usr/lib/spacewar/bootkit/repair-10.json"
     echo "X-Spacewar-Boot-Manager-SHA256: $(sha256sum "$tree/usr/sbin/spacewar-boot" | cut -d' ' -f1)"
 } > "$tree/DEBIAN/control"
 printf '%s\n' "$v" > "$tree/usr/lib/spacewar-initramfs/candidate"
-echo 'Suggests: e2fsck-static, spacewar-bootctrl (>= 0.2.2-4)' >> "$tree/DEBIAN/control"
-finish "spacewar-boot-$v (= $version), python3, sqv, apt, systemd, util-linux, udev" "Native Spacewar kernel selection and recovery tools"
+echo 'Suggests: e2fsck-static' >> "$tree/DEBIAN/control"
+# Only the full profile builds the matching bootctrl package.
+dep="spacewar-boot-$v (= $version), python3, sqv, apt, systemd, util-linux, udev"
+ctrl=$(python3 -IB "$repo/extras/ci/public.py" --version spacewar-bootctrl)
+if [[ -f "$dest/spacewar-bootctrl_${ctrl}_arm64.deb" ]]; then
+    dep+=", spacewar-bootctrl (= $ctrl)"
+fi
+finish "$dep" "Native Spacewar kernel selection and recovery tools"

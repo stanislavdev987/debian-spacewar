@@ -92,6 +92,20 @@ def check_root_mount(line):
     must("rw" in options and not options.intersection({"ro","emergency_ro"}),
          "root is not a healthy writable ext4 mount")
 
+def platform_values(key):
+    values=[]
+    for path in ('/proc/bootconfig','/proc/device-tree/chosen/bootargs'):
+        try:raw=Path(path).read_bytes().rstrip(b'\0').decode('ascii')
+        except FileNotFoundError:continue
+        for m in re.finditer(r'(?:^|\s)androidboot\.'+re.escape(key)+r'\s*=\s*([^\s]*)',raw):
+            values.append(m[1].strip('"'))
+    return values
+
+def wait_boot_partitions():
+    # udev may still be recreating UFS partition nodes after a GPT change.
+    run(['/usr/bin/udevadm','wait','--settle','--timeout=8',
+         *(str(L/(base+'_'+slot)) for base in BOOT_MIB for slot in 'ab')])
+
 def bound_profile(cmd,tag):
     must(isinstance(tag,str) and re.fullmatch('[0-9a-f]{32}',tag),'bad R3 trial ID')
     args=cmd.split()

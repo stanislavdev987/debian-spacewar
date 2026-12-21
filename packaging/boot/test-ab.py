@@ -40,7 +40,15 @@ with tempfile.TemporaryDirectory() as tmp:
     def img(abi):return (bytes(64)+('spacewar.mode=internal spacewar.recovery=r3 spacewar.kver='+abi).encode()).ljust(4096,b'\0')
     images={'a':a['stamp'](img(old),tag),'b':bytes(4096)};start=images.copy();events=[]
     journal=root/'updates';state=journal/'state.json'
-    good=dict(phase='good',good=dict(slot='a',abi=old,tag=tag,hash=m['sha'](images['a'])),reserve=m['sha'](images['b']))
+    identity={abi:dict(abi=abi,manifest=m['sha'](abi.encode())) for abi in (old,new)}
+    good=dict(phase='good',good=dict(slot='a',abi=old,bundle=identity[old],tag=tag,hash=m['sha'](images['a'])),reserve=m['sha'](images['b']))
+    class Bundle:
+        def __init__(self,root,abi):self.abi=abi
+        def verify(self,pin):
+            assert pin==identity[self.abi]
+            if (fault,self.abi) in (('missing-reserve',old),('missing-modules',new)):
+                raise ValueError('missing modules')
+    m['Bundle']=Bundle
     def update_gpt(expected):
         headers,arr=expected['d'];ds['d']=replace(ds['d'],headers=headers,arr=arr)
     def switch(cmd,timeout):
@@ -69,21 +77,27 @@ with tempfile.TemporaryDirectory() as tmp:
         assert args==('/usr/bin/sync','-f','/')
         if fault=='sync':raise OSError('ext4 writeback')
     m['run']=m['check_packages'].__globals__['run']=command
-    for fault in ('dpkg','autoremove','sync','short','tamper','fallback','late-tamper','display','success'):
+    for fault in ('dpkg','autoremove','sync','short','tamper','fallback','late-tamper','display','missing-reserve','missing-modules','success'):
         ds['d']=initial;images.update(start);events.clear();m['store'](journal,good)
         if fault=='tamper':images['b']=b'bad'
-        try:run(m,v,(new,img(new)))
+        try:run(m,v,(identity[new],img(new)))
         except (OSError,ValueError):
-            if fault in ('dpkg','autoremove','sync'):
+            if fault in ('dpkg','autoremove','sync','missing-reserve'):
                 assert not events and images==start and json.loads(state.read_bytes())==good
                 continue
             assert fault in ('short','tamper') and 'switch' not in events
             if fault=='short':
                 assert images==start and json.loads(state.read_bytes())['phase']=='restored'
             continue
-        assert fault not in ('dpkg','autoremove','sync','short','tamper')
+        assert fault not in ('dpkg','autoremove','sync','short','tamper','missing-reserve')
         assert events==['write','switch','settled'] and images['a']==start['a'] and json.loads(state.read_bytes())['phase']=='pending'
         if fault=='fallback':ds['d']=initial
+        if fault=='missing-modules':
+            try:run(m,v)
+            except ValueError as e:assert str(e)=='missing modules' and 'confirm' not in events
+            else:raise AssertionError('confirmed without modules')
+            assert json.loads(state.read_bytes())['phase']=='pending'
+            continue
         if fault=='display':
             with patch.object(g['time'],'sleep'),patch.dict(v,run=lambda cmd:events.append(cmd)):
                 run(m,v);run(m,v)
