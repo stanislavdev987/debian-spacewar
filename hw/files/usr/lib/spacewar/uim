@@ -9,6 +9,8 @@ import time
 
 QMI = ('/usr/bin/qmicli', '--silent', '-p', '-d', 'qrtr://0')
 STATUS = '--uim-get-card-status'
+SLOTS = '--uim-get-slot-status'
+NO_ATR = 'error: no-atr-received (3)'
 
 
 def primary(text):
@@ -21,12 +23,25 @@ def primary(text):
     return m[1] if m else None
 
 
-def choose(text, preferred='auto'):
+def single_card(text):
+    # A063 reports both logical slots active even with only one card.
+    rows = re.findall(r'(?m)^  Physical slot (\d+):\n +Card status: (\w+)\n'
+                      r' +Slot status: active\n +Logical slot: (\d+)$', text)
+    if len(rows) != 2 or len(re.findall(r'(?m)^  Physical slot ', text)) != 2:
+        return None
+    if sorted((p, n) for p, _, n in rows) != [('1','1'), ('2','2')]:
+        return None
+    if sorted(state for _, state, _ in rows) == ['absent','present']:
+        return next(n for _, state, n in rows if state == 'present')
+
+
+def choose(text, preferred='auto', physical=''):
     if primary(text) != 'absent' or preferred not in ('1', '2', 'auto'):
         return None
     candidates = []
     slots = set()
     present = 0
+    expected = single_card(physical) if physical else None
     for no, section in re.findall(r'(?ms)^Slot \[(\d+)\]:(.*?)(?=^Slot \[|\Z)', text):
         if no not in ('1','2') or no in slots:
             return None
@@ -35,6 +50,8 @@ def choose(text, preferred='auto'):
             continue
         states = re.findall(r"(?m)^[ \t]*Card state: '([^']+)'[ \t]*$", section)
         if states == ['absent']:
+            continue
+        if states == [NO_ATR] and expected and no != expected:
             continue
         if states != ['present']:
             return None
@@ -75,6 +92,8 @@ def select(slot, request=call, clock=time.monotonic, wait=time.sleep):
             if primary(status) != 'absent':
                 return 'Сессия уже существует. Без изменений.'
             selected = choose(status,slot)
+            if not selected and slot == 'auto' and NO_ATR in status and clock() + 3 <= deadline:
+                selected = choose(status, slot, request(SLOTS, 3) or '')
             if selected and selected == previous and clock() + 9 <= deadline:
                 no,aid = selected
                 change = '--uim-change-provisioning-session=activate=yes,session-type=primary-gw-provisioning,slot='+no+',aid='+aid

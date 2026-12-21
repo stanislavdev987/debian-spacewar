@@ -38,7 +38,9 @@ configure(){
     hash=$(printf '%s' "spacewar-bluetooth:$id" | sha256sum)
     mac="02:${hash:0:2}:${hash:2:2}:${hash:4:2}:${hash:6:2}:${hash:8:2}"
     internal "$hci" || return 0
-    mgmt "$index" public-addr "$mac" >/dev/null
+    state=$(mgmt "$index" public-addr "$mac") || return 1
+    # MGMT_OP_SET_PUBLIC_ADDRESS returns the remaining missing options.
+    grep -Eq "^hci$index .* complete, options:[[:space:]]*$" <<<"$state"
 }
 for h in /sys/class/bluetooth/hci*; do
     [[ ${h##*/} =~ ^hci([0-9]+)$ ]] || continue

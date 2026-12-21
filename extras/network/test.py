@@ -68,6 +68,20 @@ for server,name in [('2001:db8::1','dns.example.org'),('192.0.2.1','dns.example.
     assert args.count('~.')==1 and args.count('-1000')==2
     assert ('127.0.0.2' if name is None else server+'#'+name) in args
 rejects(x['connection'],'--help')
+mobile=x['mobile']
+mobile.__globals__['target']=lambda: None
+for profile in ('gsm:other','802-11-wireless:mobile-data','802-11-wireless:home'):
+    calls=[]
+    mobile.__globals__['nm']=lambda *args: calls.append(args) or profile
+    if profile.endswith(':home'):
+        mobile()
+        assert calls[1][:2]==('connection','add')
+        opts=dict(zip(calls[1][2::2],calls[1][3::2]))
+        assert opts['gsm.home-only']==opts['gsm.auto-config']=='yes'
+        assert opts['connection.autoconnect']=='no' and 'gsm.apn' not in opts
+    else:
+        rejects(mobile)
+        assert len(calls)==1
 # Проверяем решение о повторной активации, не вызывая nmcli.
 choose=x['retry_plan']
 for active,devices,expected in [(cid,'wifi:connected',False),('','wifi:disconnected',False),

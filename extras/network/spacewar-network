@@ -134,6 +134,16 @@ def disarm():
 def nm(*args):
     return sp.check_output(['nmcli','--wait','15',*args],text=True,timeout=22).strip()
 
+def mobile():
+    target()
+    profiles=nm('-g','TYPE,NAME','connection','show').splitlines()
+    must(not any(line.startswith('gsm:') or line.endswith(':mobile-data') for line in profiles),
+         'Уже есть профиль GSM или mobile-data. Проверьте его в NetworkManager.')
+    nm('connection','add','type','gsm','ifname','*','con-name','mobile-data',
+       'gsm.auto-config','yes','gsm.home-only','yes','connection.autoconnect','no',
+       'ipv4.route-metric','850','ipv6.route-metric','850')
+    print('Создан mobile-data. Включите его в NetworkManager для передачи данных.')
+
 def retry_plan(cid):
     active=nm('-g','UUID','connection','show','--active').splitlines()
     if cid in active:
@@ -216,6 +226,7 @@ def dns(a):
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     cmd=parser.add_subparsers(dest='cmd',required=True)
+    cmd.add_parser('mobile',help='Создать профиль GSM с автоматическим APN без подключения')
     for act in ('render','arm'):
         p=cmd.add_parser(act,help='Вывести правила' if act=='render' else 'Включить правила и защиту при старте NM')
         p.add_argument('tunnel')
@@ -237,6 +248,7 @@ def main():
     p.add_argument('name',nargs='?')
     a=parser.parse_args()
     if a.cmd in ('render','arm'): guard(a)
+    elif a.cmd=='mobile': mobile()
     elif a.cmd=='disarm': disarm()
     elif a.cmd=='maintain': maintain()
     elif a.cmd=='reconnect': enable_retry(a.uuid)

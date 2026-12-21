@@ -115,7 +115,19 @@ class Runtime(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 UIM['select']('auto',ask,lambda:sec[0],wait)
         self.assertLessEqual(sec[0],38)
-        return [s for s in calls if s!=UIM['STATUS']]
+        return [s for s in calls if s not in (UIM['STATUS'],UIM['SLOTS'])]
+    def test_no_atr_empty_slot(self):
+        c=EMPTY+"Slot [1]:\n\tCard state: 'error: no-atr-received (3)'\n"+CARD.format(n=2)
+        slots=''.join(f'  Physical slot {n}:\n     Card status: {state}\n'
+                      f'     Slot status: active\n    Logical slot: {n}\n'
+                      for n,state in [(1,'absent'),(2,'present')])
+        ok="\tPrimary GW:   slot '2', application '1'\n"
+        self.assertIsNone(CHOOSE(c))
+        self.assertEqual(len(self.qmi([c,slots,c,slots,None,ok])),1)
+        for bad in (None,slots*2,slots.replace('absent','present'),slots.replace('active','inactive'),
+                    slots.replace('Logical slot: 2','Logical slot: 1'),slots.replace('present','absent')):
+            self.assertEqual(self.qmi([c,slots,c,bad]*3),[])
+        self.assertIsNone(CHOOSE(c.replace('no-atr-received','power-down'),physical=slots))
     def test_confirm_usim(self):
         c=EMPTY+CARD.format(n=2)
         ok="\tPrimary GW:   slot '2', application '1'\n"
@@ -193,7 +205,8 @@ class Runtime(unittest.TestCase):
 [[ -p /dev/stdin ]] && read -r || exit 1
 case "$3" in
 config) echo "missing options: $OPTIONS ";;
-public-addr) printf '%s %s\\n' "$2" "$4" >> "$DIR/issued";;
+public-addr) printf '%s %s\\n' "$2" "$4" >> "$DIR/issued"
+             echo "hci$2 Set Public Address complete, options: $LEFT";;
 *) exit 1;;
 esac
 """)
@@ -209,6 +222,9 @@ esac
             self.assertFalse((self.r/'issued').exists())
         self.shell('bluetooth',OPTIONS='public-address')
         self.assertRegex((self.r/'issued').read_text(),r'^1 02(:[0-9a-f]{2}){5}\n$')
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.shell('bluetooth',OPTIONS='public-address',LEFT='public-address')
+        self.assertEqual(len((self.r/'issued').read_text().splitlines()),2)
     def test_iw_frequencies(self):
         path='sys/class/ieee80211/phy0/device/of_node/compatible'
         self.write(path,b'qcom,wcn6750-wifi\0')
