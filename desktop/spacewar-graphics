@@ -13,7 +13,7 @@ kms=$(timeout 10 modetest -M msm -c 2>&1) || fail 'modetest -M msm -c завер
 grep -Ei 'DSI-|1080x2400' <<<"$kms"
 grep -Eq '[[:space:]]connected[[:space:]]+DSI-[[:digit:]]+' <<<"$kms" || fail 'Нет подключённой DSI-панели MSM.'
 grep -q '1080x2400' <<<"$kms" || fail 'Нет родного разрешения.'
-timeout 15 spacewar-backlight || fail 'Нет подтверждения яркости Visionox и режима питания.'
+timeout 15 spacewar-backlight --current || fail 'Нет подтверждения яркости Visionox и режима питания.'
 found_touch=0
 for dev in /dev/input/event*; do
     [[ -e "$dev" ]] || continue

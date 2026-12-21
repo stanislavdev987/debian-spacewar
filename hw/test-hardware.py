@@ -82,7 +82,7 @@ class Hardware(unittest.TestCase):
         for p in [HERE/'install.sh',HERE/'files/usr/lib/spacewar/bluetooth',HERE/'files/usr/lib/spacewar/late-dsp',HERE/'files/usr/sbin/spacewar-check-hw']:
             subprocess.run(['bash','-n',p],check=True)
         if shutil.which('udevadm') and int(subprocess.check_output(['udevadm','--version']).strip().split(b'.')[0])>=254:
-            subprocess.run(['udevadm','verify',HERE/'files/usr/lib/udev/rules.d/89-spacewar.rules'],check=True)
+            subprocess.run(['udevadm','verify',*(HERE/'files/usr/lib/udev/rules.d').glob('*.rules')],check=True)
 
 UIM=runpy.run_path(HERE/'files/usr/lib/spacewar/uim')
 AUDIO=runpy.run_path(HERE/'files/usr/lib/spacewar/audio-reprobe')
@@ -115,7 +115,19 @@ class Runtime(unittest.TestCase):
             with self.assertRaises(RuntimeError):
                 UIM['select']('auto',ask,lambda:sec[0],wait)
         self.assertLessEqual(sec[0],38)
-        return [s for s in calls if s!=UIM['STATUS']]
+        return [s for s in calls if s not in (UIM['STATUS'],UIM['SLOTS'])]
+    def test_no_atr_empty_slot(self):
+        c=EMPTY+"Slot [1]:\n\tCard state: 'error: no-atr-received (3)'\n"+CARD.format(n=2)
+        slots=''.join(f'  Physical slot {n}:\n     Card status: {state}\n'
+                      f'     Slot status: active\n    Logical slot: {n}\n'
+                      for n,state in [(1,'absent'),(2,'present')])
+        ok="\tPrimary GW:   slot '2', application '1'\n"
+        self.assertIsNone(CHOOSE(c))
+        self.assertEqual(len(self.qmi([c,slots,c,slots,None,ok])),1)
+        for bad in (None,slots*2,slots.replace('absent','present'),slots.replace('active','inactive'),
+                    slots.replace('Logical slot: 2','Logical slot: 1'),slots.replace('present','absent')):
+            self.assertEqual(self.qmi([c,slots,c,bad]*3),[])
+        self.assertIsNone(CHOOSE(c.replace('no-atr-received','power-down'),physical=slots))
     def test_confirm_usim(self):
         c=EMPTY+CARD.format(n=2)
         ok="\tPrimary GW:   slot '2', application '1'\n"
@@ -123,6 +135,40 @@ class Runtime(unittest.TestCase):
         self.assertEqual(len(changes),1)
         self.assertTrue(changes[0].endswith('slot=2,aid=A0000000871002'))
         self.assertEqual(self.qmi([ok]),[])
+    def test_dds_only_for_single_primary_in_second_tray(self):
+        from unittest.mock import Mock, patch
+        status="Primary GW: slot '2', application '1'\nSecondary GW: session doesn't exist\n"
+        slots=''.join(f'  Physical slot {n}:\n     Card status: {state}\n'
+                      f'     Slot status: active\n    Logical slot: {n}\n'
+                      for n,state in [(1,'absent'),(2,'present')])
+        get,change=UIM['GET_DDS'],UIM['SWITCH_DDS']
+        with patch('subprocess.check_output',return_value='42 1 0 0 75 DSD'),patch('time.sleep'):
+            for readings,dds,commands in [
+                    ([status,slots]*2,[2,None,1],[get,change,get]),
+                    ([status,slots],[1],[get]),
+                    ([status,slots,status,slots.replace('absent','present')],[2],[get]),
+                    ([status,slots.replace('absent','present')],[],[]),
+                    ([status.replace("session doesn't exist","slot '1', application '1'")],[],[])]:
+                query=Mock(side_effect=dds)
+                UIM['align_data']('auto',Mock(side_effect=readings),query)
+                self.assertEqual([args.args for args in query.call_args_list],[(75,m) for m in commands])
+            query=Mock(side_effect=[2,None,2])
+            with self.assertRaises(RuntimeError):
+                UIM['align_data']('auto',Mock(side_effect=[status,slots]*2),query)
+            self.assertEqual(query.call_count,3)
+    def test_dds_wire(self):
+        from unittest.mock import patch
+        import struct,socket
+        with patch.object(socket,'AF_QIPCRTR',42,create=True),patch('socket.socket') as factory:
+            sock=factory.return_value.__enter__.return_value
+            for extra in (b'',struct.pack('<BHI',17,4,0)):
+                body=struct.pack('<BHIBHI',2,4,0,16,4,2)+extra
+                reply=struct.pack('<BHHH',2,1,0x4f,len(body))+body
+                sock.recvfrom.return_value=(reply,(0,75))
+                self.assertEqual(UIM['dsd'](75,UIM['GET_DDS']),2)
+                sock.recvfrom.return_value=(reply,(0,76))
+                with self.assertRaises(ValueError):
+                    UIM['dsd'](75,UIM['GET_DDS'])
     def test_no_retry_after_ambiguous_activation(self):
         c=EMPTY+CARD.format(n=1)
         self.assertEqual(len(self.qmi([c,c,None,None],False)),1)
@@ -161,6 +207,28 @@ class Runtime(unittest.TestCase):
         probe.write_text('')
         AUDIO['run'](self.r,lambda _:self.fail('Карта уже обнаружена'))
         self.assertFalse(probe.read_text())
+    def test_voice(self):
+        from unittest.mock import Mock
+        voice=runpy.run_path(HERE/'files/usr/lib/spacewar/voice')
+        self.write('pcm0p/info','id: MultiMedia1 (*)\n')
+        for n in (6,3):
+            for side in 'pc':
+                self.write(f'pcm{n}{side}/info','id: CS-Voice (*)\n')
+            if n==6:
+                self.assertEqual(voice['device'](self.r),'hw:NP1,6')
+        with self.assertRaises(RuntimeError):
+            voice['device'](self.r)
+        manager=Mock()
+        modem=Mock()
+        manager.get_objects.return_value=[modem]
+        props={'Plugin':'qcom-soc','Calls':['call1','call2']}
+        modem.get_interface.return_value.get_cached_property.side_effect=lambda k: Mock(unpack=lambda:props[k])
+        manager.get_interface.side_effect=lambda path,_: Mock(get_cached_property=lambda k: Mock(unpack=lambda:props[path]))
+        for a,b,on in [(3,0,False),(1,6,True),(2,7,True),(5,4,True),(7,7,False)]:
+            props.update(call1=a,call2=b)
+            self.assertEqual(voice['active'](manager),on)
+        props.update(Plugin='other',call1=4)
+        self.assertFalse(voice['active'](manager))
     def test_audio_unsafe(self):
         probe,c=self.platform()
         for path,value in [(c/'driver','busy'),(c/'driver_override','other'),
@@ -190,9 +258,11 @@ class Runtime(unittest.TestCase):
     def test_bt_only_unconfigured_integrated(self):
         self.write('etc/machine-id','12345678'*4+'\n')
         f=self.write('btmgmt',"""#!/bin/bash
+[[ -p /dev/stdin ]] && read -r || exit 1
 case "$3" in
 config) echo "missing options: $OPTIONS ";;
-public-addr) printf '%s %s\\n' "$2" "$4" >> "$DIR/issued";;
+public-addr) printf '%s %s\\n' "$2" "$4" >> "$DIR/issued"
+             echo "hci$2 Set Public Address complete, options: $LEFT";;
 *) exit 1;;
 esac
 """)
@@ -208,8 +278,22 @@ esac
             self.assertFalse((self.r/'issued').exists())
         self.shell('bluetooth',OPTIONS='public-address')
         self.assertRegex((self.r/'issued').read_text(),r'^1 02(:[0-9a-f]{2}){5}\n$')
+        with self.assertRaises(subprocess.CalledProcessError):
+            self.shell('bluetooth',OPTIONS='public-address',LEFT='public-address')
+        self.assertEqual(len((self.r/'issued').read_text().splitlines()),2)
+    def test_iw_frequencies(self):
+        path='sys/class/ieee80211/phy0/device/of_node/compatible'
+        self.write(path,b'qcom,wcn6750-wifi\0')
+        body=(HERE/'files/usr/sbin/spacewar-check-hw').read_text().split('function bands()',1)[1].split('function hci()',1)[0]
+        script='timeout(){ [[ $2 == iw ]] && cat; }\nfunction bands()'+body.replace('/sys/',str(self.r)+'/sys/')+'\nbands'
+        for freq,ok in [('5180.0',True),('5180',True),('5955',False),('5180.0 MHz (disabled)',False)]:
+            data=f'* 2412.0 MHz [1]\n* {freq} MHz [36]\n'
+            self.assertEqual(subprocess.run(['bash','-c',script],input=data,text=True).returncode==0,ok)
     def test_units_and_idle(self):
         units=HERE/'files/usr/lib/systemd/system'
+        ims=(units/'81voltd.service.d/spacewar.conf').read_text().splitlines()
+        self.assertIn('PrivateNetwork=no',ims)
+        self.assertIn('RestrictAddressFamilies=AF_UNIX AF_QIPCRTR',ims)
         for x in ('rmtfs','tqftpserv'):
             cfg=(units/(x+'.service.d')/'spacewar.conf').read_text()
             self.assertIn('StartLimitBurst=5',cfg)

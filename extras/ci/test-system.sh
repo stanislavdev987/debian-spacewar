@@ -11,6 +11,40 @@ export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 [[ "$ID" == debian && "$VERSION_CODENAME" == trixie ]]
 [[ "$(readlink -f /sbin/init)" == /usr/lib/systemd/systemd ]]
 
+# Resolve hotplug events against the installed phone kernel, never the CI host.
+abis=(/usr/lib/modules/*-spacewar*)
+[[ ${#abis[@]} == 1 && -s ${abis[0]}/modules.alias.bin ]]
+abi=${abis[0]##*/}
+driver() {
+    local names
+    names=$(modprobe -S "$abi" --resolve-alias "$1")
+    grep -Fxq "$2" <<<"$names" || { echo "Missing $2 for $1" >&2; exit 1; }
+    modprobe -S "$abi" --show-depends "$2" >/dev/null
+}
+driver spi:fts_ts fts_tp
+driver 'of:NbluetoothT(null)Cqcom,wcn6750-bt' hci_uart
+driver 'of:Ntypec-muxT(null)Cfcs,fsa4480' fsa4480
+driver 'of:NcodecT(null)Cnxp,tfa9873Cnxp,tfa9872' snd_soc_tfa9872
+driver 'of:NhapticsT(null)Cqcom,spmi-haptics' qcom_spmi_haptics
+driver 'of:Nled-controllerT(null)Cawinic,aw21018' leds_aw21018
+driver 'usb:v1234p5678d0100dc00dsc00dp00ic01isc01ip00in00' snd_usb_audio
+driver 'hid:b0003g0004v00001234p00005678' hid_multitouch
+driver fs-exfat exfat
+driver fs-ntfs3 ntfs3
+if dpkg-query -W spacewar-workstation >/dev/null 2>&1; then
+    driver 'usb:v10C4pEA60d0100dc00dsc00dp00icFFisc00ip00in00' cp210x
+    driver 'usb:v1A86p7523d0100dc00dsc00dp00icFFisc01ip02in00' ch341
+    driver 'usb:v0403p6001d0100dc00dsc00dp00icFFiscFFipFFin00' ftdi_sio
+    driver 'usb:v067Bp2303d0300dc00dsc00dp00icFFisc00ip00in00' pl2303
+    driver 'usb:v1234p5678d0100dc00dsc00dp00ic02isc02ip01in00' cdc_acm
+    driver 'usb:v1234p5678d0100dcE0dsc01dp01icE0isc01ip01in00' btusb
+    driver 'usb:v1234p5678d0100dc00dsc00dp00ic0Eisc01ip00in00' uvcvideo
+    for mod in nls_utf8 nls_cp866 nls_cp1251; do
+        modprobe -S "$abi" --show-depends "$mod" >/dev/null
+    done
+fi
+echo "SPACEWAR_INSTALLED_DRIVERS_OK $abi"
+
 # This is the same static binary packed byte-for-byte in the initramfs.
 # Exercise only safe applets. Never call mount, poweroff or switch_root here.
 bb=/usr/bin/busybox

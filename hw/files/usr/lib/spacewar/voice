@@ -1,0 +1,72 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Keep the two NP1 DSP streams prepared while a cellular call needs audio."""
+from pathlib import Path
+import re
+
+MM = 'org.freedesktop.ModemManager1'
+
+
+def device(card=Path('/proc/asound/NP1')):
+    matches = []
+    for path in card.glob('pcm*p/info'):
+        number = re.fullmatch(r'pcm([0-9]+)p', path.parent.name)
+        capture = card/(path.parent.name[:-1]+'c')/'info'
+        if number and capture.is_file() and all('id: CS-Voice (*)' in f.read_text().splitlines()
+                                                for f in (path, capture)):
+            matches.append(number[1])
+    if len(matches) != 1:
+        raise RuntimeError('Expected one duplex NP1 CS-Voice PCM')
+    return 'hw:NP1,' + matches[0]
+
+
+def active(manager):
+    def prop(iface, name):
+        value = iface and iface.get_cached_property(name)
+        return value.unpack() if value is not None else None
+
+    for obj in manager.get_objects():
+        if prop(obj.get_interface(MM+'.Modem'), 'Plugin') != 'qcom-soc':
+            continue
+        for path in prop(obj.get_interface(MM+'.Modem.Voice'), 'Calls') or ():
+            if prop(manager.get_interface(path, MM+'.Call'), 'State') in (1, 2, 4):
+                return True
+    return False
+
+
+def main():
+    import alsaaudio as alsa
+    from gi.repository import Gio, GLib
+    manager = Gio.DBusObjectManagerClient.new_for_bus_sync(
+        Gio.BusType.SYSTEM, Gio.DBusObjectManagerClientFlags.DO_NOT_AUTO_START,
+        MM, '/org/freedesktop/ModemManager1', None, None, None)
+    streams = []
+    wanted = False
+
+    def update(*_):
+        nonlocal wanted
+        now = active(manager)
+        if wanted == now:
+            return
+        wanted = now
+        if not wanted:
+            while streams:
+                streams.pop().close()
+        elif not streams:
+            try:
+                pcm = device()
+                streams.extend([alsa.PCM(side, alsa.PCM_NONBLOCK, device=pcm, channels=1,
+                                         rate=8000, format=alsa.PCM_FORMAT_S16_LE, periodsize=1000)
+                                for side in (alsa.PCM_CAPTURE, alsa.PCM_PLAYBACK)])
+            except (OSError, RuntimeError, alsa.ALSAAudioError) as exc:
+                print('NP1 CS-Voice:', exc, flush=True)
+
+    for signal in ('object-added', 'object-removed', 'interface-added', 'interface-removed',
+                   'interface-proxy-properties-changed'):
+        manager.connect(signal, update)
+    update()
+    GLib.MainLoop().run()
+
+
+if __name__ == '__main__':
+    main()

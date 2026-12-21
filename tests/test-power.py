@@ -142,7 +142,15 @@ class Power(Sandbox):
         self.assertEqual(d["current_endpoints_uA"], [1100000, 800000])
 
     def test_usb_is_not_charge(self):
+        self.put("sys/class/power_supply/qcom-battmgr-usb/usb_type", "[C] PD PD_PPS")
+        self.assertIsNone(self.snap()["usb"]["usb_type"])
         self.put("sys/class/power_supply/qcom-battmgr-usb/online", 1)
+        before = self.snap()
+        self.assertEqual(before["usb"]["usb_type"],"C")
+        self.put("sys/class/power_supply/qcom-battmgr-usb/usb_type", "C PD [PD_PPS]")
+        after = self.snap(60)
+        self.assertEqual(after["usb"]["usb_type"],"PD_PPS")
+        self.assertIn("Изменился тип подключения USB", SNAP["diff"](before,after)["warnings"])
         self.assertTrue(any("USB" in s for s in self.snap()["warnings"]))
 
     def test_raw_battery_preflight_and_cli_exit(self):

@@ -1,6 +1,7 @@
 #!/bin/bash
 # Только локальные показатели. Не выводить ICCID, адреса, номера, SSID или IMSI.
 set -u
+export LC_ALL=C PATH=/usr/sbin:/usr/bin:/sbin:/bin
 shopt -s nullglob
 result=0
 function check(){
@@ -38,16 +39,36 @@ function regdb(){
     done
 }
 function bands(){
-    local phy channels
+    local phy
     for phy in /sys/class/ieee80211/phy*; do
         grep -Fzxq qcom,wcn6750-wifi "$phy/device/of_node/compatible" || continue
-        channels=$(timeout 6 iw phy "${phy##*/}" info | grep -v '(disabled)') || continue
-        grep -Eq '24[0-9]{2} MHz' <<<"$channels" &&
-            grep -Eq '5[0-9]{3} MHz' <<<"$channels" && return 0
+        timeout 6 iw phy "${phy##*/}" info | awk '
+            $1 == "*" && $3 == "MHz" && $2 ~ /^[0-9]+([.][0-9]+)?$/ && !/[(]disabled[)]/ {
+                if ($2 >= 2412 && $2 <= 2484) low=1
+                if ($2 >= 5000 && $2 < 5925) high=1
+            }
+            END { exit !(low && high) }' && return 0
     done
     return 1
 }
-function hci(){ timeout 6 bluetoothctl list|grep -q 'Controller '; }
+function hci(){
+    local node
+    for node in /sys/class/bluetooth/hci*; do
+        grep -Fzxq qcom,wcn6750-bt "$node/device/of_node/compatible" || continue
+        busctl --system --auto-start=no --timeout=6 get-property org.bluez "/org/bluez/${node##*/}" org.bluez.Adapter1 Powered && return 0
+    done
+    return 1
+}
+function typec(){
+    local port=/sys/class/typec/port0 role=/sys/class/usb_role/a600000.usb-role-switch
+    [[ -d "$port/device/driver" && -d "$role/device/driver" && -r "$port/data_role" &&
+       -r "$port/power_role" && -r "$role/role" ]] || return 1
+    local mux
+    for mux in "$port"/supplier:i2c:*-0042/supplier/driver; do
+        [[ $(readlink -e "$mux") == /sys/bus/i2c/drivers/fsa4480 ]] && return 0
+    done
+    return 1
+}
 function touch(){ grep -Eiq 'fts_ts|fts_tp|focaltech' /proc/bus/input/devices; }
 function sound(){ grep -qw NP1 /proc/asound/cards; }
 function device(){
@@ -76,6 +97,8 @@ check 'Микшер NP1: оба усилителя и DEC0' mixer
 check 'Wi-Fi WCN6750: доступны частоты 2,4 и 5 ГГц' bands
 check 'Резервная память RMTFS' test -c /dev/qcom_rmtfs_mem1
 check 'Bluetooth-контроллер' hci
+check 'USB-C UCSI, DWC3 и FSA4480' typec
+check 'Интерфейс встроенного модема IPA' test -d /sys/class/net/rmnet_ipa0/device/driver
 for s in NetworkManager ModemManager rmtfs tqftpserv bluetooth; do check "$s" status "$s"; done
 check 'Обнаружение встроенного модема плагином qcom-soc' modem
 check 'Аккумулятор виден ядру' device
@@ -88,7 +111,8 @@ check 'Ядро видит thermal zones' seen /sys/class/thermal/thermal_zone*
 for p in /sys/class/thermal/thermal_zone*; do
     printf '%s: %s м°C\n' "$(cat "$p/type")" "$(cat "$p/temp" 2>/dev/null||echo '?')"
 done
-for f in /sys/bus/platform/devices/{1d84000.ufshc/clkscale_enable,1e40000.ipa/power/control} /sys/class/usb_role/*/role; do
+for f in /sys/bus/platform/devices/{1d84000.ufshc/clkscale_enable,1e40000.ipa/power/control} /sys/class/usb_role/*/role \
+         /sys/class/typec/port0/{data_role,power_role,power_operation_mode} /sys/class/udc/a600000.usb/{state,current_speed}; do
     [[ ! -r $f ]] || printf '%s: %s\n' "$f" "$(cat "$f")"
 done
 printf 'Это перечисление устройств, а не физическая проверка их работоспособности.\n'

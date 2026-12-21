@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -IB
 # SPDX-License-Identifier: MIT
-"""Debian-Spacewar: проверка и явная активация версии в единственном Debian-слоте B."""
+"""Debian-Spacewar: проверка комплектов ядра и управление обновлениями R3."""
 import argparse
 import contextlib
 import fcntl
@@ -11,6 +11,7 @@ import mmap
 import os
 from pathlib import Path
 import re
+import runpy
 import signal
 import stat
 import struct
@@ -126,6 +127,8 @@ class Bundle:
 
     def pack(self):
         files = [self.kernel, self.dtb, self.ram, self.config, self.img]
+        locks=[self.path/name for name in ('firmware-tree.lock','firmware-debian.lock')]
+        if any(os.path.lexists(p) for p in locks):files.extend(locks)
         count = 0
         for p in self.modules.rglob('*'):
             need(not p.is_symlink(), 'Ссылка в каталоге модулей')
@@ -344,24 +347,25 @@ def adopt_repair():
         print('Исправленный B зарегистрирован для последующего подписанного обновления. Раздел не менялся.')
 
 
-def boot_device():
-    """Use kernel identity and device numbers, not by-name symlinks or caller input."""
+def boot_device(slot="b"):
+    need(slot in ("a","b"),"invalid boot slot")
+    label="PARTNAME=boot_"+slot
     matches = []
     for p in Path('/sys/class/block').iterdir():
         if not (p/'partition').is_file():
             continue
         labels = [x for x in (p/'uevent').read_text().splitlines() if x.startswith('PARTNAME=')]
-        if 'PARTNAME=boot_b' in labels:
-            need(labels == ['PARTNAME=boot_b'], 'Неоднозначный PARTNAME')
+        if label in labels:
+            need(labels == [label], 'Неоднозначный PARTNAME')
             matches.append(p)
-    need(len(matches) == 1, 'Нужен единственный boot_b')
+    need(len(matches) == 1, 'Нужен единственный раздел '+label)
     p = matches[0]
     path = p.resolve(strict=True)
     need(re.fullmatch(r'sd[a-z]+[1-9][0-9]*', p.name) and
          any(re.fullmatch(r'0*1d84000\.(ufshc|ufs)', s) for s in path.parts) and
          not any(s.startswith('usb') for s in path.parts), 'Это не UFS Spacewar')
     need(int((p/'size').read_text()) * 512 == LIMIT and int((p/'ro').read_text()) == 0
-         and not list((p/'holders').iterdir()), 'Размер или состояние boot_b')
+         and not list((p/'holders').iterdir()), 'Размер или состояние '+label)
     number = os.makedev(*map(int, (p/'dev').read_text().split(':')))
     dev = Path('/dev')/p.name
     st = dev.lstat()
@@ -375,14 +379,15 @@ def power():
     need(len(batteries) == 1, 'Нужна одна доступная батарея')
     battery = batteries[0]
     val = lambda name: (battery/name).read_text().strip()
-    need(50 <= int(val('capacity')) <= 100 and 100 <= int(val('temp')) <= 400
+    need(val('present')=='1' and 3500000 <= int(val('voltage_now')) <= 4500000
+         and 50 <= int(val('capacity')) <= 100 and 100 <= int(val('temp')) <= 400
          and val('health') == 'Good', 'Требуются заряд ≥50%, исправная батарея и 10–40 °C')
 
 
 def read_medium(fd):
     # O_DIRECT requires aligned buffers for both reads and writes.
     with mmap.mmap(-1, LIMIT) as buf:
-        need(os.preadv(fd, [buf], 0) == LIMIT, 'Короткое чтение boot_b')
+        need(os.preadv(fd, [buf], 0) == LIMIT, 'Короткое чтение boot')
         return buf[:]
 
 
@@ -391,7 +396,7 @@ def write_medium(fd, data):
     with mmap.mmap(-1, len(data)) as buf:
         buf[:] = data
         if os.pwrite(fd, buf, 0) != len(data):
-            raise OSError('Короткая запись boot_b')
+            raise OSError('Короткая запись boot')
     os.fsync(fd)
 
 
@@ -418,16 +423,16 @@ def replace(fd, source, dest):
 
 
 @contextlib.contextmanager
-def block(pair, writing=False):
+def block(pair, writing=False, *, slot="b"):
     dev, number = pair
     flags = os.O_NOFOLLOW | os.O_CLOEXEC | os.O_DIRECT | os.O_EXCL
     fd = os.open(dev, flags | (os.O_RDWR | os.O_DSYNC if writing else os.O_RDONLY))
     try:
         st = os.fstat(fd)
-        need(stat.S_ISBLK(st.st_mode) and st.st_rdev == number and boot_device() == pair,
+        need(stat.S_ISBLK(st.st_mode) and st.st_rdev == number and boot_device(slot) == pair,
              'Устройство изменилось')
         size, = struct.unpack('Q', fcntl.ioctl(fd, 0x80081272, bytes(8)))  # BLKGETSIZE64
-        need(size == LIMIT, 'Неверный размер boot_b')
+        need(size == LIMIT, 'Неверный размер boot_'+slot)
         yield fd
     finally:
         os.close(fd)
@@ -548,6 +553,13 @@ def checked(item):
     return Bundle(ROOT, item['abi']).verify(item)
 
 
+def check_packages():
+    need(not run('/usr/bin/dpkg', '--audit'), 'Незавершённое обновление пакетов')
+    protected = run('/usr/bin/apt-config', 'dump').decode()
+    for key in ('linux-image-spacewar', 'linux-dtb-spacewar', 'spacewar-boot', 'spacewar-initramfs'):
+        need('APT::NeverAutoRemove:: "^'+key+'-[0-9]";' in protected, 'Нарушена защита autoremove')
+
+
 def execute(action):
     with exclusive():
         pair = live()
@@ -564,13 +576,10 @@ def execute(action):
         del media
         candidate = None
         if action == 'activate':
-            need(not run('/usr/bin/dpkg', '--audit'), 'Незавершённое обновление пакетов')
+            check_packages()
             run('/usr/lib/spacewar/apt-guard', 'check')
             abi = valid(regular(CURRENT).decode().strip())
             candidate = checked(authenticated(abi)).ident
-            protected = run('/usr/bin/apt-config', 'dump').decode()
-            for key in ('linux-image-spacewar', 'linux-dtb-spacewar', 'spacewar-boot', 'spacewar-initramfs'):
-                need('APT::NeverAutoRemove:: "^'+key+'-[0-9]";' in protected, 'Нарушена защита autoremove')
         after, target = plan(action, state, active, old.ident, candidate)
         name = target if target else after['good']
         label = action+' B '+name['abi']+' '+name['boot'][:12]
@@ -604,16 +613,34 @@ def execute(action):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('action', nargs='?', default='status',
-                   choices=('status', 'verify', 'activate', 'accept', 'rollback', 'adopt-repair'))
+                   choices=('status', 'verify', 'enable-ab', 'activate', 'accept', 'rollback', 'adopt-repair'))
     p.add_argument('--inhibited', action='store_true', help=argparse.SUPPRESS)
     a = p.parse_args()
-    if a.action == 'verify':
+    if a.action == 'enable-ab':
+        need(os.geteuid()==0 and os.uname().machine=='aarch64', 'Нужен root на Spacewar ARM64')
+        v=runpy.run_path('/usr/sbin/spacewar-confirm-boot')
+        try:
+            runpy.run_path('/usr/lib/spacewar/bootkit/ab.py')['enable'](globals(),v)
+        except v['Refused'] as error:
+            raise ValueError(str(error)) from error
+        run('/usr/bin/systemctl','daemon-reload')
+        run('/usr/bin/systemctl','start','spacewar-r3-stage.timer')
+        print('A/B разрешено. Перед перезагрузкой проверьте sudo spacewar-boot status.')
+    elif a.action == 'verify':
         candidate = Bundle(ROOT, regular(CURRENT).decode().strip()).verify()
         print('SPACEWAR_BOOT_PAYLOAD_OK', candidate.abi, candidate.ident['boot'])
     elif a.action == 'status':
         print('Запущено:', os.uname().release, 'Установлено через APT:', regular(CURRENT).decode().strip())
-        print('Журнал (не чтение раздела):', read_state(STATE))
+        r3=Path('/var/lib/spacewar-r3')
+        if (r3/'confirmed').exists():
+            journal=r3/'updates/state.json'
+            info=json.loads(regular(journal)) if journal.exists() else {}
+            print('R3:',info.get('phase','migrated'),'A/B:',(r3/'enable-ab').exists())
+            for name in ('good','next'):
+                if name in info:print(name,info[name]['slot'],info[name]['abi'])
+        else:print('Журнал (не чтение раздела):', read_state(STATE))
     else:
+        need(not Path('/var/lib/spacewar-r3/confirmed').exists(),'Legacy boot_b commands disabled after R3 migration')
         need(os.geteuid() == 0 and os.uname().machine == 'aarch64'
              and sys.stdin.isatty() and sys.stdout.isatty(), 'Требуется локальное интерактивное подтверждение')
         if not a.inhibited:

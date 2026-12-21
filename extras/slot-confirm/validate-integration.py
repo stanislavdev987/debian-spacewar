@@ -19,7 +19,7 @@ LIB="usr/lib/spacewar-bootctrl/"
 DOC="usr/share/doc/spacewar-bootctrl/"
 BIN="usr/sbin/spacewar-confirm-boot"
 PATCH="qbootctl-no-false-success.patch"
-PATCH_SHA="15986cc6925f2f5a9d179384631fe2e9d89520fd564538c918ec43dfa2ad67ce"
+PATCH_SHA="cbebceb265cf2c2c039bd9cd297350e7aa8daf740fb509c735783bc5b0a1c2c7"
 EXPECT={LIB+"qbootctl":0o755,LIB+"qbootctl.sha256":0o644,LIB+"qbootctl.patch.sha256":0o644,
         BIN:0o755,DOC+"README-RU.md":0o644,DOC+"copyright":0o644,DOC+PATCH:0o644,
         DOC+"qbootctl-source.tar":0o644}

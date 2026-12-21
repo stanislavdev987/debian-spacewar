@@ -2,6 +2,24 @@
 
 Здесь два разных комплекта. **Публичный** пакет `spacewar-hardware` содержит службы, правила, профили и проверки. **Персональный** образ дополнительно содержит микропрограммы владельца и хеш пароля. Файлы производителя не входят в репозиторий и публичный образ. Брать публичный образ как готовый к установке нельзя: без микрокода отсутствуют, в частности, штатный запуск ADSP, тачскрин и ускорение GPU. На реальном A063 эта сборка пока не проверялась.
 
+## Драйверы в полном образе
+
+Пакет `linux-image-spacewar-<ABI>` содержит ядро, модули и индексы kmod.
+Для USB-C в режиме хоста включены UVC, CDC ACM, CH341, CP210x, FTDI,
+PL2303, USB-аудио, внешние адаптеры Bluetooth и HID. Добавлены таблицы
+UTF-8, CP866 и CP1251 для носителей. Модули подбираются по типу устройства
+при подключении. Для некоторых внешних адаптеров нужна собственная firmware.
+Сценарий `extras/ci/test-system.sh` проверяет поиск по идентификаторам устройств
+в установленном Debian. Физические испытания USB OTG проводятся отдельно.
+
+Для USB-UART CH341, CP210x, FTDI и PL2303 правило `71-spacewar-usb-serial.rules`
+передаёт доступ к `ttyUSB*` активному локальному пользователю через logind.
+Постоянное членство в `dialout` не требуется. Правило не меняет права
+встроенных UART, модемных драйверов и универсальных портов CDC ACM.
+
+Для первой установки доступна [автоматическая подготовка микропрограмм](../extras/personal/README.md).
+Ниже описан вариант с локальными файлами.
+
 ## Подготовка персональной копии без root и без подключения телефона
 
 1. Нужен **несжатый** файл проекта: RAW ext4, метка `SPACEDEB13`, блок 4096, а не Android sparse, архив или устройство. Проверить опубликованный манифест выбранного выпуска. Для команды ниже выписать 64 шестнадцатеричные цифры SHA-256 именно **RAW** из доверенного манифеста. Не вычислять «ожидаемый» хеш из неизвестного файла. Сначала проверить также происхождение самого выпуска.
@@ -39,6 +57,39 @@ python3 hw/prepare-private.py "$raw" "$ref" "$owner" \
 
 Низкоуровневый вариант для сборщика ФС: `python3 hw/local-firmware.py OWNER_TREE EMPTY_STAGING --debs DEBDIR --deb /закрытый/каталог/spacewar-firmware-local.deb`. Требуется существующий пустой staging, не корень хоста. Он не задаёт пароль и не готовит к установке публичный образ. Скрипт не для CI.
 
+## Сверка с Nothing OS 3.2
+
+Для A063 использованы [файлы Yupik из NothingOSS](https://github.com/NothingOSS/android_kernel_devicetree_nothing_sm7325/tree/f585316171c11214fcdfac74cd4b9fbd37003808/qcom).
+Сверены ресурсы с DTB Linux и привязки драйверов на аппарате.
+
+| Устройство | NothingOSS и Linux |
+|---|---|
+| Wi-Fi WCN6750 | `yupik.dtsi`, MSI 0x17a10040, SPI 768–799. Linux использует ath11k и WPSS. |
+| Bluetooth | `yupik-qupv3.dtsi`, SE7 0x99c000, BT_EN 85 и SW_CTRL 86. Питание от L19B, S7B, S1B, S8B, S1C и L11C. SLIMbus определил обе функции 217:222. |
+| Модем | `yupik.dtsi`, GSI 0x1e04000 размером 0x23000. Linux описывает отдельно ipa-reg 0x1e40000 и ipa-shared 0x1e50000. Данные идут через IPA/RMNET, управление через QRTR/QMI. |
+| USB-C | `yupik-usb.dtsi`, DWC3 0xa600000, PHY 0x88e3000, питание L10C, L1C и L2B. FSA4480 на I²C 0x42 из `yupik-audio.dtsi`. Сохраняем USB 2.0 OTG и управление ролями через UCSI. |
+
+Электрические параметры USB PHY отличаются в базовом DTS и QRD. До проверки
+варианта платы и сигнала под нагрузкой остаются параметры драйвера Linux.
+Настройками зарядки управляет прошивка через PMIC GLINK.
+
+## Звонки и SMS
+
+`spacewar-apps phone` устанавливает из Debian GNOME Calls, Chatty, callaudiod, 81voltd
+и зависимости, затем включает `spacewar-voice.service`. Служба использует
+принцип [q6voiced](https://gitlab.nura.eco/nura/q6voiced) и находит дуплексный
+CS-Voice на карте NP1 по имени. При исходящем или принятом звонке встроенного
+модема она открывает аппаратные каналы ALSA без записи аудио. При завершении
+последнего активного звонка освобождает оба канала. Пакет 81voltd обслуживает
+запросы IMS Data через ModemManager. Регистрация LTE сама по себе не подтверждает
+регистрацию IMS. Вызовы через Bluetooth,
+работа VoLTE и слышимость в обоих направлениях требуют аппаратной проверки.
+Отключить обработчик можно командой `sudo systemctl disable --now spacewar-voice.service`.
+
+В [ядре проекта](https://github.com/sc7280-mainline/linux/blob/0ccea71930dbc8e32344a41be96944db4215c3c3/net/qrtr/af_qrtr.c#L1257-L1273)
+QRTR доступен только в init_net. Для 81voltd переопределён PrivateNetwork,
+сохранено ограничение сокетов AF_UNIX и AF_QIPCRTR.
+
 ## Что запускается и почему
 
 - **Firmware.** Путь OEM `lib/firmware/qcom/sm7325/nothing/spacewar/` переходит в `/usr/lib/firmware/qcom/sm7325/nothing/spacewar/`. Семь ссылок в итоговом DTB: ADSP, CDSP, MPSS (modem), WPSS, IPA, A660 ZAP и VPU. Модуль FT3680 запрашивает там же `focaltech_ts_novatek.bin` (119 284 байта, SHA-256 `04205403dd3fab89edc9e361e3b9cd8abbdac574e2b9e7cafc9cab310c514726`). Данные DSP, ACDB и сенсоров остаются в `/usr/share/qcom/sm7325/Nothing/spacewar/`. Одна лишь поставка ACDB не означает загрузку голосовой калибровки. Поддержка звонков здесь не заявлена.
@@ -50,7 +101,20 @@ python3 hw/prepare-private.py "$raw" "$ref" "$owner" \
 - **Аудио.** NixOS [на том же аппарате](https://github.com/Nonta72/nixos-nothing-spacewar/tree/7f8da894e7bec7cb1d82f44b79f24a48d8a5de79) указывает неработающие встроенные динамики и микрофон. Поэтому выбрана не его конфигурация, а связка [патчей и профилей woodyst](https://github.com/woodyst/spacewar-pmos/blob/9664b0634f0cffa07f0f85ca7e91d5fe3941ef6d/docs/audio-and-calls.es.md) с [ограничением формата Omarchy](https://github.com/SergeiAug/omarchy-nothing-phone/blob/bcc87581076bbdcf2a04db4a7b639f6bd5472db9/pkgs/nothing-spacewar-ucm/51-spacewar-s16.conf). Драйвер sm8250, карта NP1, ссылки UCM2 в `conf.d/sm8250`, verb HiFi. MultiMedia1 → PRI_MI2S_RX → TFA9873: Earpiece 0 слева сверху, Speaker 1 справа снизу. Для встроенной карты задано S16LE, 48 кГц, два канала: у Omarchy S24 давал тишину. Микрофон WCD9385 → SoundWire → DEC0 → TX_CODEC_DMA_TX_3 → MultiMedia3; Mic1 нижний ADC1, Mic4 верхний ADC2 INP3. Вариант DEC1 у woodyst давал ошибку чтения. UCM2 перенесён без изменения профилей; лицензии в `files/usr/share/doc/spacewar-hardware/`.
 - **Датчики и питание.** В образе hexagonrpcd замаскирован: на сборке №10 после его запуска падал ADSP и пропадал звук. В hexagonrpcd_fw_dir указан родитель каталога sensors: демон сам добавляет /sensors. Работа датчиков и автоповорота не подтверждена. Ручная ориентация GNOME остаётся доступным вариантом. Заряд и уровень батареи зависят от ADSP → PMIC GLINK → QCOM_BATTMGR → UPower. Для USB-C нужны UCSI, PMIC GLINK и DWC3. Пределы тока, термопороги и калибровки не переписываются. Терморегулирование: Qualcomm TSENS, thermal zones и cooling maps дерева устройства, cpufreq-hw; при отсутствии показаний батареи или сильном нагреве остановить нагрузку, не оставлять устройство на зарядке без наблюдения.
 - **USB-C.** В DTB предусмотрена смена ролей USB 2.0 с Qualcomm DWC3, xHCI и FSA4480. Обычный Debian не объявляет себя ADB-устройством, USB-сетевой картой или другим [USB gadget](https://docs.kernel.org/usb/gadget_configfs.html). Пустой список устройств на Honor не проверяет, может ли Nothing работать хостом для флешки или клавиатуры, и не проверяет переговоры PD или фактический заряд. Для локального SSH нужен выбранный доверенный LAN или VPN, а не функция USB gadget.
-- [Практика postmarketOS на Spacewar](https://github.com/woodyst/spacewar-pmos/blob/9664b0634f0cffa07f0f85ca7e91d5fe3941ef6d/README.md#L1616-L1643) описывает отдельные проблемы задержки мультиплексора и нестандартного ответа сброса UCSI. Эти особенности не диагностированы на данном устройстве и не включены как общее правило; исправление карты ADSP не доказывает ни зарядку, ни периферию USB-C.
+- [Практика postmarketOS на Spacewar](https://github.com/woodyst/spacewar-pmos/blob/9664b0634f0cffa07f0f85ca7e91d5fe3941ef6d/README.md#L1616-L1643) описывает задержку мультиплексора и нестандартный ответ сброса UCSI. Патч 0063 повторяет только чтение ID FSA4480 при временной ошибке I²C на Spacewar.
+
+При пустом первом лотке прошивка может вернуть `error: no-atr-received (3)`.
+Тогда автоматика дополнительно запрашивает `--uim-get-slot-status`. Для выбора
+единственной USIM нужны совпадение физических и логических номеров, подтверждение
+пустого лотка и два согласованных чтения. Действующая Primary GW сохраняется.
+На A063 с единственной USIM во втором лотке и пустой Secondary GW проверяем
+также подписку данных. Если DDS осталась вторичной, после повторной сверки
+переводим её на Primary GW и читаем результат. При двух картах выбор данных
+не меняется. `SPACEWAR_SIM=off` отключает обе операции. Использованы
+[QMI DSD v1](https://github.com/os-vector/wire-os/blob/master/qmi/services/data_system_determination_v01.h)
+GET_CURRENT_DDS и SWITCH_DDS. Номер подписки отличается от номера лотка.
+Для Bluetooth системная служба передаёт ввод btmgmt через канал, поскольку
+BlueZ 5.82 зависал с /dev/null. После установки адреса проверяется ответ MGMT.
 - **Стабильность.** По [отчёту woodyst](https://github.com/woodyst/spacewar-pmos/blob/9664b0634f0cffa07f0f85ca7e91d5fe3941ef6d/docs/stability.es.md) есть разные причины зависаний. Для `1d84000.ufshc` udev отключает масштабирование частоты UFS при наличии `clkscale_enable`; у `1e40000.ipa` выставляется `power/control=on`, чтобы не уходить в runtime autosuspend. Второе решение консервативное, способно увеличить расход батареи и не устраняет риск системного suspend. Это не исправление зависшей GMU. Для [потери модема](https://github.com/woodyst/spacewar-pmos/blob/9664b0634f0cffa07f0f85ca7e91d5fe3941ef6d/docs/wifi-modem.es.md) при живом remoteproc сначала проверить mmcli; только при отсутствии активного соединения допустим ручной `sudo systemctl restart ModemManager`. Нет автоматического сброса радиомодуля, правки EFS или принудительной перезагрузки при каждом сбое.
 
 ## Радиотракт, сон и звук

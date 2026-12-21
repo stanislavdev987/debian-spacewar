@@ -38,12 +38,14 @@ begin "spacewar-boot-$v"
 data="$tree/usr/lib/spacewar/boot/$v"
 mkdir -p "$data"
 install -m644 "$b/boot.img" "$data/"
+install -m644 "$repo/hw/firmware-tree.lock" "$repo/hw/firmware-debian.lock" "$data/"
 # Construct the manifest from the actual three DEBs. It covers every module and
 # depmod index, not just the image filename. Verify using the installed validator.
 for name in linux-image-spacewar linux-dtb-spacewar spacewar-initramfs; do
     dpkg-deb -x "$dest/$name-$v"_"$version"_arm64.deb "$scratch/root"
 done
 install -Dm644 "$data/boot.img" "$scratch/root/usr/lib/spacewar/boot/$v/boot.img"
+install -m644 "$data/"*.lock "$scratch/root/usr/lib/spacewar/boot/$v/"
 python3 -IB "$src/build-manifest.py" "$scratch/root" "$v" "$data/manifest.json"
 {
     echo "X-Spacewar-Boot-SHA256: $(sha256sum "$data/boot.img" | cut -d' ' -f1)"
@@ -68,6 +70,15 @@ install -Dm644 "$src/README.md" "$doc/README.md"
 install -d "$tree/usr/lib/spacewar-initramfs"
 install -d "$tree/usr/lib/spacewar/bootkit"
 install -m755 "$repo/boot/"{bootimg.py,build.sh,init} "$tree/usr/lib/spacewar/bootkit/"
+kit="$tree/usr/lib/spacewar/bootkit"
+install -Dm644 "$repo/boot/recovery/recovery.sh" "$kit/recovery/recovery.sh"
+cc -Os -static -s -Wall -Werror -DAUTO_FSCK "$repo/boot/recovery/menu.c" -o "$kit/recovery/menu"
+install -m644 "$repo/boot/recovery/menu.c" "$doc/"
+install -m755 "$src/r3.py" "$src/ab.py" "$kit/"
+install -Dm644 "$src/spacewar-r3-stage.service" "$tree/usr/lib/systemd/system/spacewar-r3-stage.service"
+install -Dm644 "$src/spacewar-r3-stage.timer" "$tree/usr/lib/systemd/system/spacewar-r3-stage.timer"
+mkdir -p "$tree/usr/lib/systemd/system/timers.target.wants"
+ln -s ../spacewar-r3-stage.timer "$tree/usr/lib/systemd/system/timers.target.wants/spacewar-r3-stage.timer"
 python3 -IB - "$src/spacewar-boot" "$tree/usr/lib/spacewar/bootkit/repair-10.json" <<'PY'
 from pathlib import Path
 import runpy,sys
@@ -79,4 +90,11 @@ chmod 0644 "$tree/usr/lib/spacewar/bootkit/repair-10.json"
     echo "X-Spacewar-Boot-Manager-SHA256: $(sha256sum "$tree/usr/sbin/spacewar-boot" | cut -d' ' -f1)"
 } > "$tree/DEBIAN/control"
 printf '%s\n' "$v" > "$tree/usr/lib/spacewar-initramfs/candidate"
-finish "spacewar-boot-$v (= $version), python3, sqv, apt, systemd, util-linux" "Native Spacewar kernel selection and recovery tools"
+echo 'Suggests: e2fsck-static' >> "$tree/DEBIAN/control"
+# Only the full profile builds the matching bootctrl package.
+dep="spacewar-boot-$v (= $version), python3, sqv, apt, systemd, util-linux, udev"
+ctrl=$(python3 -IB "$repo/extras/ci/public.py" --version spacewar-bootctrl)
+if [[ -f "$dest/spacewar-bootctrl_${ctrl}_arm64.deb" ]]; then
+    dep+=", spacewar-bootctrl (= $ctrl)"
+fi
+finish "$dep" "Native Spacewar kernel selection and recovery tools"

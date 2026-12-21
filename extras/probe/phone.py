@@ -16,7 +16,7 @@ MAX_SIZE=96<<20
 MiB=1<<20
 SIZES={'boot':96*MiB, 'dtbo':24*MiB, 'vendor_boot':96*MiB}
 MAGIC={'boot':b'ANDROID!', 'vendor_boot':b'VNDRBOOT', 'dtbo':bytes.fromhex('d7b7ab1e')}
-ACTS=('inspect','backup','check','probe','stage-probe','usb','install','restore')
+ACTS=('inspect','backup','check','probe','stage-probe','usb','install','restore','return-b')
 NOCHANGE='Остановлено до первой команды записи. Для исполнения нужны --apply и ввод подтверждения в терминале.'
 def guard(ok,why):
     if not ok:
@@ -214,14 +214,35 @@ def checked_root(a,capacity):
     audit_system(root,a)
     return str(root.resolve())
 
+def return_b(a,run):
+    from preflight import fastboot_report
+    guard(re.fullmatch(SERIAL,a.serial),'Нужен серийный номер USB')
+    def scan():
+        return fastboot_report(a.tools,recovery=True,expected_serial=a.serial)
+    before,status=scan()
+    print(status)
+    if status=='b-already-active':return
+    guard(status in ('a-trial-pending','a-retries-exhausted') and before['a_retries']<=7,
+          'Нет подтверждённой пробы A с успешным резервным B')
+    # ponytail: ABL cannot attest B contents. Verify the saved baseline inside Debian.
+    print('Выбор B может снять отметку успеха. Нужен сохранённый --baseline-b.')
+    if not a.apply:return
+    guard(re.fullmatch('[0-9a-f]{64}',a.baseline_b or ''),'Укажите сохранённый --baseline-b SHA256')
+    if not ask(a,'RETURN B '+a.serial):return
+    guard(scan()==(before,status),'Состояние изменилось до переключения')
+    run('set_active','b')
+    after,result=scan()
+    guard(result in ('b-already-active','b-active-not-confirmed') and
+          after['boot_slots']['a']['successful']=='no','Не подтверждён возврат на B')
+    if result=='b-active-not-confirmed':
+        guard(re.fullmatch('[1-7]',getvar(a,'slot-retry-count:b')),'Нет подтверждённых попыток B')
+    print(result,'— без перезагрузки. После запуска Debian проверьте --returned-b.')
+
 def main(a):
     if a.action in ('inspect','backup'):
         slot=property_map(a)
         if a.action=='backup':backup(a,slot)
         return
-    original=manifest(a)
-    alt=other(original)
-    current=env(a)
     def run(*cmd, bulk=False):
         guard(a.apply,'Без --apply операции с телефоном запрещены')
         # Re-enumerate USB before every individual change; all commands still
@@ -235,9 +256,14 @@ def main(a):
         # следующий этап после ошибки, таймаута или ручного прерывания.
         raw=lines(r)
         confirmed=any(re.search(r'(?i)\bOKAY\s*(?:\[\s*[0-9.]+s\s*\])?$',s) for s in raw)
-        if r.code or not confirmed or any(re.match(r'(?i)^(?:FAILED\b|fastboot: error:)',s) for s in raw):
+        if r.code or not confirmed or any(re.search(r'(?i)\bFAILED\b|^fastboot: error:',s) for s in raw):
             raise HostError('Нет явного OKAY от Fastboot. Не повторяйте операцию автоматически.')
         print('Fastboot: завершено',flush=True)
+    if a.action=='return-b':
+        return return_b(a,run)
+    original=manifest(a)
+    alt=other(original)
+    current=env(a)
     if a.action=='check':
         print('userdata:',check_sizes(a),'bytes; Android:',original)
         return
@@ -311,6 +337,7 @@ if __name__=='__main__':
     p=argparse.ArgumentParser(description=__doc__)
     p.add_argument('action',choices=ACTS)
     p.add_argument('--serial',required=True)
+    p.add_argument('--baseline-b',metavar='SHA256',help='Для return-b: отпечаток до пробы A')
     p.add_argument('--backup-dir',type=Path)
     p.add_argument('--images',type=Path)
     p.add_argument('--root-sha',help='SHA256 несжатого RAW rootfs.img из проверенного выпуска')

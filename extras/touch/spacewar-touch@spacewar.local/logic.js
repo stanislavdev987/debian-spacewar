@@ -1,4 +1,27 @@
 // SPDX-License-Identifier: MIT
+// A063 cutout bounds in physical pixels. Mutter's input matrix maps the
+// top-left corner to top-right at 90 degrees and bottom-left at 270.
+export function panelLayout([, monitors, logical, config]) {
+    if (monitors.length !== 1 || logical.length !== 1 || config['layout-mode'] !== 1)
+        return null;
+    const [[connector], modes] = monitors[0];
+    const [x, y, scale, rotation, primary, connected] = logical[0];
+    const mode = modes.find(m => m[6]['is-current']);
+    if (!connector.startsWith('DSI-') || connected.length !== 1 || connected[0][0] !== connector ||
+        x || y || !primary || mode?.[1] !== 1080 || mode[2] !== 2400 ||
+        !(scale >= 1 && scale <= 4) || ![0, 1, 2, 3].includes(rotation))
+        return null;
+    const edge = Math.ceil(135.65 / scale);
+    const portrait = rotation % 2 === 0;
+    return {
+        scale, portrait,
+        inset: rotation === 0 ? Math.ceil(187.83 / scale) : 0,
+        edge, side: ['top', 'right', 'bottom', 'left'][rotation],
+        // 200% landscape clipped the unlock keyboard on A063.
+        scales: mode[5].filter(s => s >= 1 && s <= (portrait ? 2 : 1.5)),
+    };
+}
+
 export const MODS = ['Control', 'Alt', 'Shift', 'Super'];
 export const MOD_KEYS = {
     Control: 'Control_L', Alt: 'Alt_L', Shift: 'Shift_L', Super: 'Super_L',

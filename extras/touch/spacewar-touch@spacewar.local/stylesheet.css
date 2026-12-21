@@ -16,12 +16,27 @@
 .spacewar-touch-key:active, .spacewar-touch-key:checked {
     background-color: #3584e4;
 }
-.spacewar-touch-indicator {
-    spacing: 6px;
-    padding: 0 7px;
+#panel.spacewar-phone .panel-button {
+    -minimum-hpadding: 2px;
+    -natural-hpadding: 5px;
 }
-.spacewar-touch-mini-icon {
-    icon-size: 15px;
+#panel.spacewar-phone .panel-button .system-status-icon {
+    padding: 0;
+    margin: 0 2px;
+}
+#panel.spacewar-phone .panel-status-indicators-box {
+    spacing: 2px;
+}
+#panel .spacewar-touch-indicator, #panel .spacewar-touch-lock StIcon {
+    icon-size: 20px;
+    padding: 0 10px;
+}
+#panel .spacewar-touch-lock {
+    min-width: 44px;
+}
+.spacewar-touch-menu .popup-menu-item {
+    min-height: 40px;
+    padding: 4px 12px;
 }
 .spacewar-touch-grab {
     padding: 12px 15px;

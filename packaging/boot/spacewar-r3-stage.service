@@ -1,0 +1,15 @@
+[Unit]
+Description=Validate and rotate signed Spacewar A/B releases
+ConditionPathExists=/var/lib/spacewar-r3/confirmed
+ConditionPathExists=/var/lib/spacewar-r3/seed.img
+ConditionPathExists=/var/lib/spacewar-r3/enable-ab
+ConditionKernelCommandLine=spacewar.recovery=r3
+[Service]
+Type=oneshot
+TimeoutStartSec=infinity
+ExecStart=/usr/bin/systemd-inhibit --what=shutdown:sleep --mode=block /usr/bin/python3 -IB /usr/lib/spacewar/bootkit/ab.py
+UMask=0077
+PrivateTmp=yes
+BindReadOnlyPaths=-/tmp/.X11-unix /run/user
+NoNewPrivileges=yes
+ProtectHome=tmpfs

@@ -1,0 +1,17 @@
+[Unit]
+Description=Nothing Phone (1) CS-Voice audio for ModemManager
+ConditionFirmware=device-tree-compatible(nothing,spacewar)
+After=dbus.service ModemManager.service
+
+[Service]
+ExecStart=/usr/lib/spacewar/voice
+DynamicUser=yes
+SupplementaryGroups=audio
+Environment=HOME=/
+ProtectHome=yes
+RestrictAddressFamilies=AF_UNIX
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

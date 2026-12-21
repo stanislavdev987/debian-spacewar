@@ -1,0 +1,2 @@
+# Process before 73-seat-late.rules. Leave modem and internal UART permissions alone.
+SUBSYSTEM=="tty", KERNEL=="ttyUSB[0-9]*", SUBSYSTEMS=="usb-serial", DRIVERS=="ch341-uart|cp210x|ftdi_sio|pl2303", TAG+="uaccess"

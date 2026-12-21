@@ -38,7 +38,7 @@ def expected(profile):
     packages.update({p+'-'+release:version for p in (*kernels,'spacewar-boot')})
     if profile=='full':
         packages['spacewar-workstation']='0.1.1-1'
-        packages['spacewar-bootctrl']='0.2.2-3'
+        packages['spacewar-bootctrl']='0.2.2-4'
         if build_id():
             for name in ('spacewar-system','spacewar-hardware','spacewar-desktop',
                          'spacewar-workstation','spacewar-bootctrl'):

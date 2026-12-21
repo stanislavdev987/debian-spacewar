@@ -31,7 +31,7 @@ def test(t):
     # Only system dependencies are simulated. No binary or script from any .deb runs.
     status.write_text(''.join('Package: '+p+'\nStatus: install ok installed\nArchitecture: arm64\n'
                               'Version: 1\nMaintainer: test <test@example.invalid>\nDescription: dependency fixture\n\n'
-                              for p in 'kmod busybox-static python3 sqv apt systemd util-linux'.split()))
+                              for p in 'kmod busybox-static python3 sqv apt systemd util-linux udev'.split()))
     note = root/'home/test/my-file'
     note.write_bytes(b'unchanged')
     pub = root/'etc/apt/keyrings/spacewar.asc'

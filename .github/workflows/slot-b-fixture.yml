@@ -5,12 +5,16 @@ on:
     paths:
       - extras/ci/test-spacewar-qbootctl.py
       - extras/slot-confirm/**
+      - packaging/boot/**
+      - boot/recovery/**
       - .github/workflows/slot-b-fixture.yml
   push:
     branches: [main]
     paths:
       - extras/ci/test-spacewar-qbootctl.py
       - extras/slot-confirm/**
+      - packaging/boot/**
+      - boot/recovery/**
       - .github/workflows/slot-b-fixture.yml
 permissions:
   contents: read
@@ -25,6 +29,8 @@ jobs:
       - run: python3 -B extras/ci/test-spacewar-qbootctl.py
       - run: python3 -B extras/slot-confirm/test-spacewar-confirm-boot.py
       - run: python3 -B extras/slot-confirm/test-qbootctl-durability.py
+      - run: python3 -B packaging/boot/test-ab.py
+      - run: python3 -B boot/recovery/test.py
 
   build-native-arm64-package:
     runs-on: ubuntu-24.04-arm
@@ -38,9 +44,16 @@ jobs:
         run: |
           mkdir artifacts
           bash extras/slot-confirm/build-deb.sh artifacts
-          dpkg-deb -f artifacts/spacewar-bootctrl_0.2.2-3_arm64.deb Architecture | grep -Fx arm64
-          python3 -B extras/slot-confirm/validate-integration.py artifacts/spacewar-bootctrl_0.2.2-3_arm64.deb
-          (cd artifacts && sha256sum spacewar-bootctrl_0.2.2-3_arm64.deb > SHA256SUMS)
+          version=$(python3 -IB extras/ci/public.py --version spacewar-bootctrl)
+          deb="spacewar-bootctrl_${version}_arm64.deb"
+          python3 -B extras/slot-confirm/validate-integration.py "artifacts/$deb"
+          GH_TOKEN=${{ github.token }} bash boot/recovery/ci.sh artifacts
+          (cd artifacts && sha256sum "$deb" r3-template.bin > SHA256SUMS)
+      - name: Test the Termux kit and stage the signed Pages ABI on Debian 13
+        run: |
+          docker run --rm --mount "type=bind,src=$PWD,dst=/src,readonly" \
+            debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
+            bash /src/boot/recovery/test-signed.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: spacewar-bootctrl-review-arm64

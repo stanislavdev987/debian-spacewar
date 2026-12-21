@@ -87,11 +87,35 @@ for n in {1..110}; do
         [[ $(as_uid "$uid_me" gsettings get org.gnome.desktop.a11y always-show-universal-access-status) == true ]]
         [[ $(as_uid "$uid_me" gsettings get org.gnome.desktop.input-sources sources) == "[('xkb', 'us'), ('xkb', 'ru')]" ]]
         [[ $(as_uid "$uid_me" gsettings get org.gnome.shell enabled-extensions) == '@as []' ]]
+        test "$(dpkg-query -W -f='${db:Status-Status}' gnome-software)" = installed
+        test "$(dpkg-query -W -f='${db:Status-Status}' gnome-software-plugin-deb)" = installed
+        test "$(dpkg-query -W -f='${db:Status-Status}' packagekit)" = installed
+        gs=$(as_uid "$uid_me" gnome-software --version)
+        [[ $gs =~ ^gnome-software\ [0-9] ]]
+        pk=$(gdbus call --system --dest org.freedesktop.PackageKit \
+          --object-path /org/freedesktop/PackageKit \
+          --method org.freedesktop.PackageKit.GetDaemonState)
+        [[ $pk == "('State:"* ]]
+        echo SPACEWAR_QA_PACKAGEKIT_GNOME_SOFTWARE_OK
         if as_uid "$uid_me" systemctl --user is-active --quiet 'app-spacewar\x2ddisplay\x2dinit@autostart.service'; then
           echo 'Unexpected first-login display switch at GNOME startup' >&2
           exit 1
         fi
+        python3 -IB -c 'import runpy,sys; assert runpy.run_path("/usr/sbin/spacewar-confirm-boot")["gnome_wayland"](int(sys.argv[1]))' "$uid_me"
         echo SPACEWAR_QA_GNOME_NATIVE_DEFAULTS_OK
+        # Exercise the installed extension in Shell after checking the stock login.
+        # VirtIO has no A063 cutout. Test the non-DSI path and teardown here.
+        uuid=spacewar-touch@spacewar.local
+        extension() { as_uid "$uid_me" env XDG_CURRENT_DESKTOP=GNOME LC_ALL=C gnome-extensions "$@"; }
+        for state in active inactive; do
+          if [[ $state == active ]]; then extension enable "$uuid"; else extension disable "$uuid"; fi
+          for retry in {1..15}; do
+            extension list "--$state" | grep -Fxq "$uuid" && break
+            sleep 1
+          done
+          extension info "$uuid" | grep -Eq "State: ${state^^}$"
+        done
+        echo SPACEWAR_QA_TOUCH_ENABLE_DISABLE_OK
         echo "SPACEWAR_QA_GDM_PAM_LOGIN_OK seat0 user=$uid_me"
         echo "SPACEWAR_QA_GNOME_WAYLAND_CLIENT_OK user=$uid_me"
         # Allow the QMP host time to sample the displayed desktop.

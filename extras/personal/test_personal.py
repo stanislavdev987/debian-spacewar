@@ -9,6 +9,7 @@ from pathlib import Path
 import runpy
 from types import SimpleNamespace
 import subprocess as sp
+import tarfile
 import tempfile
 import unittest
 from unittest.mock import patch
@@ -47,7 +48,7 @@ class Common(unittest.TestCase):
     def make_args(self,parts=True,grow=False):
         a=argparse.Namespace(out=self.d/'out',parts=self.d if parts else None,parts_manifest=self.mfest,
             raw=self.img,raw_manifest=self.rawmf,owner=self.d/'unused',debs=self.d/'unused',
-            deb=False,grow=grow)
+            deb=False,grow=grow,fetch_firmware=False)
         self.core['password']=lambda: sp.run(['openssl','passwd','-6','-stdin'],
             input=os.urandom(24).hex().encode()+b'\n',stdout=sp.PIPE,check=True).stdout
         def stage(_owner,_debs,data,_pkg):
@@ -136,6 +137,31 @@ class Common(unittest.TestCase):
 
     def test_full_raw(self): self.go(parts=False)
     def test_full_split(self): self.go(parts=True,grow=True)
+    def test_firmware_archive(self):
+        fw=self.core['FW']
+        (self.d/'firmware-tree.lock').write_text('hash 3 lib/example.bin\n')
+        def download(cmd,check):
+            path=Path(cmd[cmd.index('-o')+1])
+            if path.suffix=='.deb':
+                path.write_bytes(b'deb')
+                return
+            with tarfile.open(path,'w:gz') as ar:
+                for name in entries:
+                    info=tarfile.TarInfo('firmware-nothing-spacewar-'+fw['REV']+'/'+name)
+                    info.size=3
+                    if symlink: info.type=tarfile.SYMTYPE
+                    ar.addfile(info,io.BytesIO(b'abc'))
+        with patch.dict(os.environ,{'CI':'','GITHUB_ACTIONS':''}),patch.dict(G,HW=self.d),patch.object(sp,'run',download):
+            for i,(entries,symlink) in enumerate([([],False),(['../escape'],False),
+                (['lib/example.bin']*2,False),(['lib/example.bin'],True)]):
+                dest=self.d/str(i)
+                dest.mkdir()
+                with self.assertRaises(ValueError):
+                    M['fetch_firmware'](dest,fw)
+            entries,symlink=['lib/example.bin'],False
+            M['fetch_firmware'](self.d,fw)
+            self.assertEqual((self.d/'lib/example.bin').read_bytes(),b'abc')
+            self.assertEqual(len(list(self.d.glob('firmware-*.deb'))),2)
     def test_tampered_part(self):
         a=self.make_args()
         (self.d/'rootfs.img.zst.01').write_text('wrong')
@@ -158,7 +184,7 @@ class Common(unittest.TestCase):
     def test_block_ci_without_output(self):
         a=self.make_args()
         with patch.dict(os.environ,{'CI':'true','GITHUB_ACTIONS':'true'}):
-            with self.assertRaisesRegex(ValueError,'офлайн-подготовка'):
+            with self.assertRaisesRegex(ValueError,'локальная подготовка'):
                 M['make'](a)
         self.assertFalse(a.out.exists())
     def test_declared_size(self):

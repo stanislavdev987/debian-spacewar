@@ -96,12 +96,26 @@ def verify_device(tree):
         ph=dst.get('phandle',b'')
         need(len(ph)==4 and src.get(field)==ph,'Неверная связь '+field)
     wifi=single('qcom,wcn6750-wifi')
+    need(wifi.get('reg')==struct.pack('>QQ',0x17a10040,0) and
+         wifi.get('interrupts')==b''.join(struct.pack('>III',0,n,1) for n in range(768,800)),
+         'WCN6750: адрес MSI или векторы SPI не соответствуют Yupik')
     need(wifi.get('qcom,calibration-variant')==b'Nothing_Spacewar\0',
          'WCN6750 должен запрашивать штатную калибровку Nothing_Spacewar')
     reference(wifi,'qcom,rproc',single('qcom,sc7280-wpss-pas'))
-    need('qcom,local-bd-address-broken' in single('qcom,wcn6750-bt'),'Изменилось условие локального адреса WCN6750')
+    bt=single('qcom,wcn6750-bt')
+    need('qcom,local-bd-address-broken' in bt,'Изменилось условие локального адреса WCN6750')
+    need(devs.get('/soc@0/geniqup@9c0000/serial@99c000/bluetooth') is bt,'WCN6750: нужен UART SE7')
+    tlmm=single('qcom,sc7280-pinctrl')['phandle']
+    for field,pin in [('enable-gpios',85),('swctrl-gpios',86)]:
+        need(bt.get(field)==tlmm+struct.pack('>II',pin,0),'WCN6750: неверный '+field)
     single('qcom,sc7280-mpss-pas')
-    single('qcom,sc7280-ipa')
+    ipa=single('qcom,sc7280-ipa')
+    need(ipa.get('reg-names')==b'ipa-reg\0ipa-shared\0gsi\0' and
+         ipa.get('reg')==struct.pack('>6Q',0x1e40000,0x8000,0x1e50000,0x4ad0,0x1e04000,0x23000),
+         'IPA: регистры, разделяемая память или GSI не соответствуют SM7325')
+    need(ipa.get('qcom,gsi-loader')==b'self\0' and
+         ipa.get('firmware-name')==b'qcom/sm7325/nothing/spacewar/ipa_fws.mbn\0',
+         'IPA: неверный загрузчик GSI или firmware')
     va=single('qcom,sc7280-lpass-va-macro')
     need(devs.get('/soc@0/codec@3370000') is va,'Несовпадение адреса va_macro')
     codec=single('qcom,wcd9385-codec')
@@ -135,7 +149,9 @@ def verify_config(config):
         QRTR QCOM_PD_MAPPER RMNET BT_BNEP BT_HCIUART_SERDEV HID_GENERIC SND_SOC_SM8250
         SND_SOC_WCD938X SND_SOC_WCN_BT_SLIM SND_SOC_LPASS_TX_MACRO SND_SOC_LPASS_VA_MACRO
         SND_SOC_LPASS_RX_MACRO SOUNDWIRE_QCOM SND_USB_AUDIO USB_DWC3_DUAL_ROLE USB_CONFIGFS_NCM
-        USB_CONFIGFS_RNDIS USB_NET_CDCETHER USB_NET_RNDIS_HOST USB_RTL8152'''.split())
+        USB_CONFIGFS_RNDIS USB_NET_CDCETHER USB_NET_RNDIS_HOST USB_RTL8152
+        USB_DWC3_QCOM PHY_QCOM_USB_SNPS_FEMTO_V2 USB_XHCI_PLATFORM USB_HID I2C_QCOM_GENI
+        SERIAL_QCOM_GENI RPMSG_QCOM_GLINK_SMEM'''.split())
     enabled=set(re.findall(r'^CONFIG_(\w+)=[ym]$', config,re.M))
     need(symbols<=enabled, 'Отключены CONFIG_: '+str(sorted(symbols-enabled)))
     return len(symbols)

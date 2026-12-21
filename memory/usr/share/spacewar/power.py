@@ -44,7 +44,10 @@ def power_supply(sysfs):
                     "current_now", "charge_counter")
     fields.update(status=read(bat/"status"), health=read(bat/"health"))
     usb = root / "qcom-battmgr-usb"
-    wired = values(usb, "online", "voltage_now", "current_now")
+    wired = values(usb, "online", "voltage_now", "current_now", "voltage_max", "current_max")
+    # Brackets indicate the selected type. Others only advertise capability.
+    selected = re.findall(r"\[([A-Za-z0-9_]+)\]", read(usb/"usb_type") or "")
+    wired["usb_type"] = selected[0] if wired["online"] == 1 and len(selected) == 1 else None
     wireless = values(root/"qcom-battmgr-wls", "online", "voltage_now", "current_now")
     port = sysfs / "class/typec/port0"
     wired.update(port0=port.is_dir(), power_role=read(port/"power_role"),
@@ -266,6 +269,8 @@ def diff(a, b, meter_mwh=None):
         warns.append("Изменился режим рабочего стола")
     if any(a[k]["online"] != b[k]["online"] for k in ("usb", "wireless")) or ca["status"] != cb["status"]:
         warns.append("Изменился режим питания")
+    if a["usb"].get("usb_type") != b["usb"].get("usb_type"):
+        warns.append("Изменился тип подключения USB")
     if ca["status"] not in {"Charging", "Discharging", "Full", "Not charging"}:
         warns.append("Неизвестный режим аккумулятора")
     if sec < 3600 or d is None or abs(d) < 2:

@@ -130,6 +130,7 @@ class Updates(unittest.TestCase):
                     subprocess.run(['dpkg-deb','-e',deb,tmp],check=True)
                     self.assertLessEqual({p.name for p in Path(tmp).iterdir()}, {'control','conffiles'})
         self.assertEqual((self.installed/'usr/lib/spacewar-initramfs/candidate').read_text().strip(),abi4)
+        self.assertFalse((self.installed/'usr/lib/spacewar/bootkit/trial-r3.py').exists())
         self.a.verify()
         self.b.verify()
         with tempfile.TemporaryDirectory() as tmp:
@@ -153,7 +154,8 @@ class Updates(unittest.TestCase):
             self.b.verify(self.a.ident)
 
     def test_data_tamper(self):
-        for item in (self.b.dtb,self.b.ram,self.b.kernel,self.b.config,self.b.img,self.b.manifest,
+        for item in (self.b.path/'firmware-debian.lock',self.b.path/'firmware-tree.lock',
+                     self.b.dtb,self.b.ram,self.b.kernel,self.b.config,self.b.img,self.b.manifest,
                      self.b.modules/'modules.dep',self.b.modules/'kernel/one.ko'):
             saved = item.read_bytes()
             try:
@@ -286,10 +288,10 @@ class Updates(unittest.TestCase):
                 U['power']()
             battery = Path(self.work.name)/'battery'
             battery.mkdir()
-            for name,value in {'type':'Battery','capacity':'70','temp':'280','health':'Good'}.items():
+            for name,value in {'type':'Battery','present':'1','voltage_now':'4010000','capacity':'70','temp':'280','health':'Good'}.items():
                 (battery/name).write_text(value)
             U['power']()
-            for name,value in (('capacity','15'),('temp','430'),('health','Unknown')):
+            for name,value in (('capacity','15'),('temp','430'),('health','Unknown'),('present','0'),('voltage_now','4700000')):
                 p = battery/name
                 old = p.read_text()
                 p.write_text(value)

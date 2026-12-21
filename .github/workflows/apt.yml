@@ -59,7 +59,7 @@ jobs:
             bash -euc '
               test "$(dpkg --print-architecture)" = arm64
               apt-get update
-              apt-get install -y --no-install-recommends gpg gpgv gpg-agent sqv python3 util-linux
+              apt-get install -y --no-install-recommends gpg gpgv gpg-agent sqv python3 util-linux gcc libc6-dev
               cd /tmp
               runuser -u nobody -- /usr/bin/python3 -B /src/packaging/apt/test-automation.py
               runuser -u nobody -- /usr/bin/python3 -B /src/packaging/apt/test.py
