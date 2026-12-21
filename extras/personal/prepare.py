@@ -12,6 +12,7 @@ import stat
 import struct
 import subprocess as sp
 import sys
+import tarfile
 import tempfile
 from hashlib import sha256
 
@@ -207,12 +208,40 @@ def probe(a):
     print(('Termux aarch64' if tx else f'Linux {platform.machine()}')+
           ': OK: Python, приватные режимы, e2fsprogs, SHA-512 crypt, dpkg-deb/Zstd; только временные файлы.')
 
+def fetch_firmware(dest,fw):
+    check(not os.environ.get('CI') and not os.environ.get('GITHUB_ACTIONS'),'Firmware только для личной копии.')
+    def download(url,target):
+        sp.run(['curl','-q','-fsSL','--proto','=https','--proto-redir','=https',
+                '--max-filesize',str(256*MiB),'--max-time','900','--retry','2',
+                '-o',str(target),url],check=True)
+    rev=fw['REV']
+    archive=dest/'a063.tar.gz'
+    download('https://codeload.github.com/mainlining/firmware-nothing-spacewar/tar.gz/'+rev,archive)
+    expected={}
+    for line in (HW/'firmware-tree.lock').read_text().splitlines():
+        _,size,name=line.split(' ',2)
+        expected[f'firmware-nothing-spacewar-{rev}/{name}']=(name,int(size))
+    with tarfile.open(archive,'r|gz') as source:
+        for member in source:
+            if member.isdir():
+                continue
+            check(member.name in expected,'Неизвестная или повторная запись в архиве A063')
+            name,size=expected.pop(member.name)
+            check(member.isreg() and member.size==size,'Неверный тип или размер '+name)
+            fw['output'](dest,name,source.extractfile(member).read())
+    check(not expected,'Неполный архив A063')
+    archive.unlink()
+    for pkg in fw['DEBIAN']:
+        name=pkg+'_20250410-2_all.deb'
+        download('https://deb.debian.org/debian/pool/non-free-firmware/f/firmware-nonfree/'+name,dest/name)
+
+
 def make(a):
     out=a.out.absolute()
     check(not out.is_symlink() and not out.exists(),'--out должен быть новым каталогом')
     commands=('e2fsck','debugfs','openssl','dpkg-deb')+ (('zstd','cat') if a.parts else ())
-    parent,env,tx=host(out.parent,commands)
-    check(not os.environ.get('CI') and not os.environ.get('GITHUB_ACTIONS'),'Только персональная офлайн-подготовка.')
+    parent,env,tx=host(out.parent,commands+(('curl',) if a.fetch_firmware else ()))
+    check(not os.environ.get('CI') and not os.environ.get('GITHUB_ACTIONS'),'Только локальная подготовка на устройстве владельца.')
     core=load_upstream(env)
     out=parent/out.name
     hashes=read_hashes(a.raw_manifest)
@@ -238,7 +267,13 @@ def make(a):
             data=d/'payload'
             data.mkdir()
             pkg=d/'spacewar-firmware-local.deb' if a.deb else None
-            core['FW']['stage'](a.owner,a.debs,data,pkg)
+            if a.fetch_firmware:
+                with tempfile.TemporaryDirectory(dir=d) as cache:
+                    cache=Path(cache)
+                    fetch_firmware(cache,core['FW'])
+                    core['FW']['stage'](cache,cache,data,pkg)
+            else:
+                core['FW']['stage'](a.owner,a.debs,data,pkg)
             core['inject'](d,tmp,a.grow,core['password']())
             checks=digest(tmp)+'  rootfs.img\n'
             if pkg: checks+=digest(pkg)+'  '+pkg.name+'\n'
@@ -264,17 +299,20 @@ def main():
     s.add_argument('--parts',type=Path,help='Каталог с частями Zstd (или одним rootfs.img.zst)')
     m.add_argument('--parts-manifest',type=Path,help='SHA256SUMS.parts или общий SHA256SUMS выпуска')
     m.add_argument('--raw-manifest',type=Path,required=True,help='Доверенный SHA256SUMS.raw')
-    m.add_argument('--owner',type=Path,required=True,help='Разрешённое локальное дерево файлов A063')
-    m.add_argument('--debs',type=Path,required=True,help='Два официальных Debian firmware .deb')
+    m.add_argument('--fetch-firmware',action='store_true',help='Загрузить разрешённые для личного использования файлы A063 и Debian')
+    m.add_argument('--owner',type=Path,help='Разрешённое локальное дерево файлов A063')
+    m.add_argument('--debs',type=Path,help='Два официальных Debian firmware .deb')
     m.add_argument('--out',type=Path,required=True,help='Новый личный каталог, внутри $HOME в Termux')
     m.add_argument('--grow',action='store_true',help='Маркер resize2fs внутреннего userdata, не для USB')
     m.add_argument('--deb',action='store_true',help='Доп. локальный пакет dpkg с тем же firmware')
     a=ap.parse_args()
     if a.command=='make' and bool(a.parts)!=bool(a.parts_manifest):
         ap.error('--parts и --parts-manifest нужны вместе')
+    if a.command=='make' and (bool(a.owner)!=bool(a.debs) or a.fetch_firmware==bool(a.owner)):
+        ap.error('Укажите --fetch-firmware либо оба параметра --owner и --debs')
     try:
         (probe if a.command=='probe' else make)(a)
-    except (OSError,ValueError,sp.CalledProcessError,Warning) as e:
+    except (OSError,ValueError,tarfile.TarError,EOFError,sp.CalledProcessError,Warning) as e:
         ap.error(str(e))
 
 if __name__=='__main__':
