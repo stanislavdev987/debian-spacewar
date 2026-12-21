@@ -6,6 +6,7 @@ root=$(realpath -e -- "$1")
 cd "$here"
 [[ -d $root && $root != / ]] || exit 2
 cp -a --no-preserve=ownership files/. "$root/"
+install -Dm755 spacewar-hardware "$root/usr/bin/spacewar-hardware"
 use() {
     local service="$1" target="$2"
     install -d "$root/etc/systemd/system/$target.wants"
