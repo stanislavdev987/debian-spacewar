@@ -23,7 +23,7 @@ def main():
     require("ci/overlay", "bash hw/install.sh", "pkg hardware")
     require("desktop/install.sh", "spacewar-hardware-info.desktop")
     require("docs/APT-RU.md", "spacewar-hardware", "sudo apt full-upgrade",
-            "signed APT", "FastbootD", "automatic", "A/B")
+            "signed APT", "FastbootD", "автоматически", "A/B")
     # Kernel/DTB/initramfs and the boot manager are versioned DEBs.
     require("kernel/package.sh", "linux-dtb-spacewar", "linux-image-spacewar")
     require("boot/package.sh", "spacewar-initramfs")
