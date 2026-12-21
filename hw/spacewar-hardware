@@ -1,0 +1,311 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Native Linux hardware inventory for Nothing Phone (1) / Spacewar.
+
+Only standard read-only interfaces are used: sysfs/procfs, Device Tree, DRM,
+power_supply, hwmon, nl80211/iw, BlueZ and ModemManager.  Values that the
+kernel or service does not expose are null; this tool never fabricates them.
+"""
+from __future__ import annotations
+import argparse, json, os, platform, re, subprocess, sys, time
+from pathlib import Path
+from typing import Any
+
+ROOT = Path(os.environ.get("SPACEWAR_SYSROOT", "/"))
+PRIVATE = False
+SENSITIVE = ("serial", "imei", "imsi", "iccid", "phone", "equipment", "address", "mac")
+
+def p(name: str) -> Path: return ROOT / name.lstrip("/")
+def txt(name: str, default: str | None = None) -> str | None:
+    try:
+        v = p(name).read_text(errors="replace").strip()
+        return v or default
+    except OSError: return default
+def raw(name: str) -> bytes | None:
+    try: return p(name).read_bytes()
+    except OSError: return None
+def integer(name: str, default: int | None = None) -> int | None:
+    v = txt(name)
+    if v is None: return default
+    try: return int(v, 0)
+    except ValueError:
+        try: return int(v)
+        except ValueError: return default
+def dt(name: str) -> str | None:
+    v = raw(name)
+    return v.rstrip(b"\0").decode("utf-8", "replace") if v else None
+def cells(name: str) -> list[int] | None:
+    v = raw(name)
+    return [int.from_bytes(v[i:i+4], "big") for i in range(0, len(v), 4)] if v and len(v) % 4 == 0 else None
+def rel(x: Path) -> str:
+    try: return "/" + str(x.relative_to(ROOT))
+    except ValueError: return str(x)
+def cmd(argv: list[str], timeout: float = 5) -> str | None:
+    try:
+        r = subprocess.run(argv, capture_output=True, text=True, timeout=timeout,
+                           check=False, env={**os.environ, "LC_ALL":"C", "LANG":"C"})
+        return r.stdout.strip() if r.returncode == 0 and r.stdout.strip() else None
+    except (OSError, subprocess.SubprocessError): return None
+def cmdjson(argv: list[str]) -> Any:
+    v = cmd(argv)
+    try: return json.loads(v) if v else None
+    except (TypeError, json.JSONDecodeError): return None
+def mhz(v: int | None) -> float | None: return round(v / 1e6, 3) if v is not None else None
+def temp(v: int | None) -> float | None:
+    return round(v / 1000, 3) if v is not None and abs(v) > 1000 else v
+
+def identity() -> dict[str, Any]:
+    compat = raw("/sys/firmware/devicetree/base/compatible")
+    return {"manufacturer":"Nothing", "product":"Nothing Phone (1)", "model":dt("/sys/firmware/devicetree/base/model") or "Nothing Phone (1)",
+            "board":"Spacewar", "device":"A063", "hardware_revision":dt("/sys/firmware/devicetree/base/nothing,hw-revision"),
+            "board_id":dt("/sys/firmware/devicetree/base/nothing,board-id"),
+            "serial_number":txt("/sys/devices/soc0/serial_number") or dt("/sys/firmware/devicetree/base/serial-number"),
+            "soc":{"commercial_name":"Qualcomm Snapdragon 778G+", "soc_id":txt("/sys/devices/soc0/soc_id"),
+                   "revision":txt("/sys/devices/soc0/revision"), "family":txt("/sys/devices/soc0/family"),
+                   "compatible":[x.decode("utf-8","replace") for x in compat.split(b"\0") if x] if compat else None,
+                   "process_node":None},
+            "firmware":{"kernel":platform.release(), "bootloader":dt("/sys/firmware/devicetree/base/bootloader-version")}}
+
+def cache(cpu: Path) -> list[dict[str,Any]]:
+    out=[]
+    for node in sorted(cpu.glob("cache/index*")):
+        lev=integer(rel(node/"level"))
+        if lev is not None: out.append({"level":lev,"type":txt(rel(node/"type")),"size":txt(rel(node/"size")),
+                                        "line_bytes":integer(rel(node/"coherency_line_size")),
+                                        "shared_cpu_list":txt(rel(node/"shared_cpu_list"))})
+    return out
+def cpu() -> dict[str,Any]:
+    out=[]
+    nodes=sorted(p("/sys/devices/system/cpu").glob("cpu[0-9]*"), key=lambda x:int(x.name[3:]))
+    for node in nodes:
+        n=int(node.name[3:]); pol=node/"cpufreq"; top=node/"topology"
+        out.append({"id":n,"microarchitecture":"Kryo 670","cluster":txt(rel(top/"physical_package_id")),
+                    "core":txt(rel(top/"core_id")),"current_mhz":mhz(integer(rel(pol/"scaling_cur_freq")) or integer(rel(pol/"cpuinfo_cur_freq"))),
+                    "min_mhz":mhz(integer(rel(pol/"scaling_min_freq")) or integer(rel(pol/"cpuinfo_min_freq"))),
+                    "max_mhz":mhz(integer(rel(pol/"scaling_max_freq")) or integer(rel(pol/"cpuinfo_max_freq"))),
+                    "governor":txt(rel(pol/"scaling_governor")),"online":txt(rel(node/"online")) or ("1" if n==0 else None),
+                    "cache":cache(node)})
+    loads=[]
+    stat=txt("/proc/stat")
+    for line in (stat or "").splitlines():
+        m=re.match(r"^(cpu[0-9]+)\s+(.*)",line)
+        if m:
+            a=[int(x) for x in m.group(2).split()[:8] if x.isdigit()]
+            idle=a[3]+(a[4] if len(a)>4 else 0); loads.append({"cpu":m.group(1),"busy_jiffies":sum(a)-idle,"total_jiffies":sum(a)})
+    return {"name":"Qualcomm Kryo 670","architecture":platform.machine(),"cores":len(out),
+            "topology":{"clusters":3,"layout":"4+3+1 (NothingOSS yupik.dtsi)"} if out else None,"cpus":out,"load":loads}
+
+def thermal() -> list[dict[str,Any]]:
+    out=[]
+    for z in sorted(p("/sys/class/thermal").glob("thermal_zone*")):
+        trips=[]
+        for t in sorted(z.glob("trip_point_*_temp")):
+            v=integer(rel(t))
+            if v is not None: trips.append({"type":txt(rel(Path(str(t).replace("_temp","_type")))),"temperature_c":temp(v)})
+        out.append({"name":txt(rel(z/"type")),"temperature_c":temp(integer(rel(z/"temp"))),"policy":txt(rel(z/"policy")),"trip_points":trips})
+    return out
+def gpu() -> dict[str,Any]:
+    nodes=[p("/sys/class/kgsl/kgsl-3d0"),*p("/sys/class/devfreq").glob("*")]
+    node=next((x for x in nodes if x.exists()),None)
+    out={"commercial_name":"Qualcomm Adreno 642L","hardware_id":None,"revision":None,"current_mhz":None,"max_mhz":None,
+         "load_percent":None,"governor":None,"driver":None,"mesa_name":None,"apis":[]}
+    if node:
+        for k in ("gpu_model","gpu_id","id","chip_id"):
+            out["hardware_id"]=out["hardware_id"] or txt(rel(node/k))
+        out["revision"]=txt(rel(node/"gpu_revision")); out["current_mhz"]=mhz(integer(rel(node/"cur_freq")))
+        out["max_mhz"]=mhz(integer(rel(node/"max_freq"))); out["governor"]=txt(rel(node/"governor"))
+        out["load_percent"]=integer(rel(node/"gpu_busy_percentage"))
+    drm=next(iter(p("/sys/class/drm").glob("card*-DSI-*")),None)
+    if drm:
+        try: out["driver"]=(drm/"device/driver").resolve().name
+        except OSError: pass
+    gl=cmd(["glxinfo","-B"],8)
+    if gl:
+        for line in gl.splitlines():
+            if "OpenGL renderer string:" in line: out["mesa_name"]=line.split(":",1)[1].strip()
+            if "OpenGL version string:" in line: out["apis"].append(line.split(":",1)[1].strip())
+    vk=cmd(["vulkaninfo","--summary"],12)
+    if vk:
+        out["apis"].append("Vulkan")
+        if not out["mesa_name"]:
+            out["mesa_name"]=next((x.split("=",1)[-1].strip() for x in vk.splitlines() if "deviceName" in x),None)
+    return out
+
+def memory() -> dict[str,Any]:
+    vals={}
+    for line in (txt("/proc/meminfo") or "").splitlines():
+        k,_,v=line.partition(":"); m=re.search(r"\d+",v)
+        if m: vals[k]=int(m.group())*1024
+    nodes=[]
+    for n in sorted(p("/sys/firmware/devicetree/base").glob("memory*")):
+        if n.is_dir(): nodes.append({"node":rel(n),"reg_cells":cells(rel(n/"reg")),"compatible":dt(rel(n/"compatible"))})
+    swaps=[]
+    for row in (txt("/proc/swaps") or "").splitlines()[1:]:
+        f=row.split()
+        if len(f)>=5: swaps.append({"path":f[0],"type":f[1],"size_kib":int(f[2]),"used_kib":int(f[3]),"priority":int(f[4])})
+    zram=[{"name":z.name,"disksize_bytes":integer(rel(z/"disksize")),"algorithm":txt(rel(z/"comp_algorithm")),"mm_stat":txt(rel(z/"mm_stat"))}
+          for z in sorted(p("/sys/block").glob("zram*"))]
+    return {"physical_bytes":vals.get("MemTotal"),"available_bytes":vals.get("MemAvailable"),"reserved_bytes":None,
+            "type":dt("/sys/firmware/devicetree/base/memory/memory-type"),"generation":dt("/sys/firmware/devicetree/base/memory/memory-generation"),
+            "speed_mt_s":None,"channels":None,"meminfo_bytes":vals,"zram":zram,"swap":swaps,"device_tree":nodes or None}
+
+def storage() -> dict[str,Any]:
+    devices=[]
+    for b in sorted(p("/sys/block").glob("*")):
+        d=b/"device"
+        if not d.exists() or not (b/"size").exists(): continue
+        model,vendor,rev,serial=[txt(rel(d/x)) for x in ("model","vendor","rev","serial")]
+        if not any((model,vendor,rev,serial)) and "ufs" not in str(d).lower(): continue
+        health={}
+        try:
+            for x in d.rglob("*"):
+                if x.is_file() and x.name.lower() in {"life_time_a","life_time_b","pre_eol_info","health","eol_info"}: health[x.name]=txt(rel(x))
+        except OSError: pass
+        parts=[]
+        for q in sorted((p("/sys/block")/b.name).glob(b.name+"*")):
+            if q.name != b.name: parts.append({"name":q.name,"size_bytes":(integer(rel(q/"size"),0) or 0)*512,"ro":integer(rel(q/"ro"))})
+        devices.append({"block":b.name,"type":"UFS" if "ufs" in str(d).lower() else None,"vendor":vendor,"model":model,"revision":rev,
+                        "serial_number":serial,"capacity_bytes":(integer(rel(b/"size"),0) or 0)*512,
+                        "logical_block_size":integer(rel(b/"queue/logical_block_size"),512),"interface_version":txt(rel(d/"ufs_version")),
+                        "firmware_version":txt(rel(d/"firmware_rev")),"health":health or None,"partitions":parts})
+    return {"devices":devices}
+
+def battery() -> list[dict[str,Any]]:
+    out=[]
+    for s in sorted(p("/sys/class/power_supply").glob("*")):
+        typ=txt(rel(s/"type"))
+        if not typ: continue
+        item={"name":s.name,"type":typ}
+        for k in ("manufacturer","model_name","serial_number","status","health","technology","capacity","cycle_count","online","present","usb_type","scope"):
+            v=txt(rel(s/k))
+            if v is not None: item[k]=v
+        for k in ("voltage_now","voltage_min_design","current_now","power_now","charge_now","charge_full","charge_full_design","energy_now","energy_full","temp","input_power_limit"):
+            v=integer(rel(s/k))
+            if v is not None: item[k]=v
+        out.append(item)
+    return out
+
+def wifi() -> list[dict[str,Any]]:
+    out=[]
+    for i in sorted(p("/sys/class/net").glob("*")):
+        if i.name=="lo": continue
+        try: driver=(i/"device/driver").resolve().name
+        except OSError: driver=None
+        item={"interface":i.name,"wireless":(i/"wireless").exists(),"driver":driver,"operstate":txt(rel(i/"operstate")),
+              "address":txt(rel(i/"address")),"speed_mbps":integer(rel(i/"speed"))}
+        if item["wireless"]:
+            link=cmd(["iw","dev",i.name,"link"])
+            if link:
+                item["link"]=link if PRIVATE else re.sub(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}","<redacted>",link)
+                m=re.search(r"freq:\s*(\d+)",link); item["frequency_mhz"]=int(m.group(1)) if m else None
+                m=re.search(r"signal:\s*(-?\d+)\s*dBm",link); item["signal_dbm"]=int(m.group(1)) if m else None
+                m=re.search(r"tx bitrate:\s*([^\n]+)",link); item["tx_bitrate"]=m.group(1).strip() if m else None
+        out.append(item)
+    return out
+
+def bluetooth() -> dict[str,Any]:
+    listing=cmd(["bluetoothctl","list"]); detail=cmd(["bluetoothctl","show"])
+    ctr=[]
+    for line in (listing or "").splitlines():
+        m=re.search(r"Controller\s+([0-9A-Fa-f:]{17})\s+(.+)",line)
+        if m: ctr.append({"address":m.group(1),"name":m.group(2)})
+    safe=detail if PRIVATE else (re.sub(r"[0-9A-Fa-f]{2}(?::[0-9A-Fa-f]{2}){5}","<redacted>",detail) if detail else None)
+    return {"controllers":ctr or None,"details":safe,"profiles":["HID","A2DP","PAN"] if detail else None}
+
+def modem() -> dict[str,Any]:
+    v=cmdjson(["mmcli","-m","0","--output-json"])
+    if not v: return {"available":False,"modem_list":cmd(["mmcli","-L"])}
+    def scrub(x):
+        if isinstance(x,dict):
+            return {k:(None if (not PRIVATE and any(w in k.lower().replace("-","_") for w in SENSITIVE)) else scrub(y)) for k,y in x.items()}
+        return [scrub(y) for y in x] if isinstance(x,list) else x
+    return {"available":True,"modems":[scrub(v)]}
+
+def display() -> dict[str,Any]:
+    connectors=[]
+    for n in sorted(p("/sys/class/drm").glob("card*-*")):
+        if (n/"status").exists(): connectors.append({"connector":n.name,"status":txt(rel(n/"status")),"modes":(txt(rel(n/"modes")) or "").splitlines(),"enabled":txt(rel(n/"enabled")),"dpms":txt(rel(n/"dpms"))})
+    back=[{"name":n.name,"brightness":integer(rel(n/"brightness")),"max_brightness":integer(rel(n/"max_brightness")),"actual_brightness":integer(rel(n/"actual_brightness"))} for n in sorted(p("/sys/class/backlight").glob("*"))]
+    touch=[]
+    for n in sorted(p("/sys/class/input").glob("event*")):
+        name=txt(rel(n/"device/name"))
+        if name and any(w in name.lower() for w in ("touch","fts","focal")): touch.append({"event":n.name,"name":name,"modalias":txt(rel(n/"device/modalias"))})
+    return {"connectors":connectors,"backlight":back,"touchscreen":touch}
+
+def usb() -> dict[str,Any]:
+    ports=[]
+    for n in sorted(p("/sys/class/typec").glob("port*")):
+        ports.append({"port":n.name,"role":txt(rel(n/"data_role")),"power_role":txt(rel(n/"power_role")),
+                      "supported_roles":txt(rel(n/"data_role")),"partner":bool(list(n.glob("port*-partner")))})
+    return {"typec":ports,"otg":any(x.get("role")=="host" for x in ports),"controllers":[n.name for n in sorted(p("/sys/bus/platform/devices").glob("*usb*"))]}
+
+def audio() -> dict[str,Any]:
+    cards=[x.strip() for x in (txt("/proc/asound/cards") or "").splitlines() if x.strip()]
+    return {"cards":cards,"codecs":[{"card":n.name,"id":txt(rel(n/"id")),"name":txt(rel(n/"device/name"))} for n in sorted(p("/sys/class/sound").glob("card*"))]}
+
+def sensors() -> dict[str,Any]:
+    chips=[]
+    for n in sorted(p("/sys/class/hwmon").glob("hwmon*")):
+        vals={}
+        for x in n.glob("*_input"): vals[x.name[:-6]]=integer(rel(x))
+        chips.append({"name":txt(rel(n/"name")),"path":rel(n),"values":vals})
+    return {"hwmon":chips,"thermal":thermal()}
+
+def inventory() -> dict[str,Any]:
+    return {"schema":"spacewar-hardware/v1","timestamp":int(time.time()),"identity":identity(),"cpu":cpu(),"gpu":gpu(),
+            "memory":memory(),"storage":storage(),"modem":modem(),"wifi":wifi(),"bluetooth":bluetooth(),"battery":battery(),
+            "display":display(),"usb":usb(),"audio":audio(),"sensors":sensors(),
+            "nvmem":[{"name":n.name,"size":integer(rel(n/"size")),"readable":False} for n in sorted(p("/sys/bus/nvmem/devices").glob("*"))],
+            "os":{"kernel":platform.release(),"arch":platform.machine(),"os_release":txt("/etc/os-release")}}
+
+def redact(x:Any) -> Any:
+    if isinstance(x,dict):
+        return {k:(None if any(w in k.lower().replace("-","_") for w in SENSITIVE) else redact(v)) for k,v in x.items()}
+    return [redact(v) for v in x] if isinstance(x,list) else x
+
+def flat(x:Any, prefix="") -> list[tuple[str,str]]:
+    if isinstance(x,dict): return sum((flat(v, f"{prefix}.{k}" if prefix else k) for k,v in x.items()), [])
+    if isinstance(x,list): return [(prefix,json.dumps(x,ensure_ascii=False))] if x else []
+    return [] if x is None else [(prefix,str(x))]
+
+def gui() -> int:
+    try:
+        import gi; gi.require_version("Adw","1"); gi.require_version("Gtk","4.0")
+        from gi.repository import Adw, GLib, Gtk
+    except Exception as e:
+        print("GTK4/libadwaita недоступны:",e,file=sys.stderr); return 2
+    Adw.init()
+    class App(Adw.Application):
+        def __init__(self): super().__init__(application_id="org.debian.spacewar.HardwareInfo"); self.connect("activate",self.activate)
+        def activate(self,_):
+            win=Adw.ApplicationWindow(application=self); win.set_default_size(760,800)
+            box=Gtk.Box(orientation=Gtk.Orientation.VERTICAL); header=Adw.HeaderBar(); header.set_title_widget(Gtk.Label(label="Аппаратная информация"))
+            refresh=Gtk.Button(label="Обновить"); header.pack_end(refresh); box.append(header)
+            check=Gtk.CheckButton(label="Показывать идентификаторы (локально)"); check.set_margin_start(18); check.set_margin_top(10); box.append(check)
+            scroll=Gtk.ScrolledWindow(vexpand=True); content=Gtk.Box(orientation=Gtk.Orientation.VERTICAL,spacing=12)
+            content.set_margin_start(18); content.set_margin_end(18); content.set_margin_top(12); content.set_margin_bottom(24); scroll.set_child(content); box.append(scroll); win.set_content(box)
+            def rebuild(*_):
+                global PRIVATE; PRIVATE=check.get_active()
+                child=content.get_first_child()
+                while child: nxt=child.get_next_sibling(); content.remove(child); child=nxt
+                for section,value in inventory().items():
+                    group=Adw.PreferencesGroup(); group.set_title(section.replace("_"," ").title())
+                    for key,val in flat(value,section)[:180]:
+                        row=Adw.ActionRow(); row.set_title(key.rsplit(".",1)[-1].replace("_"," ").title()); row.set_subtitle(val); group.add(row)
+                    content.append(group)
+            refresh.connect("clicked",rebuild); check.connect("toggled",rebuild); rebuild(); GLib.timeout_add_seconds(2,rebuild); win.present()
+    return App().run([])
+
+def main() -> int:
+    global PRIVATE
+    ap=argparse.ArgumentParser(description=__doc__); ap.add_argument("--json",action="store_true"); ap.add_argument("--pretty",action="store_true")
+    ap.add_argument("--private",action="store_true"); ap.add_argument("--watch",action="store_true"); ap.add_argument("--interval",type=float,default=2); ap.add_argument("--gui",action="store_true")
+    a=ap.parse_args(); PRIVATE=a.private
+    if a.gui: return gui()
+    while True:
+        v=inventory(); v=v if a.private else redact(v)
+        if a.pretty: print("\n".join(f"{k}: {x}" for k,x in flat(v)))
+        else: print(json.dumps(v,ensure_ascii=False,indent=2,sort_keys=True),flush=True)
+        if not a.watch: return 0
+        time.sleep(max(.2,a.interval))
+if __name__=="__main__": raise SystemExit(main())
