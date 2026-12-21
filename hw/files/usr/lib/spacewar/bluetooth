@@ -3,6 +3,10 @@
 # Привязка только встроенного WCN6750, с проверкой перед записью.
 set -eu
 export LC_ALL=C
+# BlueZ 5.82 hangs on systemd's /dev/null stdin. Give each invocation a pipe.
+mgmt(){
+    printf '\n' | timeout 5 btmgmt -i "$@"
+}
 internal(){
     local p
     p=$(readlink -e -- "$1") || return 1
@@ -17,9 +21,9 @@ internal(){
 }
 configure(){
     local hci=$1 index=$2 state n id hash mac
-    for n in {1..12}; do
+    for n in {1..9}; do
         internal "$hci" || return 0
-        if state=$(timeout 3 btmgmt -i "$index" config 2>/dev/null) &&
+        if state=$(mgmt "$index" config 2>/dev/null) &&
             grep -q 'missing options:' <<<"$state"; then
             grep -Eq 'missing options:[[:space:]]*public-address[[:space:]]*$' <<<"$state" || return 0
             break
@@ -27,14 +31,14 @@ configure(){
         sleep 1
     done
     internal "$hci" || return 0
-    state=$(timeout 3 btmgmt -i "$index" config 2>/dev/null) || return 0
+    state=$(mgmt "$index" config 2>/dev/null) || return 1
     grep -Eq 'missing options:[[:space:]]*public-address[[:space:]]*$' <<<"$state" || return 0
     read -r id < /etc/machine-id
     [[ "$id" =~ ^[0-9a-f]{32}$ && "$id" != 00000000000000000000000000000000 ]] || return 1
     hash=$(printf '%s' "spacewar-bluetooth:$id" | sha256sum)
     mac="02:${hash:0:2}:${hash:2:2}:${hash:4:2}:${hash:6:2}:${hash:8:2}"
     internal "$hci" || return 0
-    timeout 5 btmgmt -i "$index" public-addr "$mac" >/dev/null
+    mgmt "$index" public-addr "$mac" >/dev/null
 }
 for h in /sys/class/bluetooth/hci*; do
     [[ ${h##*/} =~ ^hci([0-9]+)$ ]] || continue

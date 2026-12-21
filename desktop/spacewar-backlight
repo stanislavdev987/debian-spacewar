@@ -52,7 +52,9 @@ def power_mode(bus):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--expect-off', action='store_true', help='проверка после блокировки из того же сеанса')
+    group = parser.add_mutually_exclusive_group()
+    group.add_argument('--expect-off', action='store_true', help='проверка после блокировки из того же сеанса')
+    group.add_argument('--current', action='store_true', help='проверить фактический режим Mutter')
     args = parser.parse_args()
     bus = Gio.bus_get_sync(Gio.BusType.SESSION, None)
     mode = power_mode(bus)
@@ -61,7 +63,7 @@ def main():
     print(f'{name}: PowerSaveMode={mode}, bl_power={power}, запрос={target}, драйвер={actual}, предел=4095')
     if power_mode(bus) != mode:
         raise ValueError('Режим Mutter изменился. Повторите проверку.')
-    validate(values, mode, args.expect_off)
+    validate(values, mode, args.expect_off or (args.current and mode == 3))
 
 
 if __name__ == '__main__':

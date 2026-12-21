@@ -190,6 +190,7 @@ class Runtime(unittest.TestCase):
     def test_bt_only_unconfigured_integrated(self):
         self.write('etc/machine-id','12345678'*4+'\n')
         f=self.write('btmgmt',"""#!/bin/bash
+[[ -p /dev/stdin ]] && read -r || exit 1
 case "$3" in
 config) echo "missing options: $OPTIONS ";;
 public-addr) printf '%s %s\\n' "$2" "$4" >> "$DIR/issued";;
@@ -208,6 +209,14 @@ esac
             self.assertFalse((self.r/'issued').exists())
         self.shell('bluetooth',OPTIONS='public-address')
         self.assertRegex((self.r/'issued').read_text(),r'^1 02(:[0-9a-f]{2}){5}\n$')
+    def test_iw_frequencies(self):
+        path='sys/class/ieee80211/phy0/device/of_node/compatible'
+        self.write(path,b'qcom,wcn6750-wifi\0')
+        body=(HERE/'files/usr/sbin/spacewar-check-hw').read_text().split('function bands()',1)[1].split('function hci()',1)[0]
+        script='timeout(){ [[ $2 == iw ]] && cat; }\nfunction bands()'+body.replace('/sys/',str(self.r)+'/sys/')+'\nbands'
+        for freq,ok in [('5180.0',True),('5180',True),('5955',False),('5180.0 MHz (disabled)',False)]:
+            data=f'* 2412.0 MHz [1]\n* {freq} MHz [36]\n'
+            self.assertEqual(subprocess.run(['bash','-c',script],input=data,text=True).returncode==0,ok)
     def test_units_and_idle(self):
         units=HERE/'files/usr/lib/systemd/system'
         for x in ('rmtfs','tqftpserv'):
