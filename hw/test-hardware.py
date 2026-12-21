@@ -135,6 +135,40 @@ class Runtime(unittest.TestCase):
         self.assertEqual(len(changes),1)
         self.assertTrue(changes[0].endswith('slot=2,aid=A0000000871002'))
         self.assertEqual(self.qmi([ok]),[])
+    def test_dds_only_for_single_primary_in_second_tray(self):
+        from unittest.mock import Mock, patch
+        status="Primary GW: slot '2', application '1'\nSecondary GW: session doesn't exist\n"
+        slots=''.join(f'  Physical slot {n}:\n     Card status: {state}\n'
+                      f'     Slot status: active\n    Logical slot: {n}\n'
+                      for n,state in [(1,'absent'),(2,'present')])
+        get,change=UIM['GET_DDS'],UIM['SWITCH_DDS']
+        with patch('subprocess.check_output',return_value='42 1 0 0 75 DSD'),patch('time.sleep'):
+            for readings,dds,commands in [
+                    ([status,slots]*2,[2,None,1],[get,change,get]),
+                    ([status,slots],[1],[get]),
+                    ([status,slots,status,slots.replace('absent','present')],[2],[get]),
+                    ([status,slots.replace('absent','present')],[],[]),
+                    ([status.replace("session doesn't exist","slot '1', application '1'")],[],[])]:
+                query=Mock(side_effect=dds)
+                UIM['align_data']('auto',Mock(side_effect=readings),query)
+                self.assertEqual([args.args for args in query.call_args_list],[(75,m) for m in commands])
+            query=Mock(side_effect=[2,None,2])
+            with self.assertRaises(RuntimeError):
+                UIM['align_data']('auto',Mock(side_effect=[status,slots]*2),query)
+            self.assertEqual(query.call_count,3)
+    def test_dds_wire(self):
+        from unittest.mock import patch
+        import struct,socket
+        with patch.object(socket,'AF_QIPCRTR',42,create=True),patch('socket.socket') as factory:
+            sock=factory.return_value.__enter__.return_value
+            for extra in (b'',struct.pack('<BHI',17,4,0)):
+                body=struct.pack('<BHIBHI',2,4,0,16,4,2)+extra
+                reply=struct.pack('<BHHH',2,1,0x4f,len(body))+body
+                sock.recvfrom.return_value=(reply,(0,75))
+                self.assertEqual(UIM['dsd'](75,UIM['GET_DDS']),2)
+                sock.recvfrom.return_value=(reply,(0,76))
+                with self.assertRaises(ValueError):
+                    UIM['dsd'](75,UIM['GET_DDS'])
     def test_no_retry_after_ambiguous_activation(self):
         c=EMPTY+CARD.format(n=1)
         self.assertEqual(len(self.qmi([c,c,None,None],False)),1)
@@ -257,6 +291,9 @@ esac
             self.assertEqual(subprocess.run(['bash','-c',script],input=data,text=True).returncode==0,ok)
     def test_units_and_idle(self):
         units=HERE/'files/usr/lib/systemd/system'
+        ims=(units/'81voltd.service.d/spacewar.conf').read_text().splitlines()
+        self.assertIn('PrivateNetwork=no',ims)
+        self.assertIn('RestrictAddressFamilies=AF_UNIX AF_QIPCRTR',ims)
         for x in ('rmtfs','tqftpserv'):
             cfg=(units/(x+'.service.d')/'spacewar.conf').read_text()
             self.assertIn('StartLimitBurst=5',cfg)

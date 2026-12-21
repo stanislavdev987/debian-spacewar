@@ -36,7 +36,7 @@ sudo() {
 
     desktop = run('desktop')
     phone = run('phone')
-    assert phone == {'gnome-calls','chatty','callaudiod','python3-alsaaudio','python3-gi'}
+    assert phone == {'gnome-calls','chatty','callaudiod','81voltd','python3-alsaaudio','python3-gi'}
     plasma = run('plasma')
     xfce = run('xfce')
     assert {'plasma-desktop','kwin-wayland','maliit-keyboard'} <= plasma

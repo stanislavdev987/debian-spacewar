@@ -57,14 +57,20 @@ python3 hw/prepare-private.py "$raw" "$ref" "$owner" \
 
 ## Звонки и SMS
 
-`spacewar-apps phone` устанавливает из Debian GNOME Calls, Chatty, callaudiod
+`spacewar-apps phone` устанавливает из Debian GNOME Calls, Chatty, callaudiod, 81voltd
 и зависимости, затем включает `spacewar-voice.service`. Служба использует
 принцип [q6voiced](https://gitlab.nura.eco/nura/q6voiced) и находит дуплексный
 CS-Voice на карте NP1 по имени. При исходящем или принятом звонке встроенного
 модема она открывает аппаратные каналы ALSA без записи аудио. При завершении
-последнего активного звонка освобождает оба канала. Вызовы через Bluetooth,
+последнего активного звонка освобождает оба канала. Пакет 81voltd обслуживает
+запросы IMS Data через ModemManager. Регистрация LTE сама по себе не подтверждает
+регистрацию IMS. Вызовы через Bluetooth,
 работа VoLTE и слышимость в обоих направлениях требуют аппаратной проверки.
 Отключить обработчик можно командой `sudo systemctl disable --now spacewar-voice.service`.
+
+В [ядре проекта](https://github.com/sc7280-mainline/linux/blob/0ccea71930dbc8e32344a41be96944db4215c3c3/net/qrtr/af_qrtr.c#L1257-L1273)
+QRTR доступен только в init_net. Для 81voltd переопределён PrivateNetwork,
+сохранено ограничение сокетов AF_UNIX и AF_QIPCRTR.
 
 ## Что запускается и почему
 
@@ -83,6 +89,12 @@ CS-Voice на карте NP1 по имени. При исходящем или �
 Тогда автоматика дополнительно запрашивает `--uim-get-slot-status`. Для выбора
 единственной USIM нужны совпадение физических и логических номеров, подтверждение
 пустого лотка и два согласованных чтения. Действующая Primary GW сохраняется.
+На A063 с единственной USIM во втором лотке и пустой Secondary GW проверяем
+также подписку данных. Если DDS осталась вторичной, после повторной сверки
+переводим её на Primary GW и читаем результат. При двух картах выбор данных
+не меняется. `SPACEWAR_SIM=off` отключает обе операции. Использованы
+[QMI DSD v1](https://github.com/os-vector/wire-os/blob/master/qmi/services/data_system_determination_v01.h)
+GET_CURRENT_DDS и SWITCH_DDS. Номер подписки отличается от номера лотка.
 Для Bluetooth системная служба передаёт ввод btmgmt через канал, поскольку
 BlueZ 5.82 зависал с /dev/null. После установки адреса проверяется ответ MGMT.
 - **Стабильность.** По [отчёту woodyst](https://github.com/woodyst/spacewar-pmos/blob/9664b0634f0cffa07f0f85ca7e91d5fe3941ef6d/docs/stability.es.md) есть разные причины зависаний. Для `1d84000.ufshc` udev отключает масштабирование частоты UFS при наличии `clkscale_enable`; у `1e40000.ipa` выставляется `power/control=on`, чтобы не уходить в runtime autosuspend. Второе решение консервативное, способно увеличить расход батареи и не устраняет риск системного suspend. Это не исправление зависшей GMU. Для [потери модема](https://github.com/woodyst/spacewar-pmos/blob/9664b0634f0cffa07f0f85ca7e91d5fe3941ef6d/docs/wifi-modem.es.md) при живом remoteproc сначала проверить mmcli; только при отсутствии активного соединения допустим ручной `sudo systemctl restart ModemManager`. Нет автоматического сброса радиомодуля, правки EFS или принудительной перезагрузки при каждом сбое.

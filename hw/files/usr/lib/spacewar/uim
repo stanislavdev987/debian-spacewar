@@ -3,6 +3,8 @@
 """Ровно одна попытка активации устойчиво обнаруженного USIM. Без PIN/сброса."""
 import os
 import re
+import socket
+import struct
 import subprocess
 import sys
 import time
@@ -11,6 +13,7 @@ QMI = ('/usr/bin/qmicli', '--silent', '-p', '-d', 'qrtr://0')
 STATUS = '--uim-get-card-status'
 SLOTS = '--uim-get-slot-status'
 NO_ATR = 'error: no-atr-received (3)'
+GET_DDS, SWITCH_DDS = 0x004f, 0x004e
 
 
 def primary(text):
@@ -80,8 +83,47 @@ def call(operation, timeout):
         return None
 
 
+def dsd(port, msg):
+    # Qualcomm DSD v1. libqmi 1.36 has no DDS operation. Subscription 1
+    # means Primary GW regardless of which physical tray contains the USIM.
+    payload = {GET_DDS:b'', SWITCH_DDS:struct.pack('<BHI',1,4,1)}[msg]
+    with socket.socket(socket.AF_QIPCRTR, socket.SOCK_DGRAM) as sock:
+        sock.settimeout(2)
+        sock.sendto(struct.pack('<BHHH',0,1,msg,len(payload))+payload,(0,port))
+        data, peer = sock.recvfrom(512)
+    if (peer != (0,port) or len(data)<14 or
+            data[:7] != struct.pack('<BHHH',2,1,msg,len(data)-7) or
+            data[7:14] != struct.pack('<BHI',2,4,0)):
+        raise ValueError('DSD result')
+    if msg == GET_DDS:
+        if (len(data) not in (21,28) or data[14:17]!=b'\x10\x04\x00' or
+                (len(data)==28 and data[21:24]!=b'\x11\x04\x00')):
+            raise ValueError('DSD subscription')
+        return int.from_bytes(data[17:21],'little')
+
+
+def align_data(slot, request=call, query=dsd):
+    status = request(STATUS, 2) or ''
+    if (slot not in ('auto','2') or primary(status) != '2' or
+            re.findall(r'(?m)^[ \t]*Secondary GW:[ \t]*(.*)$',status) != ["session doesn't exist"] or
+            single_card(request(SLOTS, 2) or '') != '2'):
+        return
+    rows = subprocess.check_output(['/usr/bin/qrtr-lookup'], text=True, timeout=2).splitlines()
+    port, = [int(r[4]) for line in rows if len(r:=line.split())>=5 and r[:4]==['42','1','0','0']]
+    if not 0 < port < 65536 or query(port,GET_DDS) != 2:
+        return
+    # Do not change DDS on a hot swap, dual SIM or uncertain UIM status.
+    if request(STATUS,2) != status or single_card(request(SLOTS,2) or '') != '2':
+        return
+    query(port,SWITCH_DDS)
+    time.sleep(2)
+    if query(port,GET_DDS) != 1:
+        raise RuntimeError('DDS не подтверждена.')
+    print('Данные привязаны к единственной USIM в Primary GW.')
+
+
 def select(slot, request=call, clock=time.monotonic, wait=time.sleep):
-    # TimeoutStartSec=45: общий предел на все QMI-запросы, а не только на один.
+    # Reserve time for the separate DDS check before ModemManager starts.
     deadline = clock() + 38
     previous = None
     valid = 0
@@ -121,6 +163,9 @@ def main():
         sys.exit('SPACEWAR_SIM: только auto/1/2/off')
     try:
         print(select(slot))
+        align_data(slot)
+    except (OSError, subprocess.SubprocessError, ValueError):
+        sys.exit('Не удалось подтвердить DDS. Команда переключения не повторялась.')
     except RuntimeError as err:
         sys.exit(str(err))
 
