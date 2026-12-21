@@ -82,7 +82,7 @@ class Hardware(unittest.TestCase):
         for p in [HERE/'install.sh',HERE/'files/usr/lib/spacewar/bluetooth',HERE/'files/usr/lib/spacewar/late-dsp',HERE/'files/usr/sbin/spacewar-check-hw']:
             subprocess.run(['bash','-n',p],check=True)
         if shutil.which('udevadm') and int(subprocess.check_output(['udevadm','--version']).strip().split(b'.')[0])>=254:
-            subprocess.run(['udevadm','verify',HERE/'files/usr/lib/udev/rules.d/89-spacewar.rules'],check=True)
+            subprocess.run(['udevadm','verify',*(HERE/'files/usr/lib/udev/rules.d').glob('*.rules')],check=True)
 
 UIM=runpy.run_path(HERE/'files/usr/lib/spacewar/uim')
 AUDIO=runpy.run_path(HERE/'files/usr/lib/spacewar/audio-reprobe')
