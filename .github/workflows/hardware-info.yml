@@ -11,6 +11,7 @@ on:
     paths:
       - "hw/spacewar-hardware"
       - "tests/test-hardware-info.py"
+      - "tests/test-apt-delivery.py"
       - ".github/workflows/hardware-info.yml"
 
 permissions:
