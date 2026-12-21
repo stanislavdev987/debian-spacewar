@@ -75,6 +75,21 @@ install -Dm644 "$repo/boot/recovery/recovery.sh" "$kit/recovery/recovery.sh"
 cc -Os -static -s -Wall -Werror -DAUTO_FSCK "$repo/boot/recovery/menu.c" -o "$kit/recovery/menu"
 install -m644 "$repo/boot/recovery/menu.c" "$doc/"
 install -m755 "$src/r3.py" "$src/ab.py" "$kit/"
+# Once the owner has enrolled R3 A/B, every signed APT kernel/DT/initramfs
+# upgrade automatically re-arms the staging timer. It never invokes fastboot,
+# adb or writes a partition from dpkg itself; ab.py performs the guarded
+# inactive-slot transaction after the dpkg lock is released.
+cat > "$tree/DEBIAN/postinst" <<'POSTINST'
+#!/bin/sh
+set -eu
+if [ "${1:-}" = configure ] && [ -e /var/lib/spacewar-r3/enable-ab ] && command -v systemctl >/dev/null 2>&1; then
+    systemctl daemon-reload >/dev/null 2>&1 || :
+    systemctl try-restart spacewar-r3-stage.timer >/dev/null 2>&1 || \
+        systemctl try-start spacewar-r3-stage.timer >/dev/null 2>&1 || :
+fi
+exit 0
+POSTINST
+chmod 0755 "$tree/DEBIAN/postinst"
 install -Dm644 "$src/spacewar-r3-stage.service" "$tree/usr/lib/systemd/system/spacewar-r3-stage.service"
 install -Dm644 "$src/spacewar-r3-stage.timer" "$tree/usr/lib/systemd/system/spacewar-r3-stage.timer"
 mkdir -p "$tree/usr/lib/systemd/system/timers.target.wants"
