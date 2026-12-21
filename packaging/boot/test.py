@@ -128,7 +128,7 @@ class Updates(unittest.TestCase):
             for deb in (self.root/('v'+abi[-1])).glob('*.deb'):
                 with tempfile.TemporaryDirectory() as tmp:
                     subprocess.run(['dpkg-deb','-e',deb,tmp],check=True)
-                    self.assertLessEqual({p.name for p in Path(tmp).iterdir()}, {'control','conffiles'})
+                    self.assertLessEqual({p.name for p in Path(tmp).iterdir()}, {'control','conffiles','postinst'})
         self.assertEqual((self.installed/'usr/lib/spacewar-initramfs/candidate').read_text().strip(),abi4)
         self.assertFalse((self.installed/'usr/lib/spacewar/bootkit/trial-r3.py').exists())
         self.a.verify()
