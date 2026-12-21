@@ -53,7 +53,7 @@ gstreamer1.0-plugins-good
 python3-gi
 gir1.2-glib-2.0
 gir1.2-gtk-4.0
-gir1.2-adwaita-1
+gir1.2-adw-1
 libadwaita-1-0
 brightnessctl
 ibus
