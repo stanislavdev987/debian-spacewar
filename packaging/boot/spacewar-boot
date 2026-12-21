@@ -1,6 +1,6 @@
 #!/usr/bin/python3 -IB
 # SPDX-License-Identifier: MIT
-"""Debian-Spacewar: проверка и явная активация версии в единственном Debian-слоте B."""
+"""Debian-Spacewar: проверка комплектов ядра и управление обновлениями R3."""
 import argparse
 import contextlib
 import fcntl
@@ -11,6 +11,7 @@ import mmap
 import os
 from pathlib import Path
 import re
+import runpy
 import signal
 import stat
 import struct
@@ -612,10 +613,20 @@ def execute(action):
 def main():
     p = argparse.ArgumentParser(description=__doc__)
     p.add_argument('action', nargs='?', default='status',
-                   choices=('status', 'verify', 'activate', 'accept', 'rollback', 'adopt-repair'))
+                   choices=('status', 'verify', 'enable-ab', 'activate', 'accept', 'rollback', 'adopt-repair'))
     p.add_argument('--inhibited', action='store_true', help=argparse.SUPPRESS)
     a = p.parse_args()
-    if a.action == 'verify':
+    if a.action == 'enable-ab':
+        need(os.geteuid()==0 and os.uname().machine=='aarch64', 'Нужен root на Spacewar ARM64')
+        v=runpy.run_path('/usr/sbin/spacewar-confirm-boot')
+        try:
+            runpy.run_path('/usr/lib/spacewar/bootkit/ab.py')['enable'](globals(),v)
+        except v['Refused'] as error:
+            raise ValueError(str(error)) from error
+        run('/usr/bin/systemctl','daemon-reload')
+        run('/usr/bin/systemctl','start','spacewar-r3-stage.timer')
+        print('A/B разрешено. Перед перезагрузкой проверьте sudo spacewar-boot status.')
+    elif a.action == 'verify':
         candidate = Bundle(ROOT, regular(CURRENT).decode().strip()).verify()
         print('SPACEWAR_BOOT_PAYLOAD_OK', candidate.abi, candidate.ident['boot'])
     elif a.action == 'status':

@@ -69,6 +69,23 @@ with tempfile.TemporaryDirectory() as tmp:
     assert not a['failed_display'](dict(probe,text=lambda _: '90.00 5.00'))
     g.update(check_lun=lambda v,s:None,health=lambda *args,**kw:('new' if 'switch' in events else 'old','gnome'),
              failed_display=lambda v:fault=='display')
+    for name,data in [('confirmed','ok'),('attempt','ok'),('seed.img','seed'),('baseline','pin')]:
+        (root/name).write_text(data)
+    def plan(trial,roles,tag):
+        assert trial=='pin' and roles=={} and tag=='1'*32
+        return {'targets':targets},None
+    enroll=dict(m,exclusive=nullcontext,check_packages=lambda:None,REPAIR={'abi':old},base_repair_id=lambda:identity[old])
+    verifier=dict(v,plan=plan,R3_SHA=m['sha'](b'seed'),platform_values=lambda _:[])
+    flag=root/'enable-ab'
+    fault='success'
+    for targets in (['boot_a'],[]):
+        if targets:
+            try:a['enable'](enroll,verifier)
+            except ValueError as e:assert 'not confirmed' in str(e) and not flag.exists()
+            else:raise AssertionError('allowed unconfirmed A')
+        else:
+            a['enable'](enroll,verifier)
+            assert flag.read_text()==tag and not events and images==start
     protected=b'\n'.join(b'APT::NeverAutoRemove:: '+row.strip() for row in
                          (here/'retention.conf').read_bytes().splitlines() if row.strip().startswith(b'"'))
     def command(*args):
@@ -118,4 +135,7 @@ with tempfile.TemporaryDirectory() as tmp:
         try:a['outcome']({'phase':phase},'a')
         except ValueError:pass
         else:raise AssertionError(phase)
+    try:a['enable'](enroll,verifier)
+    except ValueError as e:assert 'journal already exists' in str(e)
+    else:raise AssertionError('re-enrollment after switch')
     print('A/B rotation, rollback, restore and no-retry gates OK')

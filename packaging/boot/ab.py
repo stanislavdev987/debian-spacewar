@@ -229,6 +229,30 @@ def transaction(m,v,candidate=None):
     store(dict(state,phase='pending',next=target,source_boot=h[0]))
 
 
+def enable(m,v):
+    # First enrollment only. The timer owns all subsequent partition operations.
+    with m['exclusive']():
+        m['ensure_state_dir'](STATE)
+        require(not os.path.lexists(STATE/'updates/state.json'),'A/B journal already exists')
+        confirmed=m['regular'](STATE/'confirmed')
+        require(confirmed and confirmed==m['regular'](STATE/'attempt'),'incomplete R3 confirmation')
+        require(m['sha'](m['regular'](STATE/'seed.img'))==v['R3_SHA'],'invalid recovery seed')
+        tag=m['regular'](STATE/'tag')
+        require(set(v['platform_values']('slot_suffix'))<={'_a'},'conflicting bootconfig')
+        plan,_=v['plan'](trial=m['regular'](STATE/'baseline').decode(),
+                         roles=json.loads(m['regular'](STATE/'roles.json')),tag=tag.decode('ascii'))
+        require(not plan['targets'],'A is not confirmed')
+        check_lun(v,'a')
+        m['check_packages']()
+        m['Bundle'](m['ROOT'],m['REPAIR']['abi']).verify(m['base_repair_id']())
+        flag=STATE/'enable-ab'
+        if not os.path.lexists(flag):
+            with flag.open('xb') as f:
+                f.write(tag);f.flush();os.fsync(f.fileno())
+            m['fsync_state_dir'](STATE)
+        require(m['regular'](flag)==tag,'different A/B activation')
+
+
 def main():
     m=runpy.run_path('/usr/sbin/spacewar-boot')
     v=runpy.run_path('/usr/sbin/spacewar-confirm-boot')
