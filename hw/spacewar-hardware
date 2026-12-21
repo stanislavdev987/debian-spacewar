@@ -288,7 +288,8 @@ def gui() -> int:
                 global PRIVATE; PRIVATE=check.get_active()
                 child=content.get_first_child()
                 while child: nxt=child.get_next_sibling(); content.remove(child); child=nxt
-                for section,value in inventory().items():
+                data=inventory(); data=data if PRIVATE else redact(data)
+                for section,value in data.items():
                     group=Adw.PreferencesGroup(); group.set_title(section.replace("_"," ").title())
                     for key,val in flat(value,section)[:180]:
                         row=Adw.ActionRow(); row.set_title(key.rsplit(".",1)[-1].replace("_"," ").title()); row.set_subtitle(val); group.add(row)
