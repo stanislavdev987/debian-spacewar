@@ -1,0 +1,12 @@
+[Desktop Entry]
+Type=Application
+Name=Spacewar Hardware Information
+Name[ru]=Аппаратная информация Spacewar
+Comment=Live hardware information from Linux kernel interfaces
+Comment[ru]=Аппаратная информация из интерфейсов ядра Linux
+Exec=/usr/bin/spacewar-hardware --gui
+Icon=computer
+Terminal=false
+Categories=Settings;System;
+Keywords=hardware;device;monitoring;Nothing;Spacewar;
+X-GNOME-Settings-Panel=spacewar-hardware

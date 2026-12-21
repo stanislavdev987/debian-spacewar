@@ -9,6 +9,7 @@ for name in spacewar-panel spacewar-backlight spacewar-graphics; do
 done
 install -Dm755 optional-apps.sh "$root/usr/bin/spacewar-apps"
 install -Dm644 spacewar-panel.desktop "$root/usr/share/applications/spacewar-panel.desktop"
+install -Dm644 spacewar-hardware-info.desktop "$root/usr/share/applications/spacewar-hardware-info.desktop"
 install -Dm644 spacewar-display-init.desktop "$root/etc/xdg/autostart/spacewar-display-init.desktop"
 install -Dm644 99-spacewar "$root/usr/share/gdm/dconf/99-spacewar"
 schemas="$root/usr/share/glib-2.0/schemas"

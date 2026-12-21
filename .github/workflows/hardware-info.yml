@@ -1,0 +1,27 @@
+name: Hardware inventory contract
+
+on:
+  push:
+    paths:
+      - "hw/spacewar-hardware"
+      - "tests/test-hardware-info.py"
+      - ".github/workflows/hardware-info.yml"
+  pull_request:
+    paths:
+      - "hw/spacewar-hardware"
+      - "tests/test-hardware-info.py"
+      - ".github/workflows/hardware-info.yml"
+
+permissions:
+  contents: read
+
+jobs:
+  contract:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out source
+        uses: actions/checkout@v4
+      - name: Compile inventory tool
+        run: python3 -m py_compile hw/spacewar-hardware
+      - name: Run offline sysfs/procfs contract tests
+        run: python3 -B tests/test-hardware-info.py
