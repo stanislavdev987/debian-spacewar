@@ -25,7 +25,7 @@ def main():
     require("docs/APT-RU.md", "spacewar-hardware", "sudo apt full-upgrade",
             "signed APT", "FastbootD", "автоматически", "A/B")
     # Kernel/DTB/initramfs and the boot manager are versioned DEBs.
-    require("kernel/package.sh", "linux-dtb-spacewar", "linux-image-spacewar")
+    require("kernel/package.sh", "pkg=linux-$kind-spacewar-$v", "kind=image")
     require("boot/package.sh", "spacewar-initramfs")
     require("packaging/boot/package.sh", "spacewar-boot-manager",
             "spacewar-r3-stage.timer", "try-restart spacewar-r3-stage.timer")
