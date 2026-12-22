@@ -41,7 +41,7 @@ Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
 +
  static int c_show(struct seq_file *m, void *v)
  {
-@@ -245,7 +260,9 @@
+@@ -245,7 +260,10 @@
  	if (compat)
  		seq_printf(m, "model name\t: ARMv8 Processor rev %d (%s)\n",
  			   MIDR_REVISION(midr), COMPAT_ELF_PLATFORM);
