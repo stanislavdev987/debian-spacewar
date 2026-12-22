@@ -10,17 +10,12 @@ still see the physical core implementation.
 
 Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
 ---
- arch/arm64/kernel/cpuinfo.c | 20 ++++++++++++++++++++
- 1 file changed, 20 insertions(+)
+ arch/arm64/kernel/cpuinfo.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+), 1 deletion(-)
 
 --- a/arch/arm64/kernel/cpuinfo.c
 +++ b/arch/arm64/kernel/cpuinfo.c
-@@ -220,10 +220,27 @@
- static const char *arm64_cpu_model(void)
- {
- 	if (of_machine_is_compatible("qcom,sm7325"))
- 		return "Qualcomm Snapdragon 778G+ (SM7325)";
- 
+@@ -228,6 +228,21 @@
  	return "ARMv8 Processor";
  }
  
@@ -41,7 +36,8 @@ Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
 +
  static int c_show(struct seq_file *m, void *v)
  {
-@@ -246,8 +263,11 @@
+ 	int j;
+@@ -245,8 +260,11 @@
  	if (compat)
  		seq_printf(m, "model name\t: ARMv8 Processor rev %d (%s)\n",
  			   MIDR_REVISION(midr), COMPAT_ELF_PLATFORM);
@@ -53,3 +49,4 @@ Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
 +	}
  
  	seq_printf(m, "BogoMIPS\t: %lu.%02lu\n",
+ 		   loops_per_jiffy / (500000UL/HZ),
