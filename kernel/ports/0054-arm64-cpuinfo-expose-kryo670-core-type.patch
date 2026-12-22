@@ -15,12 +15,7 @@ Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
 
 --- a/arch/arm64/kernel/cpuinfo.c
 +++ b/arch/arm64/kernel/cpuinfo.c
-@@ -223,8 +223,23 @@
- static const char *arm64_cpu_model(void)
- {
- 	if (of_machine_is_compatible("qcom,sm7325"))
- 		return "Qualcomm Snapdragon 778G+ (SM7325)";
- 
+@@ -228,6 +228,21 @@
  	return "ARMv8 Processor";
  }
  
@@ -39,7 +34,10 @@ Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
 +	}
 +}
 +
-@@ -245,7 +260,10 @@
+ static int c_show(struct seq_file *m, void *v)
+ {
+ 	int j;
+@@ -245,8 +260,11 @@
  	if (compat)
  		seq_printf(m, "model name\t: ARMv8 Processor rev %d (%s)\n",
  			   MIDR_REVISION(midr), COMPAT_ELF_PLATFORM);
@@ -51,3 +49,4 @@ Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
 +	}
  
  	seq_printf(m, "BogoMIPS\t: %lu.%02lu\n",
+ 		   loops_per_jiffy / (500000UL/HZ),
