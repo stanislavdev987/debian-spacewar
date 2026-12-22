@@ -10,12 +10,25 @@ Use those values as the lower limits. Drop load-based mode switching on L10C:
 the USB2 PHY does not report its load, so the rail could fall back to LPM
 while the PHY was in use. The upper limits stay the same.
 
+L10C is supplied by S7B, whose lower limit was 535 mV. The regulator core does
+not raise the parent for these regulators, and an LDO cannot give 880 mV from
+535 mV. Start S7B at 972 mV like the vendor tree.
+
 L10C also feeds the UFS, CSI and DSI PHYs. None of their drivers sets a
 voltage, and load requests are accepted without effect when mode changes are
 not allowed.
 ---
 --- a/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
 +++ b/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
+@@ -456,7 +456,7 @@
+ 		vdd095_pmu_2:
+ 		vreg_s7b_0p952: smps7 {
+ 			regulator-name = "vreg_s7b_0p952";
+-			regulator-min-microvolt = <535000>;
++			regulator-min-microvolt = <972000>;
+ 			regulator-max-microvolt = <1120000>;
+ 		};
+ 
 @@ -478,7 +478,7 @@
  		vdd_a_usbhs_3p1:
  		vreg_l2b_3p072: ldo2 {
