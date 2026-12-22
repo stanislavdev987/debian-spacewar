@@ -13,6 +13,7 @@ install -Dm644 spacewar-hardware-info.desktop "$root/usr/share/applications/spac
 install -Dm644 machine-info "$root/etc/machine-info"
 install -Dm644 spacewar-display-init.desktop "$root/etc/xdg/autostart/spacewar-display-init.desktop"
 install -Dm644 99-spacewar "$root/usr/share/gdm/dconf/99-spacewar"
+install -Dm644 monitors.xml "$root/etc/xdg/monitors.xml"
 schemas="$root/usr/share/glib-2.0/schemas"
 install -Dm644 99_spacewar.gschema.override "$schemas/99_spacewar.gschema.override"
 # В чистом пакетном дереве скомпилирует триггер libglib2.0.

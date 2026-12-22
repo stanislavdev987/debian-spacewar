@@ -76,6 +76,7 @@ test -x /usr/bin/gdctl
 test -s /usr/share/vulkan/icd.d/freedreno_icd.json
 test -s /usr/share/glib-2.0/schemas/gschemas.compiled
 test -s /usr/share/gdm/dconf/99-spacewar
+python3 -c 'import xml.dom.minidom as x; x.parse("/etc/xdg/monitors.xml")'
 grep -qx 'screen-keyboard-enabled=true' /usr/share/gdm/dconf/99-spacewar
 # Greeter dconf compilation writes only to scratch. It does not start GDM.
 dconf compile "$scratch/greeter.db" /usr/share/gdm/dconf
@@ -177,7 +178,7 @@ import json,sys
 p = Path(sys.argv[1])
 m = json.loads((p/'metadata.json').read_text())
 assert m['uuid'] == p.name
-assert m['shell-version'] == ['48'] and m['session-modes'] == ['user']
+assert m['shell-version'] == ['48'] and m['session-modes'] == ['user', 'unlock-dialog']
 s = (p/'extension.js').read_text()
 assert "from './logic.js'" in s
 assert '/dev/uinput' not in s and '/dev/input/event' not in s

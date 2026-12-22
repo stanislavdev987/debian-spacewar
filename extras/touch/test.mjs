@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const code = readFileSync(new URL('./spacewar-touch@spacewar.local/logic.js', import.meta.url), 'utf8');
-const {PAD, MODS, MOD_KEYS, mergedKeys, chord, panelLayout, physicalKeyboard, shortcutCharacters} =
+const {PAD, MODS, MOD_KEYS, mergedKeys, chord, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
     await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 
 const spec = ['DSI-1', '', '', ''];
@@ -25,6 +25,13 @@ test('A063: безопасная область камеры при всех м�
     const current = panelLayout(state(0, 1.5));
     assert.equal(current.inset, 126);
     assert.equal(current.edge, 91);
+});
+test('отступ стоит со стороны камеры в LTR и RTL', () => {
+    const at = (rotation, rtl) => panelInset(panelLayout(state(rotation, 2)), rtl);
+    assert.deepEqual([0, 1, 2, 3].map(r => at(r, false)),
+        [{width: 94, box: 'left'}, {width: 68, box: 'right'}, {width: 0, box: 'left'}, {width: 68, box: 'left'}]);
+    assert.deepEqual([0, 1, 2, 3].map(r => at(r, true)),
+        [{width: 94, box: 'right'}, {width: 68, box: 'left'}, {width: 0, box: 'right'}, {width: 68, box: 'right'}]);
 });
 test('оставляем штатную геометрию для внешнего экрана и неподдерживаемых режимов', () => {
     for (const change of [

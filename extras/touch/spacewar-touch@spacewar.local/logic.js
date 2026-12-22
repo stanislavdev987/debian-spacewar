@@ -22,6 +22,16 @@ export function panelLayout([, monitors, logical, config]) {
     };
 }
 
+// Space the panel keeps free, and the box it belongs to. Children run from right
+// to left in RTL, so the left box holds the right end of the panel there.
+export function panelInset({side, edge, inset}, rtl) {
+    const right = side === 'right';
+    return {
+        width: {top: inset, bottom: 0}[side] ?? edge,
+        box: right === rtl ? 'left' : 'right',
+    };
+}
+
 export const MODS = ['Control', 'Alt', 'Shift', 'Super'];
 export const MOD_KEYS = {
     Control: 'Control_L', Alt: 'Alt_L', Shift: 'Shift_L', Super: 'Super_L',

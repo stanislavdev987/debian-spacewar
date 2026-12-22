@@ -1,0 +1,31 @@
+name: Spacewar panel in GNOME Shell
+on:
+  workflow_dispatch:
+  push:
+    paths:
+      - extras/touch/**
+      - desktop/monitors.xml
+      - desktop/99_spacewar.gschema.override
+      - .github/workflows/shell-fit.yml
+  pull_request:
+    paths:
+      - extras/touch/**
+      - desktop/monitors.xml
+      - desktop/99_spacewar.gschema.override
+      - .github/workflows/shell-fit.yml
+permissions:
+  contents: read
+jobs:
+  headless-shell:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - run: node extras/touch/test.mjs
+      - name: Rotations, scales and 20 locks in GNOME Shell 48
+        run: |
+          docker run --rm -e SPACEWAR_DISPOSABLE=1 --mount "type=bind,src=$PWD,dst=/src,readonly" \
+            debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
+            bash /src/extras/touch/test-shell.sh

@@ -1,0 +1,224 @@
+// SPDX-License-Identifier: MIT
+// Runs inside a headless GNOME Shell 48, see test-shell.sh. The extension under test
+// is the shipped code; only the device check and the connector name are relaxed.
+import Clutter from 'gi://Clutter';
+import GLib from 'gi://GLib';
+import Gio from 'gi://Gio';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {sleep} from 'resource:///org/gnome/shell/ui/scripting.js';
+
+const UUID = 'spacewar-touch@spacewar.local';
+const DEST = 'org.gnome.Mutter.DisplayConfig';
+const PATH = '/org/gnome/Mutter/DisplayConfig';
+const CAMERA = {right: 187.83, bottom: 135.65, y: 68.5};
+const {_leftBox: left, _centerBox: center, _rightBox: right} = Main.panel;
+
+function must(ok, message) {
+    if (!ok)
+        throw new Error(message);
+}
+
+async function until(what, ready) {
+    for (let i = 0; i < 100; i++) {
+        if (ready())
+            return;
+        await sleep(100);
+    }
+    throw new Error(`timeout: ${what}`);
+}
+
+function call(method, args) {
+    return new Promise((resolve, reject) => Gio.DBus.session.call(DEST, PATH, DEST, method, args, null,
+        Gio.DBusCallFlags.NONE, 8000, null, (bus, result) => {
+            try { resolve(bus.call_finish(result)); } catch (e) { reject(e); }
+        }));
+}
+
+async function display(scale, rotation) {
+    const [serial, [[spec, modes]], [logical]] = (await call('GetCurrentState', null)).recursiveUnpack();
+    const mode = modes.find(m => m[6]['is-current']);
+    const exact = mode[5].find(s => Math.abs(s - scale) < 0.02);
+    must(exact, `scale ${scale} is not offered: ${mode[5]}`);
+    if (Math.abs(logical[2] - exact) > 0.001 || logical[3] !== rotation) {
+        await call('ApplyMonitorsConfig', new GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})',
+            [serial, 1, [[0, 0, exact, rotation, true, [[spec[0], mode[0], {}]]]], {}]));
+    }
+    await sleep(700);
+    return exact;
+}
+
+const box = a => {
+    const [x, y] = a.get_transformed_position();
+    const [w, h] = a.get_transformed_size();
+    return [x, y, w, h].map(v => Math.round(v * 100) / 100);
+};
+// Every visible panel item, by order, position and size. The boxes around them are
+// transparent, and Shell may keep an older natural width for them.
+const blocks = () => JSON.stringify([left, center, right].map(b =>
+    b.get_children().filter(c => c.visible).map(c => box(c))));
+const count = actor => 1 + actor.get_children().reduce((n, c) => n + count(c), 0);
+
+function footprint(ext) {
+    return {
+        panel: count(Main.panel), tracked: Main.layoutManager._trackedActors.length,
+        ui: Main.layoutManager.uiGroup.get_n_children(),
+        signals: ext._signals.length, session: ext._sessionSignals.length, idle: ext._idle?.size ?? 0,
+    };
+}
+
+function checkPortrait(ext, scale, rtl = false) {
+    const edge = Math.ceil(CAMERA.bottom / scale);
+    must(Main.panel.height === edge, `panel height ${Main.panel.height}, expected ${edge} at ${scale}`);
+    const limit = CAMERA.right / scale;
+    for (const b of [left, center, right]) {
+        for (const c of b.get_children()) {
+            if (!c.visible || c === ext._inset || c.width === 0)
+                continue;
+            const [x, y, w, h] = box(c);
+            must(x >= limit - 0.01, `item under the camera at ${scale}, rtl ${rtl}: ${x} < ${limit}`);
+            must(Math.abs((y + h / 2) * scale - CAMERA.y) <= 1.5, `item is ${(y + h / 2) * scale} px, camera ${CAMERA.y}`);
+        }
+    }
+    must(box(ext._inset)[0] === 0, 'the inset does not start at the physical left edge');
+}
+
+function workArea() {
+    const {x, y, width, height} = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
+    return [x, y, width, height];
+}
+
+async function test() {
+    const stockChildren = left.get_children();
+    const stockHeight = Main.panel.height;
+
+    // desktop/monitors.xml with this monitor's identity must give 200% from the start.
+    const [, , [logical]] = (await call('GetCurrentState', null)).recursiveUnpack();
+    must(logical[2] === 2, `monitors.xml was not applied: scale ${logical[2]}`);
+    print('OK 1: system monitors.xml gives 200% without a user configuration');
+
+    must(Main.extensionManager.enableExtension(UUID), 'cannot enable the extension');
+    await until('extension', () => Main.extensionManager.lookup(UUID)?.stateObj?._layoutKey);
+    const ext = Main.extensionManager.lookup(UUID).stateObj;
+    await sleep(500);
+    const {_strut: strut, _inset: inset} = ext;
+
+    const reference = {};
+    for (const wanted of [1.5, 1.74, 2]) {
+        const scale = await display(wanted, 0);
+        checkPortrait(ext, scale);
+        must(workArea()[1] === Math.ceil(CAMERA.bottom / scale), `work area ${workArea()}`);
+        reference[wanted] = blocks();
+    }
+    print('OK 2: portrait 150, 174 and 200%: height, camera inset and centering');
+
+    for (const rotation of [1, 2, 3, 0]) {
+        await display(1.5, rotation);
+        const {width, height} = Main.layoutManager.primaryMonitor;
+        const edge = Math.ceil(CAMERA.bottom / 1.5);
+        const [x, , w, h] = workArea();
+        if (rotation === 1) {
+            must(x === 0 && w === width - edge, `right strut ${workArea()}`);
+            must(right.get_last_child() === inset && inset.width === edge, 'right inset');
+        } else if (rotation === 2) {
+            must(!inset.visible && workArea()[1] + h === height - edge, `bottom strut ${workArea()}`);
+        } else if (rotation === 3) {
+            must(x === edge && w === width - edge, `left strut ${workArea()}`);
+            must(left.get_first_child() === inset && inset.width === edge, 'left inset');
+        }
+        if (rotation)
+            must(Main.panel.height === stockHeight, `landscape panel height ${Main.panel.height}, stock ${stockHeight}`);
+    }
+    must(blocks() === reference[1.5], `panel moved after a full turn ${reference[1.5]} -> ${blocks()}`);
+    await display(2, 0);
+    must(blocks() === reference[2], `panel moved after rotations and scale changes ${reference[2]} -> ${blocks()}`);
+    must(ext._strut === strut && ext._inset === inset, 'the strut or the inset was recreated');
+    print('OK 3: all rotations, same actors, positions restored');
+
+    // The same layout again: nothing may be touched.
+    let touched = 0;
+    const watched = [Main.panel, left, right, strut, inset];
+    const ids = watched.flatMap(a => ['notify::height', 'notify::width', 'notify::visible', 'child-added', 'child-removed']
+        .map(s => [a, a.connect(s, () => touched++)]));
+    for (let i = 0; i < 5; i++) {
+        Main.layoutManager.emit('monitors-changed');
+        await sleep(150);
+    }
+    ids.forEach(([a, id]) => a.disconnect(id));
+    must(touched === 0, `unchanged layout caused ${touched} changes`);
+    print('OK 4: an unchanged layout changes nothing');
+
+    must(Main.screenShield, 'no screen shield');
+    must(global.settings.get_strv('enabled-extensions').includes(UUID), 'the test settings were lost');
+    let locked, before, after;
+    for (let i = 0; i < 20; i++) {
+        Main.screenShield.lock(false);
+        await until('lock', () => Main.sessionMode.isLocked);
+        await sleep(150);
+        const info = Main.extensionManager.lookup(UUID);
+        must(info.stateObj === ext && ext._active, `lock ${i + 1}: the extension was reloaded: state ${info.state}, ` +
+            `same ${info.stateObj === ext}, active ${ext._active}, modes ${info.sessionModes}, ` +
+            `mode ${Main.sessionMode.currentMode}, error ${info.error}`);
+        must(ext._strut === strut && ext._inset === inset, 'the lock rebuilt the panel');
+        must(!ext._panel.container.visible && !ext._lock.visible && !ext._panel.menu.isOpen, 'buttons on the lock screen');
+        must(ext._signals.length === 0 && !ext._actor && !ext._handle, 'user hooks on the lock screen');
+        checkPortrait(ext, 2);
+        locked ??= blocks();
+        must(blocks() === locked, `lock ${i + 1}: lock screen panel moved\n${locked}\n${blocks()}`);
+        Main.screenShield.deactivate(false);
+        await until('unlock', () => !Main.sessionMode.isLocked && !Main.screenShield.active);
+        await sleep(150);
+        must(blocks() === reference[2], `lock ${i + 1}: panel moved\n${reference[2]}\n${blocks()}`);
+        after = JSON.stringify(footprint(ext));
+        before ??= after;
+        must(before === after, `lock ${i + 1}: ${before} became ${after}`);
+    }
+    print(`OK 5: 20 locks, no movement, footprint ${after}`);
+
+    Main.panel.set_text_direction(Clutter.TextDirection.RTL);
+    await sleep(300);
+    checkPortrait(ext, 2, true);
+    must(right.get_last_child() === inset, 'RTL inset');
+    Main.panel.set_text_direction(Clutter.TextDirection.LTR);
+    await sleep(300);
+    must(blocks() === reference[2], `panel moved after RTL ${reference[2]} -> ${blocks()}`);
+    print('OK 6: RTL keeps the physical left edge free');
+
+    const clock = Main.panel.statusArea.dateMenu._clockDisplay;
+    for (const label of [clock, Main.panel.statusArea.quickSettings._system._percentageLabel]) {
+        label.ensure_style();
+        must(/tnum/.test(label.get_theme_node().get_font_features() ?? ''), `no tnum: ${label}`);
+    }
+    print('OK 7: tabular digits for the clock and the battery');
+
+    Main.extensionManager.disableExtension(UUID);
+    await until('disable', () => !ext._active);
+    await sleep(300);
+    must(JSON.stringify(left.get_children().map(String)) === JSON.stringify(stockChildren.map(String)) &&
+        Main.panel.height === stockHeight, 'the stock panel was not restored');
+    must(workArea()[1] === stockHeight, 'the strut stayed');
+    print('OK 8: disabling restores the stock panel');
+}
+
+export const METRICS = {};
+
+export function init() {}
+
+export function finish() {}
+
+// GNOME Shell calls this after its startup and exits when it returns.
+export async function run() {
+    await sleep(1000);
+    const dump = GLib.getenv('SPACEWAR_DUMP');
+    if (dump) {
+        const [, [[spec, modes]]] = (await call('GetCurrentState', null)).recursiveUnpack();
+        GLib.file_set_contents(dump, [...spec, modes.find(m => m[6]['is-current'])[3]].join('\n'));
+        return;
+    }
+    try {
+        await test();
+        print('SPACEWAR_SHELL_FIT_OK');
+    } catch (e) {
+        print(`FAIL: ${e.message}\n${e.stack}`);
+        throw e;
+    }
+}
