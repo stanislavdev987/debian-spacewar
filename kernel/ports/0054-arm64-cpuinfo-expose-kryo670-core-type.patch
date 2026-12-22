@@ -10,25 +10,25 @@ still see the physical core implementation.
 
 Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
 ---
- arch/arm64/kernel/cpuinfo.c | 15 +++++++++++++++
- 1 file changed, 15 insertions(+)
+ arch/arm64/kernel/cpuinfo.c | 18 ++++++++++++++++++
+ 1 file changed, 18 insertions(+), 1 deletion(-)
 
 --- a/arch/arm64/kernel/cpuinfo.c
 +++ b/arch/arm64/kernel/cpuinfo.c
 @@ -223,8 +223,23 @@
  static const char *arm64_cpu_model(void)
  {
- 	if (of_machine_is_compatible("qcom,sm7325"))
- 		return "Qualcomm Snapdragon 778G+ (SM7325)";
-
- 	return "ARMv8 Processor";
+	if (of_machine_is_compatible("qcom,sm7325"))
+		return "Qualcomm Snapdragon 778G+ (SM7325)";
+ 
+	return "ARMv8 Processor";
  }
-
+ 
 +static const char *arm64_cpu_core_type(u32 midr)
 +{
 +	if (!of_machine_is_compatible("qcom,sm7325"))
 +		return "Unknown";
-
++
 +	switch (MIDR_PARTNUM(midr)) {
 +	case ARM_CPU_PART_CORTEX_A55:
 +		return "Kryo 670 Silver (Cortex-A55)";
@@ -45,10 +45,11 @@ Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
  	if (compat)
  		seq_printf(m, "model name\t: ARMv8 Processor rev %d (%s)\n",
  			   MIDR_REVISION(midr), COMPAT_ELF_PLATFORM);
--	else
-+	else {
+-else
++else {
  		seq_printf(m, "model name\t: %s\n", arm64_cpu_model());
-+		seq_printf(m, "Core type\t: %s\n", arm64_cpu_core_type(midr));
-+	}
-
++		if (of_machine_is_compatible("qcom,sm7325"))
++			seq_printf(m, "Core type\t: %s\n", arm64_cpu_core_type(midr));
++}
+ 
  	seq_printf(m, "BogoMIPS\t: %lu.%02lu\n",
