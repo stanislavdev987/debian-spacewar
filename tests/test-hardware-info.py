@@ -23,7 +23,7 @@ def main():
         put(base, "/proc/meminfo", "MemTotal:       8192000 kB\nMemAvailable:   4096000 kB\n")
         put(base, "/proc/swaps", "Filename\tType\tSize\tUsed\tPriority\n")
         put(base, "/proc/stat", "cpu0 100 0 100 800 0 0 0 0\n")
-        for cpu_id in (0, 3, 4, 7):
+        for cpu_id in range(8):
             put(base, f"/sys/devices/system/cpu/cpu{cpu_id}/online", "1")
             put(base, f"/sys/devices/system/cpu/cpu{cpu_id}/cpufreq/scaling_cur_freq", "1800000")
             put(base, f"/sys/devices/system/cpu/cpu{cpu_id}/cpufreq/scaling_min_freq", "300000")
