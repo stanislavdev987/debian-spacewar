@@ -103,6 +103,10 @@ for n in {1..110}; do
         fi
         python3 -IB -c 'import runpy,sys; assert runpy.run_path("/usr/sbin/spacewar-confirm-boot")["gnome_wayland"](int(sys.argv[1]))' "$uid_me"
         echo SPACEWAR_QA_GNOME_NATIVE_DEFAULTS_OK
+        # Publish authenticated-session markers before optional extensions.
+        # An extension must not hide a valid GNOME/Xwayland login.
+        echo "SPACEWAR_QA_GDM_PAM_LOGIN_OK seat0 user=$uid_me"
+        echo "SPACEWAR_QA_GNOME_WAYLAND_CLIENT_OK user=$uid_me"
         # Exercise the installed extension in Shell after checking the stock login.
         # VirtIO has no A063 cutout. Test the non-DSI path and teardown here.
         uuid=spacewar-touch@spacewar.local
@@ -116,8 +120,6 @@ for n in {1..110}; do
           extension info "$uuid" | grep -Eq "State: ${state^^}$"
         done
         echo SPACEWAR_QA_TOUCH_ENABLE_DISABLE_OK
-        echo "SPACEWAR_QA_GDM_PAM_LOGIN_OK seat0 user=$uid_me"
-        echo "SPACEWAR_QA_GNOME_WAYLAND_CLIENT_OK user=$uid_me"
         # Allow the QMP host time to sample the displayed desktop.
         sleep 22
         systemctl --no-block poweroff
