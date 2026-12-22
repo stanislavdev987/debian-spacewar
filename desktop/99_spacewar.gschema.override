@@ -30,6 +30,11 @@ idle-brightness=20
 ambient-enabled=false
 sleep-inactive-ac-type='nothing'
 sleep-inactive-battery-type='nothing'
+power-button-action='nothing'
+
+[org.gnome.settings-daemon.plugins.media-keys]
+power-static=['']
+screensaver=['<Super>l', 'XF86PowerOff']
 
 [org.gnome.mutter:GNOME]
 dynamic-workspaces=true
