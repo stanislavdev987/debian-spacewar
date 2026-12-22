@@ -61,10 +61,41 @@ def check_adsp_remote_heap(nodes):
             'Неверная привязка ADSP/FastRPC к резервации')
 
 
+# Датчик: шина CCI, адрес, порт CAMSS, частоты линии, привод фокуса (адрес 0x0c).
+CAMERAS = {
+    'sony,imx471': ('cci@ac4a000/i2c-bus@0', 0x1a, 0, (600000000,), None),
+    'samsung,s5kjn1': ('cci@ac4b000/i2c-bus@0', 0x2d, 2, (700000000,), 'dongwoon,dw9800w'),
+    'sony,imx766': ('cci@ac4b000/i2c-bus@1', 0x10, 3, (269000000, 1044000000, 1076000000), 'asahi-kasei,ak7375'),
+}
+
+def check_cameras(nodes):
+    def node(path, compat=None):
+        require(path in nodes and enabled(nodes, path), 'Камера: нет активного узла '+path)
+        require(compat is None or compat.encode() in nodes[path].get('compatible', b'').split(b'\0'),
+                'Камера: compatible '+path)
+        return nodes[path]
+    def ref(src, field, dst):
+        handle = node(dst).get('phandle', b'')
+        require(len(handle) == 4 and handle != bytes(4) and node(src).get(field) == handle,
+                f'Камера: неверная связь {src} {field}')
+    node('/soc@0/isp@acb3000', 'qcom,sc7280-camss')
+    for compat, (bus, addr, port, freqs, lens) in CAMERAS.items():
+        cam = f'/soc@0/{bus}/camera@{addr:x}'
+        end, phy = cam+'/port/endpoint', f'/soc@0/isp@acb3000/ports/port@{port}/endpoint'
+        require(node(cam, compat).get('reg') == struct.pack('>I', addr), 'Камера: адрес '+compat)
+        ref(end, 'remote-endpoint', phy)
+        ref(phy, 'remote-endpoint', end)
+        require(node(end).get('link-frequencies') == struct.pack(f'>{len(freqs)}Q', *freqs), 'Камера: частота '+compat)
+        if lens:
+            actuator = f'/soc@0/{bus}/actuator@c'
+            require(node(actuator, lens).get('reg') == struct.pack('>I', 0x0c), 'Камера: адрес фокуса '+compat)
+            ref(cam, 'lens-focus', actuator)
+
 def check_dt(blob):
     nodes=parse_fdt(blob)
     require(nodes['']['compatible']==b'nothing,spacewar\0qcom,sm7325\0','Другое устройство')
     check_adsp_remote_heap(nodes)
+    check_cameras(nodes)
     devs = {k:v for k,v in nodes.items() if enabled(nodes,k)}
     for compat,count in [('qcom,wcn6750-wifi',1),('qcom,wcn6750-bt',1),('nxp,tfa9873',2),('focaltech,fts_ts',1),('visionox,rm692e5',1),('qcom,wcd9385-codec',1),('qcom,sm7325-sndcard',1),('qcom,sc7280-venus',1),('ramoops',1)]:
         found = [k for k,v in devs.items() if compat.encode() in v.get('compatible',b'').split(b'\0')]
@@ -78,7 +109,7 @@ def check_dt(blob):
     for fw in ['adsp','cdsp','modem','wpss','ipa_fws','a660_zap','vpu20_1v']:
         name=('qcom/sm7325/nothing/spacewar/'+fw+'.mbn').encode()
         require(any(name in x.get('firmware-name',b'').split(b'\0') for x in devs.values()), name.decode())
-    print('Проверено DTB: Spacewar, UFS, GPU, модем, Wi-Fi, BT, звук, тач, видео, 7 путей микропрограмм')
+    print('Проверено DTB: Spacewar, UFS, GPU, модем, Wi-Fi, BT, звук, тач, видео, 3 камеры, 7 путей микропрограмм')
 
 def check_image(p):
     subprocess.run(['sha256sum','-c','--quiet','MANIFEST.sha256'],cwd=p,check=True)
@@ -103,7 +134,8 @@ def check_image(p):
         require(('vermagic='+v+' ').encode() in raw,'Версия модуля '+name)
         require(raw.endswith(b'~Module signature appended~\n'), 'Модуль без подписи '+name)
     require(not list(d.rglob('*.pem')) and not any(x.is_symlink() for x in d.rglob('*')), 'Нарушена изоляция пакета')
-    for name in ('fts_tp','spi-geni-qcom','ath11k','ath11k_ahb','qcom_q6v5_pas','rmnet','qcom_pd_mapper','snd-soc-tfa9872'):
+    for name in ('fts_tp','spi-geni-qcom','ath11k','ath11k_ahb','qcom_q6v5_pas','rmnet','qcom_pd_mapper','snd-soc-tfa9872',
+                 'qcom-camss','imx471','s5kjn1','imx766','dw9719','ak7375'):
         require(any(Path(f).stem.replace('-','_')==name.replace('-','_') for f in files), 'Нет '+name)
     subprocess.run(['python3',str(HERE/'check-fts.py'),str(p)],check=True)
     print(f'{v}: размер Image {len(kernel)}, в памяти {memsize}, модулей ARM64 с маркером подписи {len(files)}')
