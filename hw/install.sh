@@ -13,6 +13,7 @@ use() {
     ln -sfn "/usr/lib/systemd/system/$service.service" "$root/etc/systemd/system/$target.wants/$service.service"
 }
 use spacewar-uim ModemManager.service
+use spacewar-sim-hotswap multi-user.target
 use rmtfs multi-user.target
 use tqftpserv multi-user.target
 use ModemManager multi-user.target
