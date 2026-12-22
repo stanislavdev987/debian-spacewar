@@ -1,0 +1,41 @@
+Subject: [PATCH] arm64: dts: qcom: sm7325-nothing-spacewar: fix USB2 PHY supplies
+
+The RPMh regulator core programs the lower limit when no consumer asks for a
+voltage, and the USB2 PHY driver never does. regulator_summary on an A063
+shows 2704 mV on L2B and 720 mV on L10C in idle mode.
+
+NothingOSS yupik-regulators.dtsi starts L2B at 3.072 V and L10C at 880 mV,
+both in HPM, and phy-msm-snps-hs.c needs at least 3.05 V on the 3.3 V supply.
+Use those values as the lower limits. Drop load-based mode switching on L10C:
+the USB2 PHY does not report its load, so the rail could fall back to LPM
+while the PHY was in use. The upper limits stay the same.
+
+L10C also feeds the UFS, CSI and DSI PHYs. None of their drivers sets a
+voltage, and load requests are accepted without effect when mode changes are
+not allowed.
+---
+--- a/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
++++ b/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
+@@ -478,7 +478,7 @@
+ 		vdd_a_usbhs_3p1:
+ 		vreg_l2b_3p072: ldo2 {
+ 			regulator-name = "vreg_l2b_3p072";
+-			regulator-min-microvolt = <2700000>;
++			regulator-min-microvolt = <3072000>;
+ 			regulator-max-microvolt = <3544000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+ 		};
+@@ -817,12 +817,9 @@
+ 		vdd_vref_0p9:
+ 		vreg_l10c_0p88: ldo10 {
+ 			regulator-name = "vreg_l10c_0p88";
+-			regulator-min-microvolt = <720000>;
++			regulator-min-microvolt = <880000>;
+ 			regulator-max-microvolt = <1050000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+-			regulator-allow-set-load;
+-			regulator-allowed-modes = <RPMH_REGULATOR_MODE_LPM
+-						   RPMH_REGULATOR_MODE_HPM>;
+ 		};
+ 
+ 		vdd_fm:
