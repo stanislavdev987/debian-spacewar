@@ -57,7 +57,7 @@ Acquire::Languages "none";
 Acquire::Retries "0";
 APT::Update::Error-Mode "any";
 Dpkg::Use-Pty "0";
-DPkg::Options {{ "--root={root}"; "--admindir={root}/var/lib/dpkg"; "--log={root}/var/log/dpkg.log"; "--force-not-root"; "--force-architecture"; }};
+DPkg::Options {{ "--root={root}"; "--admindir={root}/var/lib/dpkg"; "--log={root}/var/log/dpkg.log"; "--force-not-root"; "--force-script-chrootless"; "--force-architecture"; }};
 ''')
     os.environ['APT_CONFIG'] = str(conf)
     opts = cmd('apt-config', 'dump')
