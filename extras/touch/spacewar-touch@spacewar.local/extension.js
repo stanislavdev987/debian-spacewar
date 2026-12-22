@@ -153,10 +153,18 @@ export default class SpacewarTouch extends Extension {
             return;
         this._safeInset = null;
         this._safeInsetParent = null;
-        const parent = actor.get_parent();
-        if (parent)
-            parent.remove_child(actor);
-        actor.destroy();
+        // parent-set is the event-driven reapply hook. Suppress it while this
+        // instance is intentionally tearing down the owned actor.
+        const applying = this._panelApplying;
+        this._panelApplying = true;
+        try {
+            const parent = actor.get_parent();
+            if (parent)
+                parent.remove_child(actor);
+            actor.destroy();
+        } finally {
+            this._panelApplying = applying;
+        }
     }
 
     _installSafeInset(box, side, edge, inset) {
