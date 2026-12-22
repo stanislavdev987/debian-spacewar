@@ -52,9 +52,10 @@ const box = a => {
     const [w, h] = a.get_transformed_size();
     return [x, y, w, h].map(v => Math.round(v * 100) / 100);
 };
-// Everything visible in the panel, by order and position.
+// Every visible panel item, by order, position and size. The boxes around them are
+// transparent, and Shell may keep an older natural width for them.
 const blocks = () => JSON.stringify([left, center, right].map(b =>
-    [box(b), b.get_children().filter(c => c.visible).map(c => box(c))]));
+    b.get_children().filter(c => c.visible).map(c => box(c))));
 const count = actor => 1 + actor.get_children().reduce((n, c) => n + count(c), 0);
 
 function footprint(ext) {
