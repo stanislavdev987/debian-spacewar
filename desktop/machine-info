@@ -1,0 +1,6 @@
+# Static, non-sensitive board identity consumed by systemd-hostnamed and GNOME Settings.
+# Dynamic values (serials, IMEI, MAC addresses and firmware revisions) are
+# intentionally not stored here.
+HARDWARE_VENDOR=Nothing
+HARDWARE_MODEL=Phone (1) A063 Spacewar
+PRETTY_HOSTNAME=Nothing Phone (1) Debian-Spacewar

@@ -75,25 +75,60 @@ def cache(cpu: Path) -> list[dict[str,Any]]:
                                         "shared_cpu_list":txt(rel(node/"shared_cpu_list"))})
     return out
 def cpu() -> dict[str,Any]:
+    """Expose cpufreq/cacheinfo as-is, adding only DT-backed SM7325 topology labels."""
+    compat = dt("/sys/firmware/devicetree/base/compatible") or ""
+    is_spacewar = "nothing,spacewar" in compat or "qcom,sm7325" in compat
     out=[]
     nodes=sorted(p("/sys/devices/system/cpu").glob("cpu[0-9]*"), key=lambda x:int(x.name[3:]))
     for node in nodes:
         n=int(node.name[3:]); pol=node/"cpufreq"; top=node/"topology"
-        out.append({"id":n,"microarchitecture":"Kryo 670","cluster":txt(rel(top/"physical_package_id")),
-                    "core":txt(rel(top/"core_id")),"current_mhz":mhz(integer(rel(pol/"scaling_cur_freq")) or integer(rel(pol/"cpuinfo_cur_freq"))),
-                    "min_mhz":mhz(integer(rel(pol/"scaling_min_freq")) or integer(rel(pol/"cpuinfo_min_freq"))),
-                    "max_mhz":mhz(integer(rel(pol/"scaling_max_freq")) or integer(rel(pol/"cpuinfo_max_freq"))),
-                    "governor":txt(rel(pol/"scaling_governor")),"online":txt(rel(node/"online")) or ("1" if n==0 else None),
-                    "cache":cache(node)})
+        core_type = None
+        cluster_type = None
+        # NothingOSS kodiak/yupik DTS: CPUs 0-3 are Kryo 670 Silver/A55,
+        # 4-6 are Kryo 670 Gold/A78, and CPU7 is Kryo 670 Prime/A78.
+        if is_spacewar:
+            if n < 4:
+                core_type, cluster_type = "Cortex-A55", "Silver"
+            elif n < 7:
+                core_type, cluster_type = "Cortex-A78", "Gold"
+            elif n == 7:
+                core_type, cluster_type = "Cortex-A78", "Prime"
+        available = txt(rel(pol/"scaling_available_frequencies"))
+        out.append({
+            "id":n,
+            "microarchitecture":f"Kryo 670 ({core_type})" if core_type else ("Kryo 670" if is_spacewar else None),
+            "core_type":core_type,
+            "cluster_type":cluster_type,
+            "cluster":txt(rel(top/"physical_package_id")) or cluster_type,
+            "core":txt(rel(top/"core_id")),
+            "current_mhz":mhz(integer(rel(pol/"scaling_cur_freq")) or integer(rel(pol/"cpuinfo_cur_freq"))),
+            "min_mhz":mhz(integer(rel(pol/"scaling_min_freq")) or integer(rel(pol/"cpuinfo_min_freq"))),
+            "max_mhz":mhz(integer(rel(pol/"scaling_max_freq")) or integer(rel(pol/"cpuinfo_max_freq"))),
+            "base_mhz":mhz(integer(rel(pol/"cpuinfo_base_freq")) or integer(rel(pol/"base_frequency"))),
+            "available_frequencies_mhz":[mhz(int(x)) for x in available.split() if x.isdigit()] if available else None,
+            "governor":txt(rel(pol/"scaling_governor")),
+            "available_governors":(txt(rel(pol/"scaling_available_governors")) or "").split() or None,
+            "online":txt(rel(node/"online")) or ("1" if n==0 else None),
+            "cache":cache(node)
+        })
     loads=[]
     stat=txt("/proc/stat")
     for line in (stat or "").splitlines():
         m=re.match(r"^(cpu[0-9]+)\s+(.*)",line)
         if m:
             a=[int(x) for x in m.group(2).split()[:8] if x.isdigit()]
-            idle=a[3]+(a[4] if len(a)>4 else 0); loads.append({"cpu":m.group(1),"busy_jiffies":sum(a)-idle,"total_jiffies":sum(a)})
-    return {"name":"Qualcomm Kryo 670","architecture":platform.machine(),"cores":len(out),
-            "topology":{"clusters":3,"layout":"4+3+1 (NothingOSS yupik.dtsi)"} if out else None,"cpus":out,"load":loads}
+            idle=a[3]+(a[4] if len(a)>4 else 0)
+            loads.append({"cpu":m.group(1),"busy_jiffies":sum(a)-idle,"total_jiffies":sum(a)})
+    counts={}
+    for item in out:
+        key=item["cluster_type"] or item["cluster"] or "unknown"
+        counts[key]=counts.get(key,0)+1
+    topology = None
+    if out:
+        topology={"clusters":len(counts),"layout":"4+3+1" if is_spacewar else None,
+                  "cluster_counts":counts,"source":"NothingOSS Device Tree" if is_spacewar else "kernel topology"}
+    return {"name":"Qualcomm Snapdragon 778G+ / Kryo 670" if is_spacewar else "ARM processor",
+            "architecture":platform.machine(),"cores":len(out),"topology":topology,"cpus":out,"load":loads}
 
 def thermal() -> list[dict[str,Any]]:
     out=[]
@@ -105,16 +140,39 @@ def thermal() -> list[dict[str,Any]]:
         out.append({"name":txt(rel(z/"type")),"temperature_c":temp(integer(rel(z/"temp"))),"policy":txt(rel(z/"policy")),"trip_points":trips})
     return out
 def gpu() -> dict[str,Any]:
-    nodes=[p("/sys/class/kgsl/kgsl-3d0"),*p("/sys/class/devfreq").glob("*")]
-    node=next((x for x in nodes if x.exists()),None)
-    out={"commercial_name":"Qualcomm Adreno 642L","hardware_id":None,"revision":None,"current_mhz":None,"max_mhz":None,
-         "load_percent":None,"governor":None,"driver":None,"mesa_name":None,"apis":[]}
-    if node:
+    """Read KGSL/DRM and the GPU's devfreq node without guessing a load."""
+    kgsl = p("/sys/class/kgsl/kgsl-3d0")
+    devfreq=[]
+    for node in sorted(p("/sys/class/devfreq").glob("*")):
+        tags = " ".join(filter(None, (
+            node.name,
+            txt(rel(node/"device/name")),
+            dt(rel(node/"device/of_node/name")),
+            dt(rel(node/"device/of_node/compatible")),
+            dt(rel(node/"of_node/name")),
+            dt(rel(node/"of_node/compatible")),
+        ))).lower()
+        if any(word in tags for word in ("kgsl", "gpu", "adreno")):
+            devfreq.append(node)
+    dnode = devfreq[0] if devfreq else None
+    out={"commercial_name":"Qualcomm Adreno 642L","hardware_id":None,"revision":None,
+         "current_mhz":None,"max_mhz":None,"load_percent":None,"governor":None,
+         "driver":None,"mesa_name":None,"apis":[],"devfreq_path":rel(dnode) if dnode else None,
+         "available_frequencies_mhz":None,"trans_stat":None}
+    if kgsl.exists():
         for k in ("gpu_model","gpu_id","id","chip_id"):
-            out["hardware_id"]=out["hardware_id"] or txt(rel(node/k))
-        out["revision"]=txt(rel(node/"gpu_revision")); out["current_mhz"]=mhz(integer(rel(node/"cur_freq")))
-        out["max_mhz"]=mhz(integer(rel(node/"max_freq"))); out["governor"]=txt(rel(node/"governor"))
-        out["load_percent"]=integer(rel(node/"gpu_busy_percentage"))
+            out["hardware_id"]=out["hardware_id"] or txt(rel(kgsl/k))
+        out["revision"]=txt(rel(kgsl/"gpu_revision"))
+        out["load_percent"]=integer(rel(kgsl/"gpu_busy_percentage"))
+    node = dnode or (kgsl if kgsl.exists() else None)
+    if node:
+        out["current_mhz"]=mhz(integer(rel(node/"cur_freq")) or integer(rel(node/"scaling_cur_freq")))
+        out["max_mhz"]=mhz(integer(rel(node/"max_freq")) or integer(rel(node/"scaling_max_freq")))
+        out["governor"]=txt(rel(node/"governor"))
+        available=txt(rel(node/"available_frequencies"))
+        if available:
+            out["available_frequencies_mhz"]=[mhz(int(x,0)) for x in available.split() if re.fullmatch(r"(?:0x)?[0-9]+",x)]
+        out["trans_stat"]=txt(rel(node/"trans_stat"))
     drm=next(iter(p("/sys/class/drm").glob("card*-DSI-*")),None)
     if drm:
         try: out["driver"]=(drm/"device/driver").resolve().name
@@ -130,7 +188,6 @@ def gpu() -> dict[str,Any]:
         if not out["mesa_name"]:
             out["mesa_name"]=next((x.split("=",1)[-1].strip() for x in vk.splitlines() if "deviceName" in x),None)
     return out
-
 def memory() -> dict[str,Any]:
     vals={}
     for line in (txt("/proc/meminfo") or "").splitlines():
@@ -171,6 +228,7 @@ def storage() -> dict[str,Any]:
     return {"devices":devices}
 
 def battery() -> list[dict[str,Any]]:
+    """Return power_supply values in kernel units and flag inconsistent power telemetry."""
     out=[]
     for s in sorted(p("/sys/class/power_supply").glob("*")):
         typ=txt(rel(s/"type"))
@@ -182,17 +240,54 @@ def battery() -> list[dict[str,Any]]:
         for k in ("voltage_now","voltage_min_design","current_now","power_now","charge_now","charge_full","charge_full_design","energy_now","energy_full","temp","input_power_limit"):
             v=integer(rel(s/k))
             if v is not None: item[k]=v
+        voltage=item.get("voltage_now")
+        current=item.get("current_now")
+        power=item.get("power_now")
+        # POWER_SUPPLY values are uV/uA/uW. Keep the raw value for diagnostics,
+        # and expose a derived value only when both inputs are actually present.
+        if voltage is not None: item["voltage_now_unit"]="uV"
+        if current is not None: item["current_now_unit"]="uA"
+        if power is not None: item["power_now_unit"]="uW"
+        if voltage is not None and current is not None:
+            calculated=round(voltage * current / 1_000_000)
+            item["power_now_calculated_uw"]=calculated
+            if power is not None:
+                tolerance=max(2_000_000, abs(calculated)//2)
+                item["power_now_consistent"]=abs(power-calculated) <= tolerance
+                item["power_now_raw_uw"]=power
+            else:
+                item["power_now_consistent"]=None
+        else:
+            item["power_now_calculated_uw"]=None
+            item["power_now_consistent"]=None
         out.append(item)
     return out
-
 def wifi() -> list[dict[str,Any]]:
     out=[]
+    model_map={
+        "qcom,wcn6750-wifi":"Qualcomm FastConnect 6900 / WCN6750",
+        "qcom,wcn6855-wifi":"Qualcomm FastConnect 6900 / WCN6855",
+        "qcom,wcn7850-wifi":"Qualcomm FastConnect 7800 / WCN7850",
+    }
     for i in sorted(p("/sys/class/net").glob("*")):
         if i.name=="lo": continue
-        try: driver=(i/"device/driver").resolve().name
+        dev=i/"device"
+        try: driver=(dev/"driver").resolve().name
         except OSError: driver=None
-        item={"interface":i.name,"wireless":(i/"wireless").exists(),"driver":driver,"operstate":txt(rel(i/"operstate")),
-              "address":txt(rel(i/"address")),"speed_mbps":integer(rel(i/"speed"))}
+        compatible=dt(rel(dev/"of_node/compatible")) or dt(rel(dev/"compatible"))
+        model=None
+        if compatible:
+            for key,value in model_map.items():
+                if key in compatible:
+                    model=value; break
+            if model is None and "wcn" in compatible.lower():
+                model=next((part for part in compatible.split("\0") if "wcn" in part.lower()),None)
+        module_version=txt(f"/sys/module/{driver}/version") if driver else None
+        item={"interface":i.name,"wireless":(i/"wireless").exists(),"driver":driver,
+              "driver_version":module_version,"model":model,"compatible":compatible,
+              "hardware_revision":dt(rel(dev/"of_node/revision")),
+              "operstate":txt(rel(i/"operstate")),"address":txt(rel(i/"address")),
+              "speed_mbps":integer(rel(i/"speed"))}
         if item["wireless"]:
             link=cmd(["iw","dev",i.name,"link"])
             if link:
@@ -202,7 +297,6 @@ def wifi() -> list[dict[str,Any]]:
                 m=re.search(r"tx bitrate:\s*([^\n]+)",link); item["tx_bitrate"]=m.group(1).strip() if m else None
         out.append(item)
     return out
-
 def bluetooth() -> dict[str,Any]:
     listing=cmd(["bluetoothctl","list"]); detail=cmd(["bluetoothctl","show"])
     ctr=[]
