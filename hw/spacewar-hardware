@@ -228,6 +228,7 @@ def storage() -> dict[str,Any]:
     return {"devices":devices}
 
 def battery() -> list[dict[str,Any]]:
+    """Return power_supply values in kernel units and flag inconsistent power telemetry."""
     out=[]
     for s in sorted(p("/sys/class/power_supply").glob("*")):
         typ=txt(rel(s/"type"))
@@ -239,9 +240,28 @@ def battery() -> list[dict[str,Any]]:
         for k in ("voltage_now","voltage_min_design","current_now","power_now","charge_now","charge_full","charge_full_design","energy_now","energy_full","temp","input_power_limit"):
             v=integer(rel(s/k))
             if v is not None: item[k]=v
+        voltage=item.get("voltage_now")
+        current=item.get("current_now")
+        power=item.get("power_now")
+        # POWER_SUPPLY values are uV/uA/uW. Keep the raw value for diagnostics,
+        # and expose a derived value only when both inputs are actually present.
+        if voltage is not None: item["voltage_now_unit"]="uV"
+        if current is not None: item["current_now_unit"]="uA"
+        if power is not None: item["power_now_unit"]="uW"
+        if voltage is not None and current is not None:
+            calculated=round(voltage * current / 1_000_000)
+            item["power_now_calculated_uw"]=calculated
+            if power is not None:
+                tolerance=max(2_000_000, abs(calculated)//2)
+                item["power_now_consistent"]=abs(power-calculated) <= tolerance
+                item["power_now_raw_uw"]=power
+            else:
+                item["power_now_consistent"]=None
+        else:
+            item["power_now_calculated_uw"]=None
+            item["power_now_consistent"]=None
         out.append(item)
     return out
-
 def wifi() -> list[dict[str,Any]]:
     out=[]
     for i in sorted(p("/sys/class/net").glob("*")):
