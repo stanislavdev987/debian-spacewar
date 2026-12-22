@@ -1,0 +1,39 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Debian-Spacewar maintainers <spacewar@localhost>
+Date: Tue, 22 Dec 2026 00:00:00 +0000
+Subject: [PATCH] arm64: cpuinfo: expose Kryo 670 core type
+
+Use the MIDR part number already reported by each CPU to distinguish the
+Kryo 670 Silver Cortex-A55 cluster from the Kryo 670 Gold/Prime Cortex-A78
+clusters. This keeps the commercial Snapdragon name while making topology
+visible to procfs consumers.
+
+Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
+---
+--- a/arch/arm64/kernel/cpuinfo.c
++++ b/arch/arm64/kernel/cpuinfo.c
+@@ -222,11 +222,18 @@
+ static const char *arm64_cpu_model(void)
+ {
+-	if (of_machine_is_compatible("qcom,sm7325"))
+-		return "Qualcomm Snapdragon 778G+ (SM7325)";
++	if (of_machine_is_compatible("qcom,sm7325")) {
++		switch (MIDR_PARTNUM(midr)) {
++		case ARM_CPU_PART_CORTEX_A55:
++			return "Qualcomm Snapdragon 778G+ (SM7325) / Kryo 670 (Cortex-A55)";
++		case ARM_CPU_PART_CORTEX_A78:
++			return "Qualcomm Snapdragon 778G+ (SM7325) / Kryo 670 (Cortex-A78)";
++		default:
++			return "Qualcomm Snapdragon 778G+ (SM7325) / Kryo 670";
++		}
++	}
+ 
+ 	return "ARMv8 Processor";
+ }
+@@ -240,7 +247,7 @@
+ 	if (compat)
+ 		seq_printf(m, "model name\t: ARMv8 Processor rev %d (%s)\n",
+ 			   MIDR_REVISION(midr), COMPAT_ELF_PLATFORM);
+ 	else
+-		seq_printf(m, "model name\t: %s\n", arm64_cpu_model());
++		seq_printf(m, "model name\t: %s\n", arm64_cpu_model(midr));
