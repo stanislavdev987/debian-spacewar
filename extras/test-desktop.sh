@@ -125,6 +125,9 @@ test "$(gsettings get org.gnome.desktop.screensaver lock-delay)" = 'uint32 0'
 test "$(gsettings get org.gnome.settings-daemon.plugins.power idle-dim)" = true
 test "$(gsettings get org.gnome.settings-daemon.plugins.power idle-brightness)" = 20
 test "$(gsettings get org.gnome.settings-daemon.plugins.power ambient-enabled)" = false
+test "$(gsettings get org.gnome.settings-daemon.plugins.power power-button-action)" = "'nothing'"
+test "$(gsettings get org.gnome.settings-daemon.plugins.media-keys power-static)" = "['']"
+test "$(gsettings get org.gnome.settings-daemon.plugins.media-keys screensaver)" = "['<Super>l', 'XF86PowerOff']"
 test "$(gsettings get org.gnome.desktop.wm.preferences button-layout)" = "':minimize,maximize,close'"
 test "$(gsettings range org.gnome.desktop.interface text-scaling-factor | head -1)" = 'type d' ||
     gsettings range org.gnome.desktop.interface text-scaling-factor | grep -q '^range d '
