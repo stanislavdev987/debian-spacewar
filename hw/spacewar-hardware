@@ -75,25 +75,60 @@ def cache(cpu: Path) -> list[dict[str,Any]]:
                                         "shared_cpu_list":txt(rel(node/"shared_cpu_list"))})
     return out
 def cpu() -> dict[str,Any]:
+    """Expose cpufreq/cacheinfo as-is, adding only DT-backed SM7325 topology labels."""
+    compat = dt("/sys/firmware/devicetree/base/compatible") or ""
+    is_spacewar = "nothing,spacewar" in compat or "qcom,sm7325" in compat
     out=[]
     nodes=sorted(p("/sys/devices/system/cpu").glob("cpu[0-9]*"), key=lambda x:int(x.name[3:]))
     for node in nodes:
         n=int(node.name[3:]); pol=node/"cpufreq"; top=node/"topology"
-        out.append({"id":n,"microarchitecture":"Kryo 670","cluster":txt(rel(top/"physical_package_id")),
-                    "core":txt(rel(top/"core_id")),"current_mhz":mhz(integer(rel(pol/"scaling_cur_freq")) or integer(rel(pol/"cpuinfo_cur_freq"))),
-                    "min_mhz":mhz(integer(rel(pol/"scaling_min_freq")) or integer(rel(pol/"cpuinfo_min_freq"))),
-                    "max_mhz":mhz(integer(rel(pol/"scaling_max_freq")) or integer(rel(pol/"cpuinfo_max_freq"))),
-                    "governor":txt(rel(pol/"scaling_governor")),"online":txt(rel(node/"online")) or ("1" if n==0 else None),
-                    "cache":cache(node)})
+        core_type = None
+        cluster_type = None
+        # NothingOSS kodiak/yupik DTS: CPUs 0-3 are Kryo 670 Silver/A55,
+        # 4-6 are Kryo 670 Gold/A78, and CPU7 is Kryo 670 Prime/A78.
+        if is_spacewar:
+            if n < 4:
+                core_type, cluster_type = "Cortex-A55", "Silver"
+            elif n < 7:
+                core_type, cluster_type = "Cortex-A78", "Gold"
+            elif n == 7:
+                core_type, cluster_type = "Cortex-A78", "Prime"
+        available = txt(rel(pol/"scaling_available_frequencies"))
+        out.append({
+            "id":n,
+            "microarchitecture":f"Kryo 670 ({core_type})" if core_type else ("Kryo 670" if is_spacewar else None),
+            "core_type":core_type,
+            "cluster_type":cluster_type,
+            "cluster":txt(rel(top/"physical_package_id")) or cluster_type,
+            "core":txt(rel(top/"core_id")),
+            "current_mhz":mhz(integer(rel(pol/"scaling_cur_freq")) or integer(rel(pol/"cpuinfo_cur_freq"))),
+            "min_mhz":mhz(integer(rel(pol/"scaling_min_freq")) or integer(rel(pol/"cpuinfo_min_freq"))),
+            "max_mhz":mhz(integer(rel(pol/"scaling_max_freq")) or integer(rel(pol/"cpuinfo_max_freq"))),
+            "base_mhz":mhz(integer(rel(pol/"cpuinfo_base_freq")) or integer(rel(pol/"base_frequency"))),
+            "available_frequencies_mhz":[mhz(int(x)) for x in available.split() if x.isdigit()] if available else None,
+            "governor":txt(rel(pol/"scaling_governor")),
+            "available_governors":(txt(rel(pol/"scaling_available_governors")) or "").split() or None,
+            "online":txt(rel(node/"online")) or ("1" if n==0 else None),
+            "cache":cache(node)
+        })
     loads=[]
     stat=txt("/proc/stat")
     for line in (stat or "").splitlines():
         m=re.match(r"^(cpu[0-9]+)\s+(.*)",line)
         if m:
             a=[int(x) for x in m.group(2).split()[:8] if x.isdigit()]
-            idle=a[3]+(a[4] if len(a)>4 else 0); loads.append({"cpu":m.group(1),"busy_jiffies":sum(a)-idle,"total_jiffies":sum(a)})
-    return {"name":"Qualcomm Kryo 670","architecture":platform.machine(),"cores":len(out),
-            "topology":{"clusters":3,"layout":"4+3+1 (NothingOSS yupik.dtsi)"} if out else None,"cpus":out,"load":loads}
+            idle=a[3]+(a[4] if len(a)>4 else 0)
+            loads.append({"cpu":m.group(1),"busy_jiffies":sum(a)-idle,"total_jiffies":sum(a)})
+    counts={}
+    for item in out:
+        key=item["cluster_type"] or item["cluster"] or "unknown"
+        counts[key]=counts.get(key,0)+1
+    topology = None
+    if out:
+        topology={"clusters":len(counts),"layout":"4+3+1" if is_spacewar else None,
+                  "cluster_counts":counts,"source":"NothingOSS Device Tree" if is_spacewar else "kernel topology"}
+    return {"name":"Qualcomm Snapdragon 778G+ / Kryo 670" if is_spacewar else "ARM processor",
+            "architecture":platform.machine(),"cores":len(out),"topology":topology,"cpus":out,"load":loads}
 
 def thermal() -> list[dict[str,Any]]:
     out=[]
