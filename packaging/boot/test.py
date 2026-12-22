@@ -128,7 +128,13 @@ class Updates(unittest.TestCase):
             for deb in (self.root/('v'+abi[-1])).glob('*.deb'):
                 with tempfile.TemporaryDirectory() as tmp:
                     subprocess.run(['dpkg-deb','-e',deb,tmp],check=True)
-                    self.assertLessEqual({p.name for p in Path(tmp).iterdir()}, {'control','conffiles'})
+                    allowed = {'control', 'conffiles'}
+                    if deb.name.startswith('spacewar-boot-manager_'):
+                        allowed.add('postinst')
+                        postinst = Path(tmp) / 'postinst'
+                        self.assertTrue(postinst.is_file() and os.access(postinst, os.X_OK))
+                        self.assertIn('spacewar-auto-enable-ab', postinst.read_text())
+                    self.assertLessEqual({p.name for p in Path(tmp).iterdir()}, allowed)
         self.assertEqual((self.installed/'usr/lib/spacewar-initramfs/candidate').read_text().strip(),abi4)
         self.assertFalse((self.installed/'usr/lib/spacewar/bootkit/trial-r3.py').exists())
         helper = self.installed/'usr/lib/spacewar/bootkit/spacewar-auto-enable-ab'
