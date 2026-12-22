@@ -32,10 +32,29 @@ Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
  	}
  
  	return "ARMv8 Processor";
+ }
+ 
++static const char *arm64_cpu_core_type(u32 midr)
++{
++	if (!of_machine_is_compatible("qcom,sm7325"))
++		return "Unknown";
++
++	switch (MIDR_PARTNUM(midr)) {
++	case ARM_CPU_PART_CORTEX_A55:
++		return "Kryo 670 Silver (Cortex-A55)";
++	case ARM_CPU_PART_CORTEX_A78:
++		return "Kryo 670 Gold/Prime (Cortex-A78)";
++	default:
++		return "Kryo 670";
++	}
++}
++
+ static int c_show(struct seq_file *m, void *v)
+ {
 @@ -246,8 +261,11 @@
  	if (compat)
  		seq_printf(m, "model name\t: ARMv8 Processor rev %d (%s)\n",
- 			   MIDR_REVISION(midr), COMPAT_ELF_PLATFORM);
+			   MIDR_REVISION(midr), COMPAT_ELF_PLATFORM);
 -	else
 -		seq_printf(m, "model name\t: %s\n", arm64_cpu_model(midr));
 +	else {
