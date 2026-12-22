@@ -8,7 +8,7 @@ src=$(realpath "$(dirname "$0")/../..")
 export DEBIAN_FRONTEND=noninteractive LC_ALL=C.UTF-8
 apt-get -qq update
 apt-get -qq install -y --no-install-recommends gnome-shell gnome-settings-daemon-common \
-    gir1.2-gudev-1.0 python3-dbusmock python3-gi dbus libgl1-mesa-dri libegl1 dconf-gsettings-backend adwaita-icon-theme >/dev/null
+    gir1.2-gudev-1.0 python3-dbusmock python3-gi dbus libgl1-mesa-dri libegl1 adwaita-icon-theme >/dev/null
 gnome-shell --version
 useradd -m tester
 uuid=spacewar-touch@spacewar.local
@@ -28,7 +28,7 @@ mkdir -p /run/systemd/seats # "systemd is present" for the lock screen
 
 cat > /tmp/session.sh <<'SESSION'
 set -euo pipefail
-export XDG_RUNTIME_DIR=/run/user/test XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland LIBGL_ALWAYS_SOFTWARE=1
+export XDG_RUNTIME_DIR=/run/user/test XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland GSETTINGS_BACKEND=keyfile LIBGL_ALWAYS_SOFTWARE=1
 # A private "system" bus with mock logind and GDM, so that GNOME can really lock.
 eval "$(dbus-daemon --session --fork --print-address=1 | sed 's/^/export DBUS_SYSTEM_BUS_ADDRESS="/;s/$/"/')"
 python3 -m dbusmock --system --template logind >/tmp/logind.log 2>&1 &
@@ -43,7 +43,7 @@ gsettings set org.gnome.shell welcome-dialog-last-shown-version 99
 gsettings set org.gnome.desktop.interface enable-animations false
 timeout 240 gnome-shell --wayland --no-x11 --headless --unsafe-mode --virtual-monitor 1080x2400@120 --automation-script /home/tester/test-shell.js
 SESSION
-session() { runuser -u tester -- env "$@" dbus-run-session -- bash /tmp/session.sh; }
+session() { runuser -u tester -- env HOME=/home/tester "$@" dbus-run-session -- bash /tmp/session.sh; }
 
 session SPACEWAR_DUMP=/tmp/monitor > /tmp/dump.log 2>&1 || { tail -40 /tmp/dump.log; exit 1; }
 mapfile -t id < /tmp/monitor
