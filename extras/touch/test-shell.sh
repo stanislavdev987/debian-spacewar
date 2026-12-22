@@ -38,7 +38,7 @@ gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.gnome.DisplayManager 
     --method org.freedesktop.DBus.Mock.AddProperty org.gnome.DisplayManager.Manager Version '<"48.0">' >/dev/null
 gsettings set org.gnome.shell welcome-dialog-last-shown-version 99
 gsettings set org.gnome.desktop.interface enable-animations false
-timeout 240 gnome-shell --wayland --headless --unsafe-mode --virtual-monitor 1080x2400@120 --automation-script /home/tester/test-shell.js
+timeout 240 gnome-shell --wayland --no-x11 --headless --unsafe-mode --virtual-monitor 1080x2400@120 --automation-script /home/tester/test-shell.js
 SESSION
 session() { runuser -u tester -- env "$@" dbus-run-session -- bash /tmp/session.sh; }
 
