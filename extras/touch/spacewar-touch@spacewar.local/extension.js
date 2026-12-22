@@ -159,49 +159,44 @@ export default class SpacewarTouch extends Extension {
         const panel = Main.panel;
         if (this._panelAllocator)
             return;
-        // GNOME Shell's Panel vfunc_allocate is the actual layout contract.
-        // Keep the reservation in that contract so app-menu/focus reflows,
-        // Open Bar, and Blur My Shell cannot move children through the notch.
+        // GNOME Shell registers Panel.vfunc_allocate on the GObject
+        // prototype. Hook that virtual function (not an instance property), so
+        // Clutter invokes the reservation on every allocation pass.
         const prototype = Object.getPrototypeOf(panel);
-        const original = panel.vfunc_allocate;
         const owner = this;
+        const protoOriginal = prototype?.vfunc_allocate;
+        const instanceOriginal = panel.vfunc_allocate;
+        const original = typeof protoOriginal === 'function' ? protoOriginal : instanceOriginal;
         const wrapper = function (box, flags) {
             const state = owner._panelLayout;
             if (!state || !owner._active)
                 return original?.call(this, box, flags);
             return owner._allocatePanelSafe(this, box, flags, original);
         };
-        let installed = false;
-        try {
-            panel.vfunc_allocate = wrapper;
-            installed = panel.vfunc_allocate === wrapper;
-        } catch (e) {
-            console.error('Spacewar Touch: panel allocator instance hook failed', e);
-        }
-        let prototypeInstalled = false;
-        if (!installed && prototype && typeof prototype.vfunc_allocate === 'function') {
-            const protoOriginal = prototype.vfunc_allocate;
+        if (prototype && typeof protoOriginal === 'function') {
             try {
-                const protoWrapper = function (box, flags) {
-                    const state = owner._panelLayout;
-                    if (!state || !owner._active)
-                        return protoOriginal.call(this, box, flags);
-                    return owner._allocatePanelSafe(this, box, flags, protoOriginal);
-                };
-                prototype.vfunc_allocate = protoWrapper;
-                prototypeInstalled = prototype.vfunc_allocate === protoWrapper;
-                if (prototypeInstalled)
-                    this._panelAllocator = {original: protoOriginal, wrapper: protoWrapper, prototype};
+                prototype.vfunc_allocate = wrapper;
+                if (prototype.vfunc_allocate === wrapper) {
+                    this._panelAllocator = {original: protoOriginal, wrapper, prototype};
+                    return;
+                }
             } catch (e) {
                 console.error('Spacewar Touch: panel allocator prototype hook failed', e);
             }
         }
-        if (installed)
-            this._panelAllocator = {original, wrapper, prototype: null};
-        else if (!prototypeInstalled)
-            console.error('Spacewar Touch: no supported Panel.vfunc_allocate hook; safe area disabled');
+        // Older Shell builds may expose the virtual function only on the
+        // instance. Keep the fallback bounded and restore it on disable.
+        try {
+            panel.vfunc_allocate = wrapper;
+            if (panel.vfunc_allocate === wrapper) {
+                this._panelAllocator = {original: instanceOriginal, wrapper, prototype: null};
+                return;
+            }
+        } catch (e) {
+            console.error('Spacewar Touch: panel allocator instance hook failed', e);
+        }
+        console.error('Spacewar Touch: no supported Panel.vfunc_allocate hook; safe area disabled');
     }
-
     _allocatePanelSafe(panel, box, flags, fallback) {
         const state = this._panelLayout;
         if (!state?.gap || state.side !== 'top' || !panel._leftBox || !panel._centerBox || !panel._rightBox)
