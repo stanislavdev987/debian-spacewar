@@ -127,9 +127,9 @@ async function test() {
         if (rotation)
             must(Main.panel.height === stockHeight, `landscape panel height ${Main.panel.height}, stock ${stockHeight}`);
     }
-    must(blocks() === reference[1.5], 'panel moved after a full turn');
+    must(blocks() === reference[1.5], `panel moved after a full turn ${reference[1.5]} -> ${blocks()}`);
     await display(2, 0);
-    must(blocks() === reference[2], 'panel moved after rotations and scale changes');
+    must(blocks() === reference[2], `panel moved after rotations and scale changes ${reference[2]} -> ${blocks()}`);
     must(ext._strut === strut && ext._inset === inset, 'the strut or the inset was recreated');
     print('OK 3: all rotations, same actors, positions restored');
 
@@ -175,7 +175,7 @@ async function test() {
     must(right.get_last_child() === inset, 'RTL inset');
     Main.panel.set_text_direction(Clutter.TextDirection.LTR);
     await sleep(300);
-    must(blocks() === reference[2], 'panel moved after RTL');
+    must(blocks() === reference[2], `panel moved after RTL ${reference[2]} -> ${blocks()}`);
     print('OK 6: RTL keeps the physical left edge free');
 
     const clock = Main.panel.statusArea.dateMenu._clockDisplay;
