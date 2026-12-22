@@ -41,6 +41,7 @@ export default class SpacewarTouch extends Extension {
         if (!isSpacewarKernel())
             return;
         this._active = true;
+        Main.panel.add_style_class_name('spacewar-macos-statusbar');
         this._os = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.applications'});
         this._restore = this._os.get_user_value(KBSETTING);
         this._seat = global.stage.context.get_backend().get_default_seat();
@@ -58,7 +59,7 @@ export default class SpacewarTouch extends Extension {
 
         this._panel = new PanelMenu.Button(0.5, 'Клавиатура, окна и масштаб');
         this._panel.add_child(new St.Icon({
-            icon_name: 'input-keyboard-symbolic', style_class: 'spacewar-touch-indicator',
+            icon_name: 'spacewar-keyboard-symbolic', style_class: 'spacewar-touch-indicator',
         }));
         this._panel.menu.actor.add_style_class_name('spacewar-touch-menu');
         const item = (name, action) => this._panel.menu.addAction(name, () => {
@@ -86,7 +87,7 @@ export default class SpacewarTouch extends Extension {
         this._lock = new St.Button({
             style_class: 'panel-button spacewar-touch-lock', accessible_name: 'Заблокировать экран',
             can_focus: true, reactive: true, track_hover: true, visible: this._canLock,
-            child: new St.Icon({icon_name: 'system-lock-screen-symbolic'}),
+            child: new St.Icon({icon_name: 'spacewar-lock-keyhole-symbolic'}),
         });
         this._lock.connect('clicked', () => {
             if (actions.canLockScreen)
@@ -605,6 +606,7 @@ export default class SpacewarTouch extends Extension {
         this._query?.cancel();
         this._query = null;
         this._resetPanel();
+        Main.panel.remove_style_class_name('spacewar-macos-statusbar');
         this._lock?.destroy();
         this._lock = this._scale = null;
         this._panel?.destroy();

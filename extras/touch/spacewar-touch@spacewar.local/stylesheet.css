@@ -25,6 +25,32 @@
     margin: 0;
 }
 
+/* macOS Tahoe 26/27 menu-bar cues: transparent surface, readable 22px
+ * symbols and 44px hit areas. No panel background, opacity or radius is set
+ * here, so Open Bar/Blur My Shell remain the owners of those preferences. */
+#panel.spacewar-macos-statusbar .panel-button {
+    -minimum-hpadding: 8px;
+    -natural-hpadding: 10px;
+    min-width: 44px;
+    min-height: 44px;
+    border-radius: 10px;
+}
+#panel.spacewar-macos-statusbar .panel-button:hover,
+#panel.spacewar-macos-statusbar .panel-button:focus {
+    background-color: rgba(127, 127, 127, 0.18);
+}
+#panel.spacewar-macos-statusbar .panel-button .system-status-icon,
+#panel.spacewar-macos-statusbar .panel-button > StIcon,
+#panel.spacewar-macos-statusbar .spacewar-touch-indicator,
+#panel.spacewar-macos-statusbar .spacewar-touch-lock StIcon {
+    icon-size: 22px;
+}
+#panel.spacewar-macos-statusbar .spacewar-touch-indicator,
+#panel.spacewar-macos-statusbar .spacewar-touch-lock StIcon {
+    padding: 0;
+    margin: 0;
+}
+
 #panel.spacewar-phone .panel-button {
     -minimum-hpadding: 2px;
     -natural-hpadding: 5px;

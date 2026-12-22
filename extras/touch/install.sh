@@ -29,8 +29,17 @@ dest="$root/usr/share/gnome-shell/extensions/$uuid"
 for f in metadata.json extension.js logic.js stylesheet.css; do
     install -Dm644 "$uuid/$f" "$dest/$f"
 done
+# Lucide keyboard/lock glyphs are vendored with their ISC/MIT notices.
+install -Dm644 "$uuid/icons/spacewar-keyboard-symbolic.svg" \
+    "$root/usr/share/icons/hicolor/scalable/symbolic/spacewar-keyboard-symbolic.svg"
+install -Dm644 "$uuid/icons/spacewar-lock-keyhole-symbolic.svg" \
+    "$root/usr/share/icons/hicolor/scalable/symbolic/spacewar-lock-keyhole-symbolic.svg"
 install -Dm755 spacewar-touch-run "$root/usr/bin/spacewar-touch-run"
 install -Dm644 touch-check.html "$root/usr/share/doc/spacewar-touch/touch-check.html"
+install -Dm644 "$uuid/icons/Lucide-ISC.txt" \
+    "$root/usr/share/doc/spacewar-touch/Licenses/Lucide-ISC.txt"
+install -Dm644 "$uuid/icons/README.md" \
+    "$root/usr/share/doc/spacewar-touch/Licenses/Lucide-README.md"
 if ((default)); then
     schemas="$root/usr/share/glib-2.0/schemas"
     install -Dm644 99_spacewar-touch.gschema.override "$schemas/99_spacewar-touch.gschema.override"
