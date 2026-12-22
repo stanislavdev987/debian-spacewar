@@ -5,7 +5,7 @@
 # upgrade that installs 91spacewar-auto-enable-ab cannot miss enrollment.
 set -u
 case "${1:-}" in
-    configure|abort-upgrade|abort-deconfigure)
+    configure)
         # dpkg exports DPKG_ROOT for --root test installations; use it so an
         # isolated fixture never probes or mutates the host root.
         root=${DPKG_ROOT:-}
