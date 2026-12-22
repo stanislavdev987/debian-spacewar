@@ -264,12 +264,30 @@ def battery() -> list[dict[str,Any]]:
     return out
 def wifi() -> list[dict[str,Any]]:
     out=[]
+    model_map={
+        "qcom,wcn6750-wifi":"Qualcomm FastConnect 6900 / WCN6750",
+        "qcom,wcn6855-wifi":"Qualcomm FastConnect 6900 / WCN6855",
+        "qcom,wcn7850-wifi":"Qualcomm FastConnect 7800 / WCN7850",
+    }
     for i in sorted(p("/sys/class/net").glob("*")):
         if i.name=="lo": continue
-        try: driver=(i/"device/driver").resolve().name
+        dev=i/"device"
+        try: driver=(dev/"driver").resolve().name
         except OSError: driver=None
-        item={"interface":i.name,"wireless":(i/"wireless").exists(),"driver":driver,"operstate":txt(rel(i/"operstate")),
-              "address":txt(rel(i/"address")),"speed_mbps":integer(rel(i/"speed"))}
+        compatible=dt(rel(dev/"of_node/compatible")) or dt(rel(dev/"compatible"))
+        model=None
+        if compatible:
+            for key,value in model_map.items():
+                if key in compatible:
+                    model=value; break
+            if model is None and "wcn" in compatible.lower():
+                model=next((part for part in compatible.split("\0") if "wcn" in part.lower()),None)
+        module_version=txt(f"/sys/module/{driver}/version") if driver else None
+        item={"interface":i.name,"wireless":(i/"wireless").exists(),"driver":driver,
+              "driver_version":module_version,"model":model,"compatible":compatible,
+              "hardware_revision":dt(rel(dev/"of_node/revision")),
+              "operstate":txt(rel(i/"operstate")),"address":txt(rel(i/"address")),
+              "speed_mbps":integer(rel(i/"speed"))}
         if item["wireless"]:
             link=cmd(["iw","dev",i.name,"link"])
             if link:
@@ -279,7 +297,6 @@ def wifi() -> list[dict[str,Any]]:
                 m=re.search(r"tx bitrate:\s*([^\n]+)",link); item["tx_bitrate"]=m.group(1).strip() if m else None
         out.append(item)
     return out
-
 def bluetooth() -> dict[str,Any]:
     listing=cmd(["bluetoothctl","list"]); detail=cmd(["bluetoothctl","show"])
     ctr=[]
