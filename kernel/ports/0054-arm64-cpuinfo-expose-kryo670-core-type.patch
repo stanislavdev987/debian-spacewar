@@ -1,35 +1,25 @@
 From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
 From: Debian-Spacewar maintainers <spacewar@localhost>
 Date: Tue, 22 Dec 2026 00:00:00 +0000
-Subject: [PATCH] arm64: cpuinfo: expose commercial model and core type
+Subject: [PATCH] arm64: cpuinfo: expose Kryo 670 core type
 
-Keep the standard model-name field stable for desktop applications while
-exposing the actual Kryo 670 cluster type in a separate procfs field. The
+Keep the standard model-name field from 0053 stable for desktop applications
+and expose the actual Kryo 670 cluster type in a separate procfs field. The
 MIDR implementer and part fields remain untouched, so tools that use them
 still see the physical core implementation.
 
 Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
 ---
- arch/arm64/kernel/cpuinfo.c | 21 ++++++++++++++++++---
- 1 file changed, 18 insertions(+), 3 deletions(-)
+ arch/arm64/kernel/cpuinfo.c | 20 ++++++++++++++++++++
+ 1 file changed, 20 insertions(+)
 
 --- a/arch/arm64/kernel/cpuinfo.c
 +++ b/arch/arm64/kernel/cpuinfo.c
-@@ -220,18 +220,33 @@
--static const char *arm64_cpu_model(u32 midr)
-+static const char *arm64_cpu_model(void)
+@@ -220,10 +220,27 @@
+ static const char *arm64_cpu_model(void)
  {
- 	if (of_machine_is_compatible("qcom,sm7325")) {
--		switch (MIDR_PARTNUM(midr)) {
--		case ARM_CPU_PART_CORTEX_A55:
--			return "Qualcomm Snapdragon 778G+ (SM7325) / Kryo 670 (Cortex-A55)";
--		case ARM_CPU_PART_CORTEX_A78:
--			return "Qualcomm Snapdragon 778G+ (SM7325) / Kryo 670 (Cortex-A78)";
--		default:
--			return "Qualcomm Snapdragon 778G+ (SM7325) / Kryo 670";
--		}
-+		return "Qualcomm Snapdragon 778G+ (SM7325)";
- 	}
+ 	if (of_machine_is_compatible("qcom,sm7325"))
+ 		return "Qualcomm Snapdragon 778G+ (SM7325)";
  
  	return "ARMv8 Processor";
  }
@@ -51,14 +41,13 @@ Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
 +
  static int c_show(struct seq_file *m, void *v)
  {
-@@ -246,8 +261,11 @@
+@@ -246,8 +263,11 @@
  	if (compat)
  		seq_printf(m, "model name\t: ARMv8 Processor rev %d (%s)\n",
-			   MIDR_REVISION(midr), COMPAT_ELF_PLATFORM);
+ 			   MIDR_REVISION(midr), COMPAT_ELF_PLATFORM);
 -	else
--		seq_printf(m, "model name\t: %s\n", arm64_cpu_model(midr));
 +	else {
-+		seq_printf(m, "model name\t: %s\n", arm64_cpu_model());
+ 		seq_printf(m, "model name\t: %s\n", arm64_cpu_model());
 +		if (of_machine_is_compatible("qcom,sm7325"))
 +			seq_printf(m, "Core type\t: %s\n", arm64_cpu_core_type(midr));
 +	}
