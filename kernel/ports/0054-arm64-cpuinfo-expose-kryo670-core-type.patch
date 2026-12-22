@@ -45,11 +45,11 @@ Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
  	if (compat)
  		seq_printf(m, "model name\t: ARMv8 Processor rev %d (%s)\n",
  			   MIDR_REVISION(midr), COMPAT_ELF_PLATFORM);
--else
-+else {
+-	else
++	else {
  		seq_printf(m, "model name\t: %s\n", arm64_cpu_model());
 +		if (of_machine_is_compatible("qcom,sm7325"))
 +			seq_printf(m, "Core type\t: %s\n", arm64_cpu_core_type(midr));
-+}
++	}
  
  	seq_printf(m, "BogoMIPS\t: %lu.%02lu\n",
