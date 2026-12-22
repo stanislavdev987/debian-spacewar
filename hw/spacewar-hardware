@@ -140,16 +140,39 @@ def thermal() -> list[dict[str,Any]]:
         out.append({"name":txt(rel(z/"type")),"temperature_c":temp(integer(rel(z/"temp"))),"policy":txt(rel(z/"policy")),"trip_points":trips})
     return out
 def gpu() -> dict[str,Any]:
-    nodes=[p("/sys/class/kgsl/kgsl-3d0"),*p("/sys/class/devfreq").glob("*")]
-    node=next((x for x in nodes if x.exists()),None)
-    out={"commercial_name":"Qualcomm Adreno 642L","hardware_id":None,"revision":None,"current_mhz":None,"max_mhz":None,
-         "load_percent":None,"governor":None,"driver":None,"mesa_name":None,"apis":[]}
-    if node:
+    """Read KGSL/DRM and the GPU's devfreq node without guessing a load."""
+    kgsl = p("/sys/class/kgsl/kgsl-3d0")
+    devfreq=[]
+    for node in sorted(p("/sys/class/devfreq").glob("*")):
+        tags = " ".join(filter(None, (
+            node.name,
+            txt(rel(node/"device/name")),
+            dt(rel(node/"device/of_node/name")),
+            dt(rel(node/"device/of_node/compatible")),
+            dt(rel(node/"of_node/name")),
+            dt(rel(node/"of_node/compatible")),
+        ))).lower()
+        if any(word in tags for word in ("kgsl", "gpu", "adreno")):
+            devfreq.append(node)
+    dnode = devfreq[0] if devfreq else None
+    out={"commercial_name":"Qualcomm Adreno 642L","hardware_id":None,"revision":None,
+         "current_mhz":None,"max_mhz":None,"load_percent":None,"governor":None,
+         "driver":None,"mesa_name":None,"apis":[],"devfreq_path":rel(dnode) if dnode else None,
+         "available_frequencies_mhz":None,"trans_stat":None}
+    if kgsl.exists():
         for k in ("gpu_model","gpu_id","id","chip_id"):
-            out["hardware_id"]=out["hardware_id"] or txt(rel(node/k))
-        out["revision"]=txt(rel(node/"gpu_revision")); out["current_mhz"]=mhz(integer(rel(node/"cur_freq")))
-        out["max_mhz"]=mhz(integer(rel(node/"max_freq"))); out["governor"]=txt(rel(node/"governor"))
-        out["load_percent"]=integer(rel(node/"gpu_busy_percentage"))
+            out["hardware_id"]=out["hardware_id"] or txt(rel(kgsl/k))
+        out["revision"]=txt(rel(kgsl/"gpu_revision"))
+        out["load_percent"]=integer(rel(kgsl/"gpu_busy_percentage"))
+    node = dnode or (kgsl if kgsl.exists() else None)
+    if node:
+        out["current_mhz"]=mhz(integer(rel(node/"cur_freq")) or integer(rel(node/"scaling_cur_freq")))
+        out["max_mhz"]=mhz(integer(rel(node/"max_freq")) or integer(rel(node/"scaling_max_freq")))
+        out["governor"]=txt(rel(node/"governor"))
+        available=txt(rel(node/"available_frequencies"))
+        if available:
+            out["available_frequencies_mhz"]=[mhz(int(x,0)) for x in available.split() if re.fullmatch(r"(?:0x)?[0-9]+",x)]
+        out["trans_stat"]=txt(rel(node/"trans_stat"))
     drm=next(iter(p("/sys/class/drm").glob("card*-DSI-*")),None)
     if drm:
         try: out["driver"]=(drm/"device/driver").resolve().name
@@ -165,7 +188,6 @@ def gpu() -> dict[str,Any]:
         if not out["mesa_name"]:
             out["mesa_name"]=next((x.split("=",1)[-1].strip() for x in vk.splitlines() if "deviceName" in x),None)
     return out
-
 def memory() -> dict[str,Any]:
     vals={}
     for line in (txt("/proc/meminfo") or "").splitlines():
