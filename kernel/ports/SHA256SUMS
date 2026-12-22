@@ -53,3 +53,10 @@ e2916aece5b345414950b49ebe4a99774a95ece9d83c45031caa64465d7b88da  0054-arm64-cpu
 5c68168c907d7bbc3516e3a6bd5bca9b0b0e6c7753f626cfd3c24ea028d2f6fb  0067-arm64-dts-qcom-spacewar-usb2-phy-supplies.patch
 c283887aa0660c3fe55ed2b4114fd459910fd4193e4d69c91d47ef6b02ad029d  0044-arm64-dts-qcom-sm7325-nothing-spacewar-S5KJN1-link-f.patch
 2901da0f1b07fda114883e6c4c25776f9cd3d4ac29c9907229c31d450120a1b5  0047-media-i2c-imx471-the-sensor-reads-out-RGGB.patch
+560f37b899f3ef6409fd604ac563f2cb57598c1687f6d3112d2cfdd78dd1b081  0003-FROMLIST-drivers-media-i2c-s5kjn1-Add-support-for-19.patch
+157f53adfe69cb7f254d61aace6065ff5a5cdba3b9bbc9b76478f7ccfa7043bb  0004-FROMLIST-RFT-dt-bindings-media-i2c-dw9719-Document-D.patch
+cde6e77d8d3cdb875af0e670f88d513d100d8c0def3501032b5f2e17c5de3d7d  0005-FROMLIST-RFT-media-i2c-dw9719-Add-DW9800W-support.patch
+ffc58ac24f939f8f98ea0905892bb9ba07836f0f58839a7d4dc1e394d1f07dd5  0006-FROMLIST-RFT-arm64-dts-qcom-sm7325-nothing-spacewar-.patch
+12519a158cb8c29216ff6cd85742f49d3fe3e022e654744f2a0b236aaaf91484  0045-WIP-media-i2c-add-a-Sony-IMX766-sensor-driver.patch
+925b70e1bc6e17ca521497f9ba311c849e0df37fd3f331e6d667c238f8d3a1c2  0046-WIP-arm64-dts-qcom-sm7325-nothing-spacewar-describe-.patch
+0ffd19e0d03a9ff26b7628572d6a417a2876a1946cb8ab01d835cb7a8293dd26  0048-arm64-dts-qcom-sm7325-nothing-spacewar-describe-the-.patch
