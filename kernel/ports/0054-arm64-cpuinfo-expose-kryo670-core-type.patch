@@ -15,7 +15,7 @@ Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
 
 --- a/arch/arm64/kernel/cpuinfo.c
 +++ b/arch/arm64/kernel/cpuinfo.c
-@@ -223,10 +223,25 @@
+@@ -223,8 +223,23 @@
  static const char *arm64_cpu_model(void)
  {
 	if (of_machine_is_compatible("qcom,sm7325"))
@@ -39,8 +39,6 @@ Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
 +	}
 +}
 +
- static int c_show(struct seq_file *m, void *v)
- {
 @@ -245,7 +260,10 @@
  	if (compat)
  		seq_printf(m, "model name\t: ARMv8 Processor rev %d (%s)\n",
