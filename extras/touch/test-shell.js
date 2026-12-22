@@ -4,7 +4,6 @@
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
-import Meta from 'gi://Meta';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {sleep} from 'resource:///org/gnome/shell/ui/scripting.js';
 
@@ -195,23 +194,26 @@ async function test() {
     print('OK 8: disabling restores the stock panel');
 }
 
-export function init() {
-    if (GLib.getenv('SPACEWAR_DUMP')) {
-        Main.layoutManager.connect('startup-complete', async () => {
-            const [, [[spec, modes]]] = (await call('GetCurrentState', null)).recursiveUnpack();
-            GLib.file_set_contents(GLib.getenv('SPACEWAR_DUMP'),
-                [...spec, modes.find(m => m[6]['is-current'])[3]].join('\n'));
-            Meta.exit(Meta.ExitCode.SUCCESS);
-        });
+export const METRICS = {};
+
+export function init() {}
+
+export function finish() {}
+
+// GNOME Shell calls this after its startup and exits when it returns.
+export async function run() {
+    await sleep(1000);
+    const dump = GLib.getenv('SPACEWAR_DUMP');
+    if (dump) {
+        const [, [[spec, modes]]] = (await call('GetCurrentState', null)).recursiveUnpack();
+        GLib.file_set_contents(dump, [...spec, modes.find(m => m[6]['is-current'])[3]].join('\n'));
         return;
     }
-    Main.layoutManager.connect('startup-complete', () => sleep(1000).then(test).then(() => {
+    try {
+        await test();
         print('SPACEWAR_SHELL_FIT_OK');
-        Meta.exit(Meta.ExitCode.SUCCESS);
-    }).catch(e => {
+    } catch (e) {
         print(`FAIL: ${e.message}\n${e.stack}`);
-        Meta.exit(Meta.ExitCode.ERROR);
-    }));
+        throw e;
+    }
 }
-
-export function run() {}

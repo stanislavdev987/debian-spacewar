@@ -36,6 +36,9 @@ python3 -m dbusmock --system org.gnome.DisplayManager /org/gnome/DisplayManager/
 sleep 2
 gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.gnome.DisplayManager --object-path /org/gnome/DisplayManager/Manager \
     --method org.freedesktop.DBus.Mock.AddProperty org.gnome.DisplayManager.Manager Version '<"48.0">' >/dev/null
+gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.login1 --object-path /org/freedesktop/login1 \
+    --method org.freedesktop.DBus.Mock.AddSession c1 seat0 "$UID" tester true >/dev/null
+export XDG_SESSION_ID=c1
 gsettings set org.gnome.shell welcome-dialog-last-shown-version 99
 gsettings set org.gnome.desktop.interface enable-animations false
 timeout 240 gnome-shell --wayland --no-x11 --headless --unsafe-mode --virtual-monitor 1080x2400@120 --automation-script /home/tester/test-shell.js
