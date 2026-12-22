@@ -12,7 +12,10 @@ Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
 ---
 --- a/arch/arm64/kernel/cpuinfo.c
 +++ b/arch/arm64/kernel/cpuinfo.c
-@@ -222,11 +222,18 @@
+@@ -220,10 +220,18 @@
+ };
+ #endif /* CONFIG_COMPAT */
+ 
 -static const char *arm64_cpu_model(void)
 +static const char *arm64_cpu_model(u32 midr)
  {
@@ -31,10 +34,12 @@ Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
  
  	return "ARMv8 Processor";
  }
-@@ -240,7 +247,7 @@
- 	if (compat)
+@@ -246,7 +254,7 @@
  		seq_printf(m, "model name\t: ARMv8 Processor rev %d (%s)\n",
  			   MIDR_REVISION(midr), COMPAT_ELF_PLATFORM);
  	else
 -		seq_printf(m, "model name\t: %s\n", arm64_cpu_model());
 +		seq_printf(m, "model name\t: %s\n", arm64_cpu_model(midr));
+ 
+ 	seq_printf(m, "BogoMIPS\t: %lu.%02lu\n",
+ 		   loops_per_jiffy / (500000UL/HZ),
