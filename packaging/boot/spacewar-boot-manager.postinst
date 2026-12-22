@@ -1,0 +1,12 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# APT parses Post-Invoke snippets before unpacking the current DEB.  Invoke the
+# same guarded helper once after this package is configured so the first
+# upgrade that installs 91spacewar-auto-enable-ab cannot miss enrollment.
+set -u
+case "${1:-}" in
+    configure|abort-upgrade|abort-deconfigure)
+        /usr/lib/spacewar/bootkit/spacewar-auto-enable-ab || :
+        ;;
+esac
+exit 0
