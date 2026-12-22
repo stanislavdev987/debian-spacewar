@@ -11,7 +11,7 @@ import * as SystemActions from 'resource:///org/gnome/shell/misc/systemActions.j
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
-import {MODS, mergedKeys, PAD, chord, panelLayout, physicalKeyboard, shortcutCharacters} from './logic.js';
+import {MODS, mergedKeys, PAD, chord, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} from './logic.js';
 
 const KBSETTING = 'screen-keyboard-enabled';
 const KEYBOARD = Clutter.InputDeviceType.KEYBOARD_DEVICE;
@@ -41,21 +41,90 @@ export default class SpacewarTouch extends Extension {
         if (!isSpacewarKernel())
             return;
         this._active = true;
-        Main.panel.add_style_class_name('spacewar-macos-statusbar');
+        this._sessionSignals = [];
+        this._signals = [];
+        this._layoutKey = null;
+        this._user = null;
+        this._createButtons();
+        const {_leftBox: left, _rightBox: right} = Main.panel;
+        this._watchSession(Main.layoutManager, 'monitors-changed', () => this._updatePanel());
+        this._watchSession(Main.panel, 'notify::text-direction', () => this._placeInset());
+        // Other extensions may insert their items before the inset.
+        for (const box of [left, right])
+            this._watchSession(box, 'child-added', () => this._placeInset());
+        // The panel handles this signal first, so its own items are already placed.
+        this._watchSession(Main.sessionMode, 'updated', () => this._syncMode());
+        this._syncMode();
+        this._updatePanel();
+    }
+
+    // The lock screen keeps the inset and the height. Everything else is user-only.
+    _syncMode() {
+        const user = !Main.sessionMode.isLocked;
+        if (user && !this._user) {
+            const unlocked = this._user === false;
+            this._enableUser();
+            // On unlock the panel appends Activities after our buttons.
+            const {_leftBox: left, statusArea: {activities}} = Main.panel;
+            if (unlocked && activities?.container.get_parent() === left)
+                left.set_child_at_index(activities.container, 0);
+        } else if (!user && this._user) {
+            this._disableUser();
+        }
+        this._user = user;
+        this._placeInset();
+    }
+
+    _enableUser() {
+        this._user = true;
         this._os = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.applications'});
         this._restore = this._os.get_user_value(KBSETTING);
         this._seat = global.stage.context.get_backend().get_default_seat();
         this._udev = new GUdev.Client({subsystems: ['input']});
-        this._signals = [];
         this._mods = new Set();
         this._page = null;
         this._manual = false;
         this._synthetic = false;
         this._overrideHardware = false;
         this._physicalNodes = new Set();
-        this._panelLayout = null;
-        this._panelAllocator = null;
+        this._panel.container.show();
+        Main.panel.add_style_class_name('spacewar-macos-statusbar');
+        if (this._layoutKey)
+            Main.panel.add_style_class_name('spacewar-phone');
+        const actions = SystemActions.getDefault();
+        const updateLock = () => {
+            this._lock.visible = actions.canLockScreen;
+        };
+        this._watch(actions, 'notify::can-lock-screen', updateLock);
+        updateLock();
 
+        // Patch only the instance in the user session, never shell resources or GDM.
+        this._watch(Main.layoutManager.keyboardBox, 'child-added', () => this._queueAttach());
+        this._watch(Main.layoutManager.keyboardBox, 'child-removed', () => this._queueAttach());
+        this._watch(this._seat, 'device-added', () => this._once(() => this._deviceChanged()));
+        this._watch(this._seat, 'device-removed', () => this._once(() => this._deviceChanged()));
+        this._watch(global.display, 'notify::focus-window', () => {
+            this._manual = false;
+            this._clear();
+            this._removeHandle();
+        });
+        // Track the last physical input without consuming an event.
+        this._watch(global.stage, 'captured-event', (_stage, event) => {
+            const type = event.type();
+            if (type === Clutter.EventType.KEY_PRESS && !this._synthetic &&
+                this._physicalNodes.has(event.get_source_device()?.get_device_node())) {
+                this._manual = false;
+                this._clear();
+                Main.keyboard.close();
+            }
+            return Clutter.EVENT_PROPAGATE;
+        });
+        this._os.set_boolean(KBSETTING, true);
+        this._deviceChanged();
+        this._attach();
+    }
+
+    _createButtons() {
         this._panel = new PanelMenu.Button(0.5, 'Клавиатура, окна и масштаб');
         this._panel.add_child(new St.Icon({
             icon_name: 'spacewar-keyboard-symbolic', style_class: 'spacewar-touch-indicator',
@@ -82,170 +151,60 @@ export default class SpacewarTouch extends Extension {
         });
         Main.panel.addToStatusArea('spacewar-touch', this._panel, 1, 'left');
         const actions = SystemActions.getDefault();
-        this._canLock = actions.canLockScreen;
         this._lock = new St.Button({
             style_class: 'panel-button spacewar-touch-lock', accessible_name: 'Заблокировать экран',
-            can_focus: true, reactive: true, track_hover: true, visible: this._canLock,
+            can_focus: true, reactive: true, track_hover: true,
             child: new St.Icon({icon_name: 'spacewar-lock-keyhole-symbolic'}),
         });
         this._lock.connect('clicked', () => {
             if (actions.canLockScreen)
                 actions.activateLockScreen();
         });
-        this._watch(actions, 'notify::can-lock-screen', () => {
-            this._canLock = actions.canLockScreen;
-            this._lock.visible = this._canLock;
-        });
         Main.panel._leftBox.add_child(this._lock);
-        this._updatePanel();
+        // Shown by _enableUser(): the lock screen must not offer them.
+        this._panel.container.hide();
+        this._lock.hide();
+    }
 
-        // Patch only the instance in the user session, never shell resources or GDM.
-        this._watch(Main.layoutManager.keyboardBox, 'child-added', () => this._queueAttach());
-        this._watch(Main.layoutManager.keyboardBox, 'child-removed', () => this._queueAttach());
-        this._watch(this._seat, 'device-added', () => this._once(() => this._deviceChanged()));
-        this._watch(this._seat, 'device-removed', () => this._once(() => this._deviceChanged()));
-        this._watch(Main.layoutManager, 'monitors-changed', () => this._updatePanel());
-        this._watch(global.display, 'notify::focus-window', () => {
-            this._manual = false;
-            this._clear();
-            this._removeHandle();
-        });
-        // Track the last physical input without consuming an event.
-        this._watch(global.stage, 'captured-event', (_stage, event) => {
-            const type = event.type();
-            if (type === Clutter.EventType.KEY_PRESS && !this._synthetic &&
-                this._physicalNodes.has(event.get_source_device()?.get_device_node())) {
-                this._manual = false;
-                this._clear();
-                Main.keyboard.close();
-            }
-            return Clutter.EVENT_PROPAGATE;
-        });
-        this._os.set_boolean(KBSETTING, true);
-        this._deviceChanged();
-        this._attach();
+    _disableUser() {
+        this._user = false;
+        for (const id of this._idle ?? [])
+            GLib.source_remove(id);
+        this._idle?.clear();
+        this._queued = false;
+        for (const [obj, id] of this._signals)
+            obj.disconnect(id);
+        this._signals = [];
+        this._detach();
+        this._removeHandle();
+        this._panel.menu.close();
+        this._panel.container.hide();
+        this._lock.hide();
+        Main.panel.remove_style_class_name('spacewar-phone');
+        Main.panel.remove_style_class_name('spacewar-macos-statusbar');
+        if (this._os.get_boolean(KBSETTING)) {
+            if (this._restore)
+                this._os.set_value(KBSETTING, this._restore);
+            else
+                this._os.reset(KBSETTING);
+        }
+        this._physicalNodes.clear();
+        this._restore = this._os = this._udev = this._seat = null;
     }
 
     _resetPanel() {
-        this._removePanelAllocator();
+        this._layoutKey = null;
         this._strut?.destroy();
-        this._strut = null;
-        if (!this._original) {
-            this._scale?.hide();
+        this._inset?.destroy();
+        this._strut = this._inset = null;
+        this._scale?.hide();
+        if (!this._original)
             return;
-        }
         const {clock, timeOnly, height} = this._original;
+        this._original = null;
         Main.panel.remove_style_class_name('spacewar-phone');
         clock.time_only = timeOnly;
-        if (height >= 0)
-            Main.panel.height = height;
-        this._original = null;
-        this._scale?.hide();
-    }
-
-    _removePanelAllocator() {
-        const hook = this._panelAllocator;
-        if (!hook)
-            return;
-        this._panelAllocator = null;
-        if (hook.prototype) {
-            if (hook.prototype.vfunc_allocate === hook.wrapper)
-                hook.prototype.vfunc_allocate = hook.original;
-            if (Object.prototype.hasOwnProperty.call(Main.panel, 'vfunc_allocate') &&
-                Main.panel.vfunc_allocate === hook.wrapper)
-                delete Main.panel.vfunc_allocate;
-        } else if (Main.panel.vfunc_allocate === hook.wrapper) {
-            Main.panel.vfunc_allocate = hook.original;
-        }
-        this._panelLayout = null;
-    }
-
-    _installPanelAllocator() {
-        const panel = Main.panel;
-        if (this._panelAllocator)
-            return;
-        // GNOME Shell registers Panel.vfunc_allocate on the GObject
-        // prototype. Hook that virtual function (not an instance property), so
-        // Clutter invokes the reservation on every allocation pass.
-        const prototype = Object.getPrototypeOf(panel);
-        const owner = this;
-        const protoOriginal = prototype?.vfunc_allocate;
-        const instanceOriginal = panel.vfunc_allocate;
-        const original = typeof protoOriginal === 'function' ? protoOriginal : instanceOriginal;
-        const wrapper = function (box, flags) {
-            const state = owner._panelLayout;
-            if (!state || !owner._active)
-                return original?.call(this, box, flags);
-            return owner._allocatePanelSafe(this, box, flags, original);
-        };
-        if (prototype && typeof protoOriginal === 'function') {
-            try {
-                prototype.vfunc_allocate = wrapper;
-                if (prototype.vfunc_allocate === wrapper) {
-                    this._panelAllocator = {original: protoOriginal, wrapper, prototype};
-                    return;
-                }
-            } catch (e) {
-                console.error('Spacewar Touch: panel allocator prototype hook failed', e);
-            }
-        }
-        // Older Shell builds may expose the virtual function only on the
-        // instance. Keep the fallback bounded and restore it on disable.
-        try {
-            panel.vfunc_allocate = wrapper;
-            if (panel.vfunc_allocate === wrapper) {
-                this._panelAllocator = {original: instanceOriginal, wrapper, prototype: null};
-                return;
-            }
-        } catch (e) {
-            console.error('Spacewar Touch: panel allocator instance hook failed', e);
-        }
-        console.error('Spacewar Touch: no supported Panel.vfunc_allocate hook; safe area disabled');
-    }
-    _allocatePanelSafe(panel, box, flags, fallback) {
-        const state = this._panelLayout;
-        if (!state?.gap || state.side !== 'top' || !panel._leftBox || !panel._centerBox || !panel._rightBox)
-            return fallback?.call(panel, box, flags);
-        panel.set_allocation(box, flags);
-        const width = box.x2 - box.x1;
-        const height = box.y2 - box.y1;
-        const rtl = panel.get_text_direction() === Clutter.TextDirection.RTL;
-        const leftActor = rtl ? panel._rightBox : panel._leftBox;
-        const rightActor = rtl ? panel._leftBox : panel._rightBox;
-        const [, leftNatural] = leftActor.get_preferred_width(-1);
-        const [, centerNatural] = panel._centerBox.get_preferred_width(-1);
-        const [, rightNatural] = rightActor.get_preferred_width(-1);
-
-        // The camera gap is centered in the physical panel, independently of
-        // the application title and indicator natural widths. The clock is
-        // right-aligned into the slot immediately left of the gap; indicators
-        // stay right-aligned in the slot immediately right of it.
-        const monitor = Main.layoutManager.findMonitorForActor(panel);
-        let centerOffset = 0;
-        if (monitor) {
-            const work = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
-            centerOffset = 2 * (work.x - monitor.x) + work.width - monitor.width;
-        }
-        const center = width / 2 + centerOffset / 2;
-        const gap = Math.max(1, Math.min(state.gap, width));
-        const gapStart = Math.max(0, Math.floor(center - gap / 2));
-        const gapEnd = Math.min(width, Math.ceil(center + gap / 2));
-        const leftLimit = Math.max(0, gapStart);
-        const rightLimit = Math.min(width, gapEnd);
-        const centerStart = Math.max(0, leftLimit - centerNatural);
-        const centerEnd = leftLimit;
-        const leftEnd = Math.min(leftLimit, leftNatural);
-        const rightStart = Math.max(rightLimit, width - rightNatural);
-
-        const alloc = (actor, x1, x2) => {
-            const child = new Clutter.ActorBox();
-            child.x1 = x1; child.x2 = Math.max(x1, x2);
-            child.y1 = 0; child.y2 = height;
-            actor.allocate(child, flags);
-        };
-        alloc(leftActor, 0, leftEnd);
-        alloc(panel._centerBox, centerStart, centerEnd);
-        alloc(rightActor, rightStart, width);
+        Main.panel.set_height(height);
     }
 
     _updatePanel() {
@@ -256,51 +215,59 @@ export default class SpacewarTouch extends Extension {
             null, null, Gio.DBusCallFlags.NONE, 4000, query, (bus, result) => {
                 if (query.is_cancelled())
                     return;
-                this._resetPanel();
                 try {
                     const layout = panelLayout(bus.call_finish(result).recursiveUnpack());
-                    if (layout && Main.layoutManager.primaryMonitor)
+                    if (!layout)
+                        this._resetPanel();
+                    else if (Main.layoutManager.primaryMonitor)
                         this._applyPanel(layout);
                 } catch (err) {
-                    this._resetPanel();
+                    // Keep the last known layout.
                     console.error('Spacewar Touch:', err);
                 }
             });
     }
 
-    _applyPanel({scale, scales, side, edge, inset, portrait}) {
+    // Changes values in place: the panel is never reset between two layouts.
+    _applyPanel(layout) {
+        const {scale, scales, side, edge, portrait} = layout;
+        const {width, height} = Main.layoutManager.primaryMonitor;
+        const key = JSON.stringify([layout, width, height]);
+        if (key === this._layoutKey)
+            return;
+        this._layoutKey = key;
+        this._layout = layout;
+
         const panel = Main.panel;
-        const rtl = panel.get_text_direction() === Clutter.TextDirection.RTL;
-        const right = side === 'right';
-        const box = right === rtl ? panel._leftBox : panel._rightBox;
         const clock = panel.statusArea.dateMenu._clock;
-        this._original = {
-            box, left: box.margin_left, right: box.margin_right, clock, timeOnly: clock.time_only,
+        this._original ??= {
+            clock, timeOnly: clock.time_only,
             height: panel.natural_height_set ? panel.natural_height : -1,
         };
-        panel.add_style_class_name('spacewar-phone');
-        clock.time_only = portrait || clock.time_only;
+        if (this._user)
+            panel.add_style_class_name('spacewar-phone');
+        clock.time_only = portrait || this._original.timeOnly;
+        // Level with the camera when it is above the panel. Items are centered.
+        panel.set_height(side === 'top' ? edge : this._original.height);
 
-        // Portrait uses Panel.vfunc_allocate itself to reserve a centered,
-        // immutable notch gap. No actor is reparented and no repair callback can
-        // race Open Bar/Blur My Shell. Other rotations retain the full edge
-        // reservation in Mutter's work area.
-        this._panelLayout = {side, gap: side === 'top' ? inset : 0};
-        this._installPanelAllocator();
+        this._inset ??= new St.Widget({style_class: 'spacewar-safe-inset', reactive: false});
+        this._placeInset();
 
-        const {width, height} = Main.layoutManager.primaryMonitor;
         const strut = {
-            top: {x: 0, y: 0, width, height: edge},
-            right: {x: width - edge, y: 0, width: edge, height},
-            bottom: {x: 0, y: height - edge, width, height: edge},
-            left: {x: 0, y: 0, width: edge, height},
+            top: [0, 0, width, edge],
+            right: [width - edge, 0, edge, height],
+            bottom: [0, height - edge, width, edge],
+            left: [0, 0, edge, height],
         }[side];
-        this._strut = new St.Widget({
-            x: strut.x, y: strut.y, width: strut.width, height: strut.height,
-        });
-        Main.layoutManager.addChrome(this._strut, {
-            affectsStruts: true, affectsInputRegion: false,
-        });
+        const created = !this._strut;
+        this._strut ??= new St.Widget();
+        this._strut.set_position(strut[0], strut[1]);
+        this._strut.set_size(strut[2], strut[3]);
+        if (created) {
+            Main.layoutManager.addChrome(this._strut, {
+                affectsStruts: true, affectsInputRegion: false,
+            });
+        }
 
         const percent = s => `${Math.round(s * 100)}%`;
         this._scale.label.text = `Масштаб окон  ${percent(scale)}`;
@@ -315,6 +282,26 @@ export default class SpacewarTouch extends Extension {
         }
         this._scale.visible = scales.length > 0;
     }
+
+    // A transparent actor keeps the panel items clear of the camera. The left box
+    // starts with it and the right box ends with it, in both text directions.
+    _placeInset() {
+        if (!this._inset)
+            return;
+        const {_leftBox: left, _rightBox: right} = Main.panel;
+        const rtl = Main.panel.get_text_direction() === Clutter.TextDirection.RTL;
+        const {width, box} = panelInset(this._layout, rtl);
+        const target = box === 'left' ? left : right;
+        this._inset.set_size(width, 1);
+        this._inset.visible = width > 0;
+        const parent = this._inset.get_parent();
+        if (parent !== target) {
+            parent?.remove_child(this._inset);
+            target.add_child(this._inset);
+        }
+        target.set_child_at_index(this._inset, box === 'left' ? 0 : target.get_n_children() - 1);
+    }
+
     _setScale(scale) {
         try {
             const proc = Gio.Subprocess.new(['/usr/bin/spacewar-panel', '--scale', String(scale)],
@@ -331,6 +318,10 @@ export default class SpacewarTouch extends Extension {
         } catch (err) {
             Main.notify('Масштаб не изменён', err.message);
         }
+    }
+
+    _watchSession(obj, signal, fn) {
+        this._sessionSignals.push([obj, obj.connect(signal, fn)]);
     }
 
     _watch(obj, signal, fn) {
@@ -642,30 +633,16 @@ export default class SpacewarTouch extends Extension {
         if (!this._active)
             return;
         this._active = false;
-        for (const id of this._idle ?? [])
-            GLib.source_remove(id);
-        this._idle?.clear();
-        this._queued = false;
-        for (const [obj, id] of this._signals)
+        for (const [obj, id] of this._sessionSignals)
             obj.disconnect(id);
-        this._signals = [];
-        this._detach();
-        this._removeHandle();
+        this._sessionSignals = [];
+        if (this._user)
+            this._disableUser();
         this._query?.cancel();
         this._query = null;
         this._resetPanel();
-        Main.panel.remove_style_class_name('spacewar-macos-statusbar');
         this._lock?.destroy();
-        this._lock = this._scale = null;
         this._panel?.destroy();
-        this._panel = null;
-        if (this._os.get_boolean(KBSETTING)) {
-            if (this._restore)
-                this._os.set_value(KBSETTING, this._restore);
-            else
-                this._os.reset(KBSETTING);
-        }
-        this._physicalNodes.clear();
-        this._restore = this._os = this._udev = this._seat = null;
+        this._lock = this._panel = this._scale = this._layout = null;
     }
 }

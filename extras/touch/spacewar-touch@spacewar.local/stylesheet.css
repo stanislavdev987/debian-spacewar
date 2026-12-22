@@ -51,6 +51,12 @@
     margin: 0;
 }
 
+/* Equal digit widths: the clock and the battery percentage must not shift. */
+#panel .clock,
+#panel .power-status StLabel {
+    font-feature-settings: "tnum";
+}
+
 #panel.spacewar-phone .panel-button {
     -minimum-hpadding: 2px;
     -natural-hpadding: 5px;
