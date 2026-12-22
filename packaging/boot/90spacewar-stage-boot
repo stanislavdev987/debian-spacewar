@@ -1,8 +1,8 @@
 # SPDX-License-Identifier: MIT
-# Re-arm the guarded R3 staging timer after a successful signed APT/dpkg run.
-# The path is absent before initial R3 enrollment, so normal Debian installs
-# and offline APT tests do nothing. No fastboot, adb or direct partition write
-# is invoked by this hook; ab.py owns the verified inactive-slot transaction.
-DPkg::Post-Invoke-Success {
-  "if test -e /var/lib/spacewar-r3/enable-ab && command -v systemctl >/dev/null 2>&1; then systemctl daemon-reload >/dev/null 2>&1 || :; systemctl try-restart spacewar-r3-stage.timer >/dev/null 2>&1 || systemctl try-start spacewar-r3-stage.timer >/dev/null 2>&1 || :; fi";
+# Re-arm the R3 staging timer after an APT/dpkg run on an enrolled system.
+# APT still holds its locks here, so only queue the service that waits for them.
+# APT has no DPkg::Post-Invoke-Success; this also runs after a failed dpkg run,
+# and check_packages() then refuses a half-configured system.
+DPkg::Post-Invoke {
+  "if test -e /var/lib/spacewar-r3/enable-ab && test -d /run/systemd/system; then systemctl start --no-block spacewar-auto-enable-ab.service || :; fi";
 };

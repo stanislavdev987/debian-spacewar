@@ -1,7 +1,8 @@
 # SPDX-License-Identifier: MIT
-# Enrol the guarded A/B updater after a successful signed APT transaction.
-# This package-owned filename deliberately does not use a conffile, so a
-# locally edited legacy 90spacewar-stage-boot cannot suppress enrollment.
-DPkg::Post-Invoke-Success {
-  "/usr/lib/spacewar/bootkit/spacewar-auto-enable-ab || :";
+# Enroll a confirmed R3 system in A/B updates after an APT/dpkg run.
+# This package-owned filename deliberately is not a conffile, so a locally
+# edited legacy 90spacewar-stage-boot cannot suppress enrollment. The unit has
+# the R3 conditions; a start queued by the 90 hook is merged with this one.
+DPkg::Post-Invoke {
+  "if test -d /run/systemd/system; then systemctl start --no-block spacewar-auto-enable-ab.service || :; fi";
 };

@@ -75,19 +75,19 @@ install -Dm644 "$repo/boot/recovery/recovery.sh" "$kit/recovery/recovery.sh"
 cc -Os -static -s -Wall -Werror -DAUTO_FSCK "$repo/boot/recovery/menu.c" -o "$kit/recovery/menu"
 install -m644 "$repo/boot/recovery/menu.c" "$doc/"
 install -m755 "$src/r3.py" "$src/ab.py" "$kit/"
-install -Dm755 "$src/spacewar-auto-enable-ab" "$kit/spacewar-auto-enable-ab"
-# APT reads Post-Invoke hooks before unpacking this DEB.  Run the same guarded
-# helper from postinst so this first upgrade cannot miss enrollment; the hook
-# remains authoritative for every later transaction.
+# APT reads Post-Invoke hooks before unpacking this DEB. The postinst queues the
+# same service so this first upgrade cannot miss enrollment; the hook covers
+# every later transaction.
 install -Dm755 "$src/spacewar-boot-manager.postinst" "$tree/DEBIAN/postinst"
-# Every successful signed APT transaction enrols an already confirmed R3
-# installation if it has not been enrolled yet, then re-arms the timer.
+# After every APT transaction the service waits for the APT locks, enrols an
+# already confirmed R3 installation once, and later only re-arms the timer.
 # The package-owned 91 hook intentionally is not a conffile: a locally edited
-# legacy 90 hook cannot disable automatic enrollment. The helper is idempotent,
-# root-only, and never invokes fastboot/adb or writes partitions itself.
+# legacy 90 hook cannot disable automatic enrollment. The service is idempotent
+# and never invokes fastboot/adb or writes partitions itself.
 install -Dm644 "$src/90spacewar-stage-boot" "$tree/etc/apt/apt.conf.d/90spacewar-stage-boot"
 echo /etc/apt/apt.conf.d/90spacewar-stage-boot > "$tree/DEBIAN/conffiles"
 install -Dm644 "$src/91spacewar-auto-enable-ab" "$tree/etc/apt/apt.conf.d/91spacewar-auto-enable-ab"
+install -Dm644 "$src/spacewar-auto-enable-ab.service" "$tree/usr/lib/systemd/system/spacewar-auto-enable-ab.service"
 install -Dm644 "$src/spacewar-r3-stage.service" "$tree/usr/lib/systemd/system/spacewar-r3-stage.service"
 install -Dm644 "$src/spacewar-r3-stage.timer" "$tree/usr/lib/systemd/system/spacewar-r3-stage.timer"
 mkdir -p "$tree/usr/lib/systemd/system/timers.target.wants"

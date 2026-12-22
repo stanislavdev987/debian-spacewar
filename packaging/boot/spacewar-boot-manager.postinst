@@ -1,17 +1,15 @@
 #!/bin/sh
 # SPDX-License-Identifier: MIT
-# APT parses Post-Invoke snippets before unpacking the current DEB.  Invoke the
-# same guarded helper once after this package is configured so the first
-# upgrade that installs 91spacewar-auto-enable-ab cannot miss enrollment.
+# APT reads its hooks before unpacking this DEB, so the run that first installs
+# 91spacewar-auto-enable-ab does not execute it. Queue the same service here; it
+# waits until APT releases the locks.
 set -u
 case "${1:-}" in
     configure)
-        # dpkg exports DPKG_ROOT for --root test installations; use it so an
-        # isolated fixture never probes or mutates the host root.
-        root=${DPKG_ROOT:-}
-        helper="$root/usr/lib/spacewar/bootkit/spacewar-auto-enable-ab"
-        if [ -x "$helper" ]; then
-            "$helper" || :
+        # dpkg exports DPKG_ROOT for --root installations: leave the host alone.
+        if [ -z "${DPKG_ROOT:-}" ] && [ -d /run/systemd/system ]; then
+            systemctl daemon-reload || :
+            systemctl start --no-block spacewar-auto-enable-ab.service || :
         fi
         ;;
 esac
