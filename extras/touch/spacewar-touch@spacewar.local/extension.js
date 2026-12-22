@@ -148,10 +148,15 @@ export default class SpacewarTouch extends Extension {
         if (!hook)
             return;
         this._panelAllocator = null;
-        if (Main.panel.vfunc_allocate === hook.wrapper)
+        if (hook.prototype) {
+            if (hook.prototype.vfunc_allocate === hook.wrapper)
+                hook.prototype.vfunc_allocate = hook.original;
+            if (Object.prototype.hasOwnProperty.call(Main.panel, 'vfunc_allocate') &&
+                Main.panel.vfunc_allocate === hook.wrapper)
+                delete Main.panel.vfunc_allocate;
+        } else if (Main.panel.vfunc_allocate === hook.wrapper) {
             Main.panel.vfunc_allocate = hook.original;
-        if (hook.prototype && hook.prototype.vfunc_allocate === hook.wrapper)
-            hook.prototype.vfunc_allocate = hook.original;
+        }
         this._panelLayout = null;
     }
 
