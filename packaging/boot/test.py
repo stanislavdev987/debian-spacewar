@@ -134,6 +134,9 @@ class Updates(unittest.TestCase):
                         postinst = Path(tmp) / 'postinst'
                         self.assertTrue(postinst.is_file() and os.access(postinst, os.X_OK))
                         self.assertIn('spacewar-auto-enable-ab', postinst.read_text())
+                        self.assertEqual((Path(tmp)/'conffiles').read_text().splitlines(),
+                                         ['/etc/apt/apt.conf.d/90spacewar-retain-kernels',
+                                          '/etc/apt/apt.conf.d/90spacewar-stage-boot'])
                     self.assertLessEqual({p.name for p in Path(tmp).iterdir()}, allowed)
         self.assertEqual((self.installed/'usr/lib/spacewar-initramfs/candidate').read_text().strip(),abi4)
         self.assertFalse((self.installed/'usr/lib/spacewar/bootkit/trial-r3.py').exists())
