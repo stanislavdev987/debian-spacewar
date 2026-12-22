@@ -48,7 +48,7 @@ def main():
             assert data["battery"][0]["power_now_calculated_uw"] == -4080000
             assert data["battery"][0]["power_now_consistent"] is True
             assert data["cpu"]["cpus"][0]["core_type"] == "Cortex-A55"
-            assert data["cpu"]["cpus"][2]["core_type"] == "Cortex-A78"
+            assert data["cpu"]["cpus"][4]["core_type"] == "Cortex-A78"
             assert data["cpu"]["topology"]["layout"] == "4+3+1"
             assert data["wifi"][0]["model"] == "Qualcomm FastConnect 6900 / WCN6750"
             assert data["nvmem"] == []
