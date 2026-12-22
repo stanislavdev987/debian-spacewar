@@ -16,6 +16,15 @@
 .spacewar-touch-key:active, .spacewar-touch-key:checked {
     background-color: #3584e4;
 }
+/* The cutout reservation is a transparent owned actor. Keep all theme
+ * background, opacity and corner-radius settings on the panel itself. */
+.spacewar-safe-inset {
+    background-color: transparent;
+    border: 0;
+    padding: 0;
+    margin: 0;
+}
+
 #panel.spacewar-phone .panel-button {
     -minimum-hpadding: 2px;
     -natural-hpadding: 5px;

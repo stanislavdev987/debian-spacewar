@@ -17,11 +17,28 @@ const KBSETTING = 'screen-keyboard-enabled';
 const KEYBOARD = Clutter.InputDeviceType.KEYBOARD_DEVICE;
 const TERMINAL = Clutter.InputContentPurpose.TERMINAL;
 
+function isSpacewarKernel() {
+    try {
+        const [, bytes] = Gio.File.new_for_path('/proc/device-tree/compatible').load_contents(null);
+        let text = '';
+        for (const byte of bytes)
+            text += String.fromCharCode(byte);
+        return /(?:^|\0)(?:qcom,sm7325|nothing,spacewar|spacewar)(?:\0|$)/.test(text);
+    } catch (e) {
+        return false;
+    }
+}
+
 export default class SpacewarTouch extends Extension {
     enable() {
         // GNOME 48 private OSK ABI: fail before changing the session if API is absent.
         if (!Meta.is_wayland_compositor() || !Main.keyboard ||
             !Main.layoutManager.keyboardBox || !Main.keyboard.open)
+            return;
+        // The extension is installed in every image, but only the A063 phone
+        // display owns this cutout. Do not touch the QEMU/desktop panel or
+        // block GNOME Shell's extension D-Bus service on non-phone systems.
+        if (!isSpacewarKernel())
             return;
         this._active = true;
         this._os = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.applications'});
@@ -35,8 +52,9 @@ export default class SpacewarTouch extends Extension {
         this._synthetic = false;
         this._overrideHardware = false;
         this._physicalNodes = new Set();
-        this._panelRepair = null;
-        this._panelRepairTimer = 0;
+        this._safeInset = null;
+        this._safeInsetParent = null;
+        this._panelApplying = false;
 
         this._panel = new PanelMenu.Button(0.5, 'Клавиатура, окна и масштаб');
         this._panel.add_child(new St.Icon({
@@ -91,12 +109,7 @@ export default class SpacewarTouch extends Extension {
             this._manual = false;
             this._clear();
             this._removeHandle();
-            this._schedulePanelRepair();
         });
-        this._watch(Main.overview, 'showing', () => this._repairPanel());
-        this._watch(Main.overview, 'hiding', () => this._repairPanel());
-        this._watch(Main.overview, 'shown', () => this._schedulePanelRepair());
-        this._watch(Main.overview, 'hidden', () => this._schedulePanelRepair());
         // Track the last physical input without consuming an event.
         this._watch(global.stage, 'captured-event', (_stage, event) => {
             const type = event.type();
@@ -114,64 +127,78 @@ export default class SpacewarTouch extends Extension {
     }
 
     _resetPanel() {
-        if (!this._original)
+        this._removeSafeInset();
+        this._strut?.destroy();
+        this._strut = null;
+        if (!this._original) {
+            this._scale?.hide();
             return;
+        }
         const {box, left, right, clock, timeOnly, height} = this._original;
         Main.panel.remove_style_class_name('spacewar-phone');
-        Main.panel.height = height;
-        box.margin_left = left;
-        box.margin_right = right;
+        if (box) {
+            box.margin_left = left;
+            box.margin_right = right;
+        }
         clock.time_only = timeOnly;
-        this._strut?.destroy();
-        this._strut = this._original = null;
-        this._scale.hide();
+        if (height >= 0)
+            Main.panel.height = height;
+        this._original = null;
+        this._scale?.hide();
     }
 
-    _schedulePanelRepair() {
-        if (!this._active || !this._panelRepair || this._panelRepairTimer)
+    _removeSafeInset() {
+        const actor = this._safeInset;
+        if (!actor)
             return;
-        this._panelRepairTimer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, 180, () => {
-            this._panelRepairTimer = 0;
-            this._repairPanel();
-            return GLib.SOURCE_REMOVE;
+        this._safeInset = null;
+        this._safeInsetParent = null;
+        // parent-set is the event-driven reapply hook. Suppress it while this
+        // instance is intentionally tearing down the owned actor.
+        const applying = this._panelApplying;
+        this._panelApplying = true;
+        try {
+            const parent = actor.get_parent();
+            if (parent)
+                parent.remove_child(actor);
+            actor.destroy();
+        } finally {
+            this._panelApplying = applying;
+        }
+    }
+
+    _installSafeInset(box, side, edge, inset) {
+        const width = side === 'top' ? inset : side === 'bottom' ? 0 : edge;
+        if (!box || width <= 0)
+            return;
+        const spacer = new St.Widget({
+            style_class: 'spacewar-safe-inset',
+            reactive: false, can_focus: false, x_expand: false, y_expand: false,
+        });
+        spacer.set_width(width);
+        spacer.set_height(1);
+        this._safeInset = spacer;
+        this._safeInsetParent = box;
+        this._panelApplying = true;
+        try {
+            if (side === 'right')
+                box.add_child(spacer);
+            else
+                box.insert_child_at_index(spacer, 0);
+        } finally {
+            this._panelApplying = false;
+        }
+        // Open Bar and other panel extensions may reparent status boxes. The
+        // actor owns its parent transition and reapplies only on that event;
+        // there is no timeout/periodic repair loop.
+        spacer.connect('parent-set', () => {
+            if (!this._active || this._panelApplying || spacer.get_parent() === box)
+                return;
+            this._updatePanel();
         });
     }
 
-    _repairPanel() {
-        const saved = this._panelRepair;
-        if (!saved || !this._active)
-            return;
-        const {box, left, right, height, edge, inset, side} = saved;
-        if (!box || box.get_parent() !== Main.panel)
-            return;
-        if (!Main.panel.has_style_class_name('spacewar-phone'))
-            Main.panel.add_style_class_name('spacewar-phone');
-        const panelHeight = side === 'top' ? Math.max(48, edge) : 48;
-        const targetLeft = left + (side === 'left' ? edge : inset || 0);
-        const targetRight = right + (side === 'right' ? edge : 0);
-        if (Main.panel.height !== panelHeight)
-            Main.panel.height = panelHeight;
-        if (box.margin_left !== targetLeft)
-            box.margin_left = targetLeft;
-        if (box.margin_right !== targetRight)
-            box.margin_right = targetRight;
-        if (this._panel?.container?.get_parent() !== box) {
-            const container = this._panel?.container;
-            if (container) {
-                const parent = container.get_parent();
-                parent?.remove_child(container);
-                box.insert_child_at_index(container, 1);
-            }
-        }
-        if (this._lock && this._lock.get_parent() !== Main.panel._leftBox)
-            Main.panel._leftBox.add_child(this._lock);
-        if (this._lock)
-            this._lock.visible = this._canLock;
-        this._scale?.show();
-    }
-
     _updatePanel() {
-        this._removeHandle();
         this._query?.cancel();
         const query = this._query = new Gio.Cancellable();
         const dest = 'org.gnome.Mutter.DisplayConfig';
@@ -201,26 +228,31 @@ export default class SpacewarTouch extends Extension {
             box, left: box.margin_left, right: box.margin_right, clock, timeOnly: clock.time_only,
             height: panel.natural_height_set ? panel.natural_height : -1,
         };
-        this._panelRepair = {
-            box, left: box.margin_left, right: box.margin_right,
-            height: this._original.height, edge, inset, side,
-        };
         panel.add_style_class_name('spacewar-phone');
         clock.time_only = portrait || clock.time_only;
-        panel.height = side === 'top' ? Math.max(48, edge) : 48;
-        if (right)
-            box.margin_right += edge;
-        else
-            box.margin_left += inset || (side === 'left' ? edge : 0);
-        if (side !== 'top') {
-            const {width, height} = Main.layoutManager.primaryMonitor;
-            const bottom = side === 'bottom';
-            this._strut = new St.Widget({
-                x: right ? width - edge : 0, y: bottom ? height - edge : 0,
-                width: bottom ? width : edge, height: bottom ? edge : height,
-            });
-            Main.layoutManager.addChrome(this._strut, {affectsStruts: true, affectsInputRegion: false});
-        }
+
+        // Reserve the cutout in the panel's own box. Unlike margins this is
+        // an owned actor, so themes, Open Bar and Blur My Shell cannot silently
+        // overwrite the reservation.
+        this._installSafeInset(box, side, edge, inset);
+
+        // Reserve the physical edge in Mutter's work area for every rotation.
+        // The panel keeps its themed height; the strut is the permanent layout
+        // reservation and is not repaired by a timer.
+        const {width, height} = Main.layoutManager.primaryMonitor;
+        const strut = {
+            top: {x: 0, y: 0, width, height: edge},
+            right: {x: width - edge, y: 0, width: edge, height},
+            bottom: {x: 0, y: height - edge, width, height: edge},
+            left: {x: 0, y: 0, width: edge, height},
+        }[side];
+        this._strut = new St.Widget({
+            x: strut.x, y: strut.y, width: strut.width, height: strut.height,
+        });
+        Main.layoutManager.addChrome(this._strut, {
+            affectsStruts: true, affectsInputRegion: false,
+        });
+
         const percent = s => `${Math.round(s * 100)}%`;
         this._scale.label.text = `Масштаб окон  ${percent(scale)}`;
         this._scale.menu.removeAll();
@@ -233,9 +265,7 @@ export default class SpacewarTouch extends Extension {
                 row.setOrnament(PopupMenu.Ornament.CHECK);
         }
         this._scale.visible = scales.length > 0;
-        this._repairPanel();
     }
-
     _setScale(scale) {
         try {
             const proc = Gio.Subprocess.new(['/usr/bin/spacewar-panel', '--scale', String(scale)],
@@ -574,11 +604,6 @@ export default class SpacewarTouch extends Extension {
         this._removeHandle();
         this._query?.cancel();
         this._query = null;
-        if (this._panelRepairTimer) {
-            GLib.source_remove(this._panelRepairTimer);
-            this._panelRepairTimer = 0;
-        }
-        this._panelRepair = null;
         this._resetPanel();
         this._lock?.destroy();
         this._lock = this._scale = null;

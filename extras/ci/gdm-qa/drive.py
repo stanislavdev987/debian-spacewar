@@ -97,7 +97,10 @@ try:
             assert "SPACEWAR_QA_BASELINE_STAGE_OK" in serial()
             assert "SPACEWAR_QA_GNOME_NATIVE_DEFAULTS_OK" in serial()
             assert "SPACEWAR_QA_PACKAGEKIT_GNOME_SOFTWARE_OK" in serial()
-            assert "SPACEWAR_QA_TOUCH_ENABLE_DISABLE_OK" in serial()
+            # The login marker is emitted before extension probing. Wait for the
+            # independent touch-extension result with a bounded timeout.
+            wait("Spacewar Touch extension enable/disable",
+                 lambda: "SPACEWAR_QA_TOUCH_ENABLE_DISABLE_OK" in serial(), 70)
             print("SPACEWAR_QA_GNOME_PAM_AND_WAYLAND_OK", flush=True)
             for retry in range(8):
                 rendered = image("session.ppm")
