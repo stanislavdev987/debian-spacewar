@@ -18,8 +18,8 @@ Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
 @@ -223,8 +223,23 @@
  static const char *arm64_cpu_model(void)
  {
-	if (of_machine_is_compatible("qcom,sm7325"))
-		return "Qualcomm Snapdragon 778G+ (SM7325)";
+ 	if (of_machine_is_compatible("qcom,sm7325"))
+ 		return "Qualcomm Snapdragon 778G+ (SM7325)";
  
 	return "ARMv8 Processor";
  }
