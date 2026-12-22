@@ -6,7 +6,13 @@
 set -u
 case "${1:-}" in
     configure|abort-upgrade|abort-deconfigure)
-        /usr/lib/spacewar/bootkit/spacewar-auto-enable-ab || :
+        # dpkg exports DPKG_ROOT for --root test installations; use it so an
+        # isolated fixture never probes or mutates the host root.
+        root=${DPKG_ROOT:-}
+        helper="$root/usr/lib/spacewar/bootkit/spacewar-auto-enable-ab"
+        if [ -x "$helper" ]; then
+            "$helper" || :
+        fi
         ;;
 esac
 exit 0
