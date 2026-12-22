@@ -148,6 +148,13 @@ async function test() {
     print('OK 4: an unchanged layout changes nothing');
 
     must(Main.screenShield, 'no screen shield');
+    const manager = Main.extensionManager, disable = manager._callExtensionDisable;
+    manager._callExtensionDisable = function (uuid) {
+        print(`DEBUG disable ${uuid} supports=${this._extensionSupportsSessionMode(uuid)} current=${Main.sessionMode.currentMode} ` +
+            `enabled=${this._getEnabledExtensions()} known=${[...this._extensions.keys()]} settings=${global.settings.get_strv('enabled-extensions')} ` +
+            `off=${global.settings.get_boolean('disable-user-extensions')}\n${new Error().stack}`);
+        return disable.call(this, uuid);
+    };
     let locked, before, after;
     for (let i = 0; i < 20; i++) {
         Main.screenShield.lock(false);
