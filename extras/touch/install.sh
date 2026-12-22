@@ -36,6 +36,8 @@ install -Dm644 "$uuid/icons/spacewar-lock-keyhole-symbolic.svg" \
     "$root/usr/share/icons/hicolor/scalable/symbolic/spacewar-lock-keyhole-symbolic.svg"
 install -Dm755 spacewar-touch-run "$root/usr/bin/spacewar-touch-run"
 install -Dm644 touch-check.html "$root/usr/share/doc/spacewar-touch/touch-check.html"
+# Keep the installed operator documentation in sync with the extension package.
+install -Dm644 README.md "$root/usr/share/doc/spacewar-touch/README.md"
 install -Dm644 "$uuid/icons/Lucide-ISC.txt" \
     "$root/usr/share/doc/spacewar-touch/Licenses/Lucide-ISC.txt"
 install -Dm644 "$uuid/icons/README.md" \
