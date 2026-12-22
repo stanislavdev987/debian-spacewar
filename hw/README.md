@@ -113,6 +113,17 @@ QRTR доступен только в init_net. Для 81voltd переопре�
 не меняется. `SPACEWAR_SIM=off` отключает обе операции. Использованы
 [QMI DSD v1](https://github.com/os-vector/wire-os/blob/master/qmi/services/data_system_determination_v01.h)
 GET_CURRENT_DDS и SWITCH_DDS. Номер подписки отличается от номера лотка.
+**Замена SIM на ходу.** Если ModemManager перешёл в `failed`, служба
+`spacewar-sim-hotswap` раз в 15 секунд читает состояние карт. Когда карта ровно
+одна, Primary GW нет и два чтения совпали, она один раз останавливает
+ModemManager, перезапускает `spacewar-uim` и снова запускает ModemManager.
+Следующая попытка возможна, только если оба лотка побывали пустыми или модем
+после прошлой попытки проработал 10 минут. При любом незавершённом звонке, двух
+картах и `SPACEWAR_SIM=off` служба ничего не делает. После загрузки она ждёт
+исправного модема или пустых лотков, потому что `spacewar-uim` уже сделал свою
+попытку. Причину показывает `journalctl -u spacewar-sim-hotswap`.
+На телефоне автоматическое восстановление ещё не проверено.
+
 Для Bluetooth системная служба передаёт ввод btmgmt через канал, поскольку
 BlueZ 5.82 зависал с /dev/null. После установки адреса проверяется ответ MGMT.
 - **Стабильность.** По [отчёту woodyst](https://github.com/woodyst/spacewar-pmos/blob/9664b0634f0cffa07f0f85ca7e91d5fe3941ef6d/docs/stability.es.md) есть разные причины зависаний. Для `1d84000.ufshc` udev отключает масштабирование частоты UFS при наличии `clkscale_enable`; у `1e40000.ipa` выставляется `power/control=on`, чтобы не уходить в runtime autosuspend. Второе решение консервативное, способно увеличить расход батареи и не устраняет риск системного suspend. Это не исправление зависшей GMU. Для [потери модема](https://github.com/woodyst/spacewar-pmos/blob/9664b0634f0cffa07f0f85ca7e91d5fe3941ef6d/docs/wifi-modem.es.md) при живом remoteproc сначала проверить mmcli; только при отсутствии активного соединения допустим ручной `sudo systemctl restart ModemManager`. Нет автоматического сброса радиомодуля, правки EFS или принудительной перезагрузки при каждом сбое.

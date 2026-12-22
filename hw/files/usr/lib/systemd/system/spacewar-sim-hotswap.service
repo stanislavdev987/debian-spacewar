@@ -1,0 +1,19 @@
+[Unit]
+Description=Восстановление модема после замены SIM на Nothing Phone (1)
+ConditionFirmware=device-tree-compatible(nothing,spacewar)
+ConditionPathExists=/usr/lib/firmware/qcom/sm7325/nothing/spacewar/modem.mbn
+After=dbus.service ModemManager.service
+
+[Service]
+ExecStart=/usr/lib/spacewar/sim-hotswap
+EnvironmentFile=-/etc/default/spacewar-sim
+Restart=on-failure
+RestartSec=30
+NoNewPrivileges=yes
+ProtectHome=yes
+ProtectSystem=strict
+PrivateTmp=yes
+RestrictAddressFamilies=AF_UNIX AF_QIPCRTR
+
+[Install]
+WantedBy=multi-user.target
