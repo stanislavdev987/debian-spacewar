@@ -76,6 +76,10 @@ cc -Os -static -s -Wall -Werror -DAUTO_FSCK "$repo/boot/recovery/menu.c" -o "$ki
 install -m644 "$repo/boot/recovery/menu.c" "$doc/"
 install -m755 "$src/r3.py" "$src/ab.py" "$kit/"
 install -Dm755 "$src/spacewar-auto-enable-ab" "$kit/spacewar-auto-enable-ab"
+# APT reads Post-Invoke hooks before unpacking this DEB.  Run the same guarded
+# helper from postinst so this first upgrade cannot miss enrollment; the hook
+# remains authoritative for every later transaction.
+install -Dm755 "$src/spacewar-boot-manager.postinst" "$tree/DEBIAN/postinst"
 # Every successful signed APT transaction enrols an already confirmed R3
 # installation if it has not been enrolled yet, then re-arms the timer.
 # The package-owned 91 hook intentionally is not a conffile: a locally edited
