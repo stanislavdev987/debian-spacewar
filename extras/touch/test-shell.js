@@ -153,7 +153,10 @@ async function test() {
         Main.screenShield.lock(false);
         await until('lock', () => Main.sessionMode.isLocked);
         await sleep(150);
-        must(Main.extensionManager.lookup(UUID).stateObj === ext && ext._active, 'the extension was reloaded');
+        const info = Main.extensionManager.lookup(UUID);
+        must(info.stateObj === ext && ext._active, `lock ${i + 1}: the extension was reloaded: state ${info.state}, ` +
+            `same ${info.stateObj === ext}, active ${ext._active}, modes ${info.sessionModes}, ` +
+            `mode ${Main.sessionMode.currentMode}, error ${info.error}`);
         must(ext._strut === strut && ext._inset === inset, 'the lock rebuilt the panel');
         must(!ext._panel.container.visible && !ext._lock.visible && !ext._panel.menu.isOpen, 'buttons on the lock screen');
         must(ext._signals.length === 0 && !ext._actor && !ext._handle, 'user hooks on the lock screen');
