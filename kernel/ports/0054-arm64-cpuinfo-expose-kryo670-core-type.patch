@@ -15,7 +15,7 @@ Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
 
 --- a/arch/arm64/kernel/cpuinfo.c
 +++ b/arch/arm64/kernel/cpuinfo.c
-@@ -223,8 +223,23 @@
+@@ -223,10 +223,25 @@
  static const char *arm64_cpu_model(void)
  {
 	if (of_machine_is_compatible("qcom,sm7325"))
