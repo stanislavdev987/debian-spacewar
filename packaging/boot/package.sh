@@ -75,12 +75,15 @@ install -Dm644 "$repo/boot/recovery/recovery.sh" "$kit/recovery/recovery.sh"
 cc -Os -static -s -Wall -Werror -DAUTO_FSCK "$repo/boot/recovery/menu.c" -o "$kit/recovery/menu"
 install -m644 "$repo/boot/recovery/menu.c" "$doc/"
 install -m755 "$src/r3.py" "$src/ab.py" "$kit/"
-# Once the owner has enrolled R3 A/B, every signed APT kernel/DT/initramfs
-# upgrade re-arms the staging timer through an APT Post-Invoke hook. The hook
-# never invokes fastboot/adb or writes a partition from dpkg itself; ab.py
-# performs the guarded inactive-slot transaction after the dpkg lock is released.
+install -Dm755 "$src/spacewar-auto-enable-ab" "$kit/spacewar-auto-enable-ab"
+# Every successful signed APT transaction enrols an already confirmed R3
+# installation if it has not been enrolled yet, then re-arms the timer.
+# The package-owned 91 hook intentionally is not a conffile: a locally edited
+# legacy 90 hook cannot disable automatic enrollment. The helper is idempotent,
+# root-only, and never invokes fastboot/adb or writes partitions itself.
 install -Dm644 "$src/90spacewar-stage-boot" "$tree/etc/apt/apt.conf.d/90spacewar-stage-boot"
 echo /etc/apt/apt.conf.d/90spacewar-stage-boot > "$tree/DEBIAN/conffiles"
+install -Dm644 "$src/91spacewar-auto-enable-ab" "$tree/etc/apt/apt.conf.d/91spacewar-auto-enable-ab"
 install -Dm644 "$src/spacewar-r3-stage.service" "$tree/usr/lib/systemd/system/spacewar-r3-stage.service"
 install -Dm644 "$src/spacewar-r3-stage.timer" "$tree/usr/lib/systemd/system/spacewar-r3-stage.timer"
 mkdir -p "$tree/usr/lib/systemd/system/timers.target.wants"

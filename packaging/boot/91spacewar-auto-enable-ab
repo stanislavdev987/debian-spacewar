@@ -1,0 +1,7 @@
+# SPDX-License-Identifier: MIT
+# Enrol the guarded A/B updater after a successful signed APT transaction.
+# This package-owned filename deliberately does not use a conffile, so a
+# locally edited legacy 90spacewar-stage-boot cannot suppress enrollment.
+DPkg::Post-Invoke-Success {
+  "/usr/lib/spacewar/bootkit/spacewar-auto-enable-ab || :";
+};

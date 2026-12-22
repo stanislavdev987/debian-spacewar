@@ -131,6 +131,12 @@ class Updates(unittest.TestCase):
                     self.assertLessEqual({p.name for p in Path(tmp).iterdir()}, {'control','conffiles'})
         self.assertEqual((self.installed/'usr/lib/spacewar-initramfs/candidate').read_text().strip(),abi4)
         self.assertFalse((self.installed/'usr/lib/spacewar/bootkit/trial-r3.py').exists())
+        helper = self.installed/'usr/lib/spacewar/bootkit/spacewar-auto-enable-ab'
+        hook = self.installed/'etc/apt/apt.conf.d/91spacewar-auto-enable-ab'
+        self.assertTrue(helper.is_file() and os.access(helper, os.X_OK))
+        self.assertIn('spacewar-boot enable-ab', helper.read_text())
+        self.assertIn('spacewar-auto-enable-ab', hook.read_text())
+        subprocess.run(['bash', '-n', str(helper)], check=True)
         self.a.verify()
         self.b.verify()
         with tempfile.TemporaryDirectory() as tmp:

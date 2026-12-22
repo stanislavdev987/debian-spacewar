@@ -53,9 +53,8 @@ export default class SpacewarTouch extends Extension {
         this._synthetic = false;
         this._overrideHardware = false;
         this._physicalNodes = new Set();
-        this._safeInset = null;
-        this._safeInsetParent = null;
-        this._panelApplying = false;
+        this._panelLayout = null;
+        this._panelAllocator = null;
 
         this._panel = new PanelMenu.Button(0.5, 'Клавиатура, окна и масштаб');
         this._panel.add_child(new St.Icon({
@@ -128,19 +127,15 @@ export default class SpacewarTouch extends Extension {
     }
 
     _resetPanel() {
-        this._removeSafeInset();
+        this._removePanelAllocator();
         this._strut?.destroy();
         this._strut = null;
         if (!this._original) {
             this._scale?.hide();
             return;
         }
-        const {box, left, right, clock, timeOnly, height} = this._original;
+        const {clock, timeOnly, height} = this._original;
         Main.panel.remove_style_class_name('spacewar-phone');
-        if (box) {
-            box.margin_left = left;
-            box.margin_right = right;
-        }
         clock.time_only = timeOnly;
         if (height >= 0)
             Main.panel.height = height;
@@ -148,55 +143,109 @@ export default class SpacewarTouch extends Extension {
         this._scale?.hide();
     }
 
-    _removeSafeInset() {
-        const actor = this._safeInset;
-        if (!actor)
+    _removePanelAllocator() {
+        const hook = this._panelAllocator;
+        if (!hook)
             return;
-        this._safeInset = null;
-        this._safeInsetParent = null;
-        // parent-set is the event-driven reapply hook. Suppress it while this
-        // instance is intentionally tearing down the owned actor.
-        const applying = this._panelApplying;
-        this._panelApplying = true;
-        try {
-            const parent = actor.get_parent();
-            if (parent)
-                parent.remove_child(actor);
-            actor.destroy();
-        } finally {
-            this._panelApplying = applying;
+        this._panelAllocator = null;
+        if (hook.prototype) {
+            if (hook.prototype.vfunc_allocate === hook.wrapper)
+                hook.prototype.vfunc_allocate = hook.original;
+            if (Object.prototype.hasOwnProperty.call(Main.panel, 'vfunc_allocate') &&
+                Main.panel.vfunc_allocate === hook.wrapper)
+                delete Main.panel.vfunc_allocate;
+        } else if (Main.panel.vfunc_allocate === hook.wrapper) {
+            Main.panel.vfunc_allocate = hook.original;
         }
+        this._panelLayout = null;
     }
 
-    _installSafeInset(box, side, edge, inset) {
-        const width = side === 'top' ? inset : side === 'bottom' ? 0 : edge;
-        if (!box || width <= 0)
+    _installPanelAllocator() {
+        const panel = Main.panel;
+        if (this._panelAllocator)
             return;
-        const spacer = new St.Widget({
-            style_class: 'spacewar-safe-inset',
-            reactive: false, can_focus: false, x_expand: false, y_expand: false,
-        });
-        spacer.set_width(width);
-        spacer.set_height(1);
-        this._safeInset = spacer;
-        this._safeInsetParent = box;
-        this._panelApplying = true;
-        try {
-            if (side === 'right')
-                box.add_child(spacer);
-            else
-                box.insert_child_at_index(spacer, 0);
-        } finally {
-            this._panelApplying = false;
+        // GNOME Shell registers Panel.vfunc_allocate on the GObject
+        // prototype. Hook that virtual function (not an instance property), so
+        // Clutter invokes the reservation on every allocation pass.
+        const prototype = Object.getPrototypeOf(panel);
+        const owner = this;
+        const protoOriginal = prototype?.vfunc_allocate;
+        const instanceOriginal = panel.vfunc_allocate;
+        const original = typeof protoOriginal === 'function' ? protoOriginal : instanceOriginal;
+        const wrapper = function (box, flags) {
+            const state = owner._panelLayout;
+            if (!state || !owner._active)
+                return original?.call(this, box, flags);
+            return owner._allocatePanelSafe(this, box, flags, original);
+        };
+        if (prototype && typeof protoOriginal === 'function') {
+            try {
+                prototype.vfunc_allocate = wrapper;
+                if (prototype.vfunc_allocate === wrapper) {
+                    this._panelAllocator = {original: protoOriginal, wrapper, prototype};
+                    return;
+                }
+            } catch (e) {
+                console.error('Spacewar Touch: panel allocator prototype hook failed', e);
+            }
         }
-        // Open Bar and other panel extensions may reparent status boxes. The
-        // actor owns its parent transition and reapplies only on that event;
-        // there is no timeout/periodic repair loop.
-        spacer.connect('parent-set', () => {
-            if (!this._active || this._panelApplying || spacer.get_parent() === box)
+        // Older Shell builds may expose the virtual function only on the
+        // instance. Keep the fallback bounded and restore it on disable.
+        try {
+            panel.vfunc_allocate = wrapper;
+            if (panel.vfunc_allocate === wrapper) {
+                this._panelAllocator = {original: instanceOriginal, wrapper, prototype: null};
                 return;
-            this._updatePanel();
-        });
+            }
+        } catch (e) {
+            console.error('Spacewar Touch: panel allocator instance hook failed', e);
+        }
+        console.error('Spacewar Touch: no supported Panel.vfunc_allocate hook; safe area disabled');
+    }
+    _allocatePanelSafe(panel, box, flags, fallback) {
+        const state = this._panelLayout;
+        if (!state?.gap || state.side !== 'top' || !panel._leftBox || !panel._centerBox || !panel._rightBox)
+            return fallback?.call(panel, box, flags);
+        panel.set_allocation(box, flags);
+        const width = box.x2 - box.x1;
+        const height = box.y2 - box.y1;
+        const rtl = panel.get_text_direction() === Clutter.TextDirection.RTL;
+        const leftActor = rtl ? panel._rightBox : panel._leftBox;
+        const rightActor = rtl ? panel._leftBox : panel._rightBox;
+        const [, leftNatural] = leftActor.get_preferred_width(-1);
+        const [, centerNatural] = panel._centerBox.get_preferred_width(-1);
+        const [, rightNatural] = rightActor.get_preferred_width(-1);
+
+        // The camera gap is centered in the physical panel, independently of
+        // the application title and indicator natural widths. The clock is
+        // right-aligned into the slot immediately left of the gap; indicators
+        // stay right-aligned in the slot immediately right of it.
+        const monitor = Main.layoutManager.findMonitorForActor(panel);
+        let centerOffset = 0;
+        if (monitor) {
+            const work = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
+            centerOffset = 2 * (work.x - monitor.x) + work.width - monitor.width;
+        }
+        const center = width / 2 + centerOffset / 2;
+        const gap = Math.max(1, Math.min(state.gap, width));
+        const gapStart = Math.max(0, Math.floor(center - gap / 2));
+        const gapEnd = Math.min(width, Math.ceil(center + gap / 2));
+        const leftLimit = Math.max(0, gapStart);
+        const rightLimit = Math.min(width, gapEnd);
+        const centerStart = Math.max(0, leftLimit - centerNatural);
+        const centerEnd = leftLimit;
+        const leftEnd = Math.min(leftLimit, leftNatural);
+        const rightStart = Math.max(rightLimit, width - rightNatural);
+
+        const alloc = (actor, x1, x2) => {
+            const child = new Clutter.ActorBox();
+            child.x1 = x1; child.x2 = Math.max(x1, x2);
+            child.y1 = 0; child.y2 = height;
+            actor.allocate(child, flags);
+        };
+        alloc(leftActor, 0, leftEnd);
+        alloc(panel._centerBox, centerStart, centerEnd);
+        alloc(rightActor, rightStart, width);
     }
 
     _updatePanel() {
@@ -232,14 +281,13 @@ export default class SpacewarTouch extends Extension {
         panel.add_style_class_name('spacewar-phone');
         clock.time_only = portrait || clock.time_only;
 
-        // Reserve the cutout in the panel's own box. Unlike margins this is
-        // an owned actor, so themes, Open Bar and Blur My Shell cannot silently
-        // overwrite the reservation.
-        this._installSafeInset(box, side, edge, inset);
+        // Portrait uses Panel.vfunc_allocate itself to reserve a centered,
+        // immutable notch gap. No actor is reparented and no repair callback can
+        // race Open Bar/Blur My Shell. Other rotations retain the full edge
+        // reservation in Mutter's work area.
+        this._panelLayout = {side, gap: side === 'top' ? inset : 0};
+        this._installPanelAllocator();
 
-        // Reserve the physical edge in Mutter's work area for every rotation.
-        // The panel keeps its themed height; the strut is the permanent layout
-        // reservation and is not repaired by a timer.
         const {width, height} = Main.layoutManager.primaryMonitor;
         const strut = {
             top: {x: 0, y: 0, width, height: edge},
