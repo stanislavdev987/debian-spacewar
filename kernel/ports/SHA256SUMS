@@ -49,4 +49,4 @@ ba2e005fdeeef9670220ed7317b1c3eed34db4b3db8aa55daf533efcbcae8e09  0064-spacewar-
 f5f848b8ea20c06f034edd11d0f89f03aab6541ed400e151ee407203c69ea2ce  0065-arm64-dts-qcom-kodiak-adsp-heap-no-map.patch
 ffb548410f412780bb1c209d050524b173293a205847ffbde403195f45fded11  0066-arm64-dts-qcom-spacewar-wcn6750-calibration-variant.patch
 76c9153f3f502f8e95ac59968c93d5d7085e8ed51e30d3310d3d329d258adecb  0053-arm64-cpuinfo-expose-model-name-for-spacewar.patch
-2c179a51846100e3854bc73df4aeb711e9280c27732be22c3d5e1fcafc0ad329  0054-arm64-cpuinfo-expose-kryo670-core-type.patch
+e2916aece5b345414950b49ebe4a99774a95ece9d83c45031caa64465d7b88da  0054-arm64-cpuinfo-expose-kryo670-core-type.patch
