@@ -1,0 +1,23 @@
+#!/bin/sh
+# SPDX-License-Identifier: MIT
+# Run only from APT's root-owned post-invoke hook. Enrollment is idempotent:
+# it creates the enable-ab marker exactly once; later transactions only re-arm
+# the already enrolled timer. No fastboot, adb, partition or user-data writes
+# are performed by this helper.
+set -u
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin LC_ALL=C
+[ "$(id -u)" -eq 0 ] || exit 0
+[ -x /usr/sbin/spacewar-boot ] || exit 0
+[ -e /var/lib/spacewar-r3/confirmed ] || exit 0
+state=/var/lib/spacewar-r3
+log=/var/log/spacewar-boot.log
+if [ ! -e "$state/enable-ab" ]; then
+    /usr/sbin/spacewar-boot enable-ab >>"$log" 2>&1 || {
+        printf '%s\n' 'A/B enrollment deferred: boot confirmation or signed bundle is not ready.' >>"$log"
+        exit 0
+    }
+else
+    /usr/bin/systemctl daemon-reload >/dev/null 2>&1 || :
+    /usr/bin/systemctl try-start spacewar-r3-stage.timer >/dev/null 2>&1 || :
+fi
+exit 0
