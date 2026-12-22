@@ -13,7 +13,8 @@ Signed-off-by: Debian-Spacewar maintainers <spacewar@localhost>
 --- a/arch/arm64/kernel/cpuinfo.c
 +++ b/arch/arm64/kernel/cpuinfo.c
 @@ -222,11 +222,18 @@
- static const char *arm64_cpu_model(void)
+-static const char *arm64_cpu_model(void)
++static const char *arm64_cpu_model(u32 midr)
  {
 -	if (of_machine_is_compatible("qcom,sm7325"))
 -		return "Qualcomm Snapdragon 778G+ (SM7325)";
