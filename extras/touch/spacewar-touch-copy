@@ -1,0 +1,51 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Предупредить, если старая копия расширения пользователя перекрывает системную. Ничего не удаляет."""
+import json
+import os
+from pathlib import Path
+import sys
+
+UUID = 'spacewar-touch@spacewar.local'
+SYSTEM = Path('/usr/share/gnome-shell/extensions')/UUID
+
+
+def version(path):
+    try:
+        value = json.loads((path/'metadata.json').read_text(encoding='utf-8')).get('version', 0)
+        return value if isinstance(value, (int, float)) else 0
+    except (OSError, ValueError, AttributeError):
+        return None
+
+
+def check(user, system=SYSTEM):
+    """Текст предупреждения или None. GNOME Shell берёт копию пользователя первой."""
+    if not user.is_dir():
+        return None
+    old, new = version(user) or 0, version(system)
+    if new is None or old >= new:
+        return None
+    return (f'GNOME загружает старую копию расширения, версия {old}. Системная версия {new} не работает.\n'
+            f'Старая копия: {user}\nУдалите или переместите эту папку и войдите в сеанс заново.')
+
+
+def main():
+    data = Path(os.environ.get('XDG_DATA_HOME') or Path.home()/'.local/share')
+    message = check(data/'gnome-shell/extensions'/UUID)
+    if not message:
+        return 0
+    print(message, file=sys.stderr)
+    from gi.repository import Gio, GLib
+    try:
+        Gio.bus_get_sync(Gio.BusType.SESSION, None).call_sync(
+            'org.freedesktop.Notifications', '/org/freedesktop/Notifications', 'org.freedesktop.Notifications', 'Notify',
+            GLib.Variant('(susssasa{sv}i)', ('Spacewar', 0, 'dialog-warning-symbolic', 'Spacewar Touch: старая копия', message, [],
+                                             {'urgency': GLib.Variant('y', 2)}, 0)),
+            None, Gio.DBusCallFlags.NONE, 10000, None)
+    except GLib.Error as error:
+        print('Уведомление не показано:', error.message, file=sys.stderr)
+    return 1
+
+
+if __name__ == '__main__':
+    sys.exit(main())

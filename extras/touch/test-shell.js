@@ -4,12 +4,17 @@
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
+import Meta from 'gi://Meta';
+import Shell from 'gi://Shell';
+import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {sleep} from 'resource:///org/gnome/shell/ui/scripting.js';
+import {createTestWindow, destroyTestWindows, disableHelperAutoExit, sleep, waitTestWindows} from 'resource:///org/gnome/shell/ui/scripting.js';
 
 const UUID = 'spacewar-touch@spacewar.local';
 const DEST = 'org.gnome.Mutter.DisplayConfig';
 const PATH = '/org/gnome/Mutter/DisplayConfig';
+// For a slow machine: longer waits and slower animations, so that enough frames are painted.
+const PATIENCE = Number(GLib.getenv('SPACEWAR_PATIENCE') ?? 1);
 const CAMERA = {right: 187.83, bottom: 135.65, y: 68.5};
 const {_leftBox: left, _centerBox: center, _rightBox: right} = Main.panel;
 
@@ -18,13 +23,13 @@ function must(ok, message) {
         throw new Error(message);
 }
 
-async function until(what, ready) {
-    for (let i = 0; i < 100; i++) {
+async function until(what, ready, state = () => '') {
+    for (let i = 0; i < 100 * PATIENCE; i++) {
         if (ready())
             return;
         await sleep(100);
     }
-    throw new Error(`timeout: ${what}`);
+    throw new Error(`timeout: ${what} ${state()}`);
 }
 
 function call(method, args) {
@@ -101,6 +106,8 @@ async function test() {
     const ext = Main.extensionManager.lookup(UUID).stateObj;
     await sleep(500);
     const {_strut: strut, _inset: inset} = ext;
+    const activities = Main.panel.statusArea.activities.container;
+    must(!activities.visible && ext._recent.width === 44, 'Activities was not replaced');
 
     const reference = {};
     for (const wanted of [1.5, 1.74, 2]) {
@@ -159,7 +166,9 @@ async function test() {
             `same ${info.stateObj === ext}, active ${ext._active}, modes ${info.sessionModes}, ` +
             `mode ${Main.sessionMode.currentMode}, error ${info.error}`);
         must(ext._strut === strut && ext._inset === inset, 'the lock rebuilt the panel');
-        must(!ext._panel.container.visible && !ext._lock.visible && !ext._panel.menu.isOpen, 'buttons on the lock screen');
+        must(!ext._recent.visible && !ext._panel.container.visible && !ext._lock.visible && !ext._panel.menu.isOpen,
+            'buttons on the lock screen');
+        must(!activities.visible, 'Activities on the lock screen');
         must(ext._signals.length === 0 && !ext._actor && !ext._handle, 'user hooks on the lock screen');
         checkPortrait(ext, 2);
         locked ??= blocks();
@@ -167,6 +176,7 @@ async function test() {
         Main.screenShield.deactivate(false);
         await until('unlock', () => !Main.sessionMode.isLocked && !Main.screenShield.active);
         await sleep(150);
+        must(!activities.visible && ext._recent.visible, 'Activities came back after unlocking');
         must(blocks() === reference[2], `lock ${i + 1}: panel moved\n${reference[2]}\n${blocks()}`);
         after = JSON.stringify(footprint(ext));
         before ??= after;
@@ -196,7 +206,156 @@ async function test() {
     must(JSON.stringify(left.get_children().map(String)) === JSON.stringify(stockChildren.map(String)) &&
         Main.panel.height === stockHeight, 'the stock panel was not restored');
     must(workArea()[1] === stockHeight, 'the strut stayed');
+    must(activities.visible, 'Activities was not restored');
     print('OK 8: disabling restores the stock panel');
+}
+
+// The panel must not move in any painted frame, with animations on.
+async function transitions() {
+    must(St.Settings.get().enable_animations, 'animations are off');
+    St.Settings.get().slow_down_factor = PATIENCE;
+    must(Main.extensionManager.enableExtension(UUID), 'cannot enable the extension');
+    await until('extension', () => Main.extensionManager.lookup(UUID)?.stateObj?._layoutKey);
+    // GNOME starts in the overview.
+    Main.overview.hide();
+    await until('desktop', () => !Main.overview.visible);
+    await sleep(1500);
+
+    const place = actor => {
+        const {allocation: a} = actor;
+        let [x, y] = [a.x1, a.y1];
+        for (let p = actor.get_parent(); p && p !== Main.panel; p = p.get_parent())
+            [x, y] = [x + p.allocation.x1, y + p.allocation.y1];
+        return [x, y, a.x2 - a.x1, a.y2 - a.y1].map(v => Math.round(v * 100) / 100).join(' ');
+    };
+    const icons = actor => actor.get_children().filter(c => c.visible)
+        .flatMap(c => c instanceof St.Icon ? [c] : icons(c));
+    const items = [left, center, right].flatMap(b => b.get_children()).filter(c => c.visible && c.width > 0);
+    const tracked = new Map([...items, ...items.flatMap(icons)].map(a => [a, place(a)]));
+    const background = () => Main.panel.get_theme_node().get_background_color().to_string();
+    const usual = background();
+
+    // No broken pictures: every icon on the left must resolve to a real file.
+    const theme = new St.IconTheme();
+    for (const icon of icons(left)) {
+        const name = icon.gicon.to_string();
+        const info = theme.lookup_by_gicon(icon.gicon, 22, 0);
+        if (!info || info.get_filename()?.includes('image-missing')) {
+            problems.add(`icon ${name} is missing`);
+            continue;
+        }
+        try {
+            must(info.load_icon().get_width() > 0, 'empty');
+        } catch (e) {
+            problems.add(`icon ${name} cannot be loaded: ${e.message}`);
+        }
+    }
+    must(icons(left).length === 2, `expected two own icons, found ${icons(left).length}`);
+
+    let step = 'idle', frames = 0, seen = 0;
+    const id = global.stage.connect('after-paint', () => {
+        frames++;
+        seen = [...tracked.keys()].filter(a => a.mapped).length;
+        for (const [actor, at] of tracked) {
+            if (actor.mapped && place(actor) !== at)
+                problems.add(`${step}: ${actor} moved: ${at} -> ${place(actor)}`);
+        }
+        if (!Main.sessionMode.isLocked && background() !== usual)
+            problems.add(`${step}: panel background ${usual} -> ${background()}`);
+    });
+    const during = async (name, action) => {
+        step = name;
+        frames = 0;
+        await action();
+        await sleep(700 * PATIENCE);
+        must(frames > 3, `${name}: only ${frames} frames`);
+        print(`  ${name}: ${frames} frames, ${seen} of ${tracked.size} items shown`);
+        return seen;
+    };
+    const idle = () => !Main.overview.animationInProgress;
+    const {workspace_manager: spaces} = global;
+    const windows = () => global.get_window_actors().map(a => a.meta_window)
+        .filter(w => w.get_window_type() === Meta.WindowType.NORMAL);
+
+    await shot('usual');
+    await during('overview', async () => {
+        Main.overview.show();
+        await until('overview', () => Main.overview.visible && idle());
+        await shot('overview');
+        Main.overview.hide();
+        await until('desktop', () => !Main.overview.visible);
+    });
+    await during('application menu', async () => {
+        Main.overview.showApps();
+        await until('application menu', () => Main.overview.visible && idle());
+        Main.overview.hide();
+        await until('desktop', () => !Main.overview.visible);
+    });
+    for (const total of [1, 2]) {
+        await during(`window ${total} opened`, async () => {
+            await createTestWindow({width: 400, height: 500});
+            await waitTestWindows();
+            // The actor exists before its first frame.
+            await until('painted window', () => windows().length === total && frames > 3);
+        });
+    }
+    // GNOME keeps one empty workspace at the end and removes the others, so only a
+    // second window can fill a second workspace and add a third one.
+    const [, window] = windows();
+    for (const [index, total] of [[1, 3], [0, 2]]) {
+        await during(`window moved to workspace ${index + 1}`, async () => {
+            window.change_workspace_by_index(index, true);
+            spaces.get_workspace_by_index(index).activate_with_focus(window, global.get_current_time());
+            await until(`${total} workspaces`, () => spaces.get_active_workspace_index() === index &&
+                spaces.n_workspaces === total, () => `${spaces.get_active_workspace_index() + 1} of ${spaces.n_workspaces}`);
+        });
+    }
+    await during('windows closed', async () => {
+        await destroyTestWindows();
+        await until('no windows', () => windows().length === 0);
+    });
+    const status = icons(right).length + right.get_children().filter(c => tracked.has(c)).length;
+    const locked = await during('locked', async () => {
+        Main.screenShield.lock(true);
+        await until('lock', () => Main.sessionMode.isLocked);
+        await sleep(800 * PATIENCE);
+        // GNOME fades to black until the screen is touched.
+        Main.screenShield._wakeUpScreen();
+        await sleep(800 * PATIENCE);
+        await shot('locked');
+    });
+    must(locked >= status, `only ${locked} of ${status} status items were shown on the lock screen`);
+    await during('unlocked', async () => {
+        Main.screenShield.deactivate(true);
+        await until('unlock', () => !Main.sessionMode.isLocked && !Main.screenShield.active);
+    });
+    global.stage.disconnect(id);
+    must(problems.size === 0, `${problems.size} problems\n${[...problems].slice(0, 12).join('\n')}`);
+    print(`OK: ${tracked.size} panel items and the background never changed, the icons are real`);
+}
+const problems = new Set();
+
+async function shot(name) {
+    const dir = GLib.getenv('SPACEWAR_SHOTS');
+    if (!dir)
+        return;
+    const stream = Gio.File.new_for_path(`${dir}/${name}.png`).replace(null, false, Gio.FileCreateFlags.NONE, null);
+    await new Shell.Screenshot().screenshot_area(0, 0, Main.panel.width, Main.panel.height + 8, stream);
+    stream.close(null);
+}
+
+// An old copy in the home directory hides the packaged extension. The packaged
+// check must say so although the old code is running.
+async function oldCopy() {
+    const file = `${GLib.get_user_data_dir()}/gnome-shell/extensions/${UUID}`;
+    must(Main.extensionManager.lookup(UUID).path === file, 'the old copy is not the loaded one');
+    Gio.Subprocess.new(['/usr/bin/spacewar-touch-copy'], Gio.SubprocessFlags.NONE);
+    const found = () => Main.messageTray.getSources().flatMap(s => s.notifications)
+        .find(n => n.title === 'Spacewar Touch: старая копия');
+    await until('warning', found);
+    must(found().body.includes(file), `no path in: ${found().body}`);
+    must(GLib.file_test(file, GLib.FileTest.IS_DIR), 'the old copy was deleted');
+    print('OK: the old copy is reported with its path and kept');
 }
 
 export const METRICS = {};
@@ -207,6 +366,7 @@ export function finish() {}
 
 // GNOME Shell calls this after its startup and exits when it returns.
 export async function run() {
+    await disableHelperAutoExit();
     await sleep(1000);
     const dump = GLib.getenv('SPACEWAR_DUMP');
     if (dump) {
@@ -215,7 +375,7 @@ export async function run() {
         return;
     }
     try {
-        await test();
+        await ({transitions, oldCopy}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
         print('SPACEWAR_SHELL_FIT_OK');
     } catch (e) {
         print(`FAIL: ${e.message}\n${e.stack}`);

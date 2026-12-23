@@ -171,6 +171,13 @@ if (( !base )); then
     p=/usr/share/gnome-shell/extensions/$UUID
     test -s "$p/stylesheet.css"
     test -x /usr/bin/spacewar-touch-run
+    # The packaged version is loaded only without an older copy in the home directory.
+    /usr/bin/spacewar-touch-copy
+    test -f /etc/xdg/autostart/spacewar-touch-copy.desktop
+    for icon in spacewar-keyboard-symbolic spacewar-lock-keyhole-symbolic; do
+        test -s "$p/icons/$icon.svg"
+        test ! -e "/usr/share/icons/hicolor/scalable/symbolic/$icon.svg"
+    done
     test -s /usr/share/doc/spacewar-touch/touch-check.html
     python3 - "$p" <<'PY'
 from pathlib import Path

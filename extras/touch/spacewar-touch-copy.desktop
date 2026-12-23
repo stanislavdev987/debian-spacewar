@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Spacewar Touch copy check
+Name[ru]=Проверка старой копии Spacewar Touch
+Exec=/usr/bin/spacewar-touch-copy
+OnlyShowIn=GNOME;
+NoDisplay=true
+Terminal=false

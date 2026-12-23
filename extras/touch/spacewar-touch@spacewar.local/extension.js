@@ -45,6 +45,7 @@ export default class SpacewarTouch extends Extension {
         this._signals = [];
         this._layoutKey = null;
         this._user = null;
+        Main.panel.add_style_class_name('spacewar-macos-statusbar');
         this._createButtons();
         const {_leftBox: left, _rightBox: right} = Main.panel;
         this._watchSession(Main.layoutManager, 'monitors-changed', () => this._updatePanel());
@@ -54,23 +55,34 @@ export default class SpacewarTouch extends Extension {
             this._watchSession(box, 'child-added', () => this._placeInset());
         // The panel handles this signal first, so its own items are already placed.
         this._watchSession(Main.sessionMode, 'updated', () => this._syncMode());
+        // Connected after the panel's own handler, so no frame shows another background.
+        this._watchSession(Main.overview, 'showing', () => this._syncOverview(true));
+        this._watchSession(Main.overview, 'hiding', () => this._syncOverview(false));
+        this._syncOverview(Main.overview.visible);
         this._syncMode();
         this._updatePanel();
     }
 
-    // The lock screen keeps the inset and the height. Everything else is user-only.
+    // Themes make the panel transparent in the overview. Keep its usual background.
+    _syncOverview(shown) {
+        Main.panel.remove_style_pseudo_class('overview');
+        if (shown)
+            this._recent.add_style_pseudo_class('checked');
+        else
+            this._recent.remove_style_pseudo_class('checked');
+    }
+
+    // The lock screen keeps the inset, the height and the item sizes. The buttons
+    // and the input hooks are user-only.
     _syncMode() {
         const user = !Main.sessionMode.isLocked;
-        if (user && !this._user) {
-            const unlocked = this._user === false;
+        // The workspace dots change the width of Activities, and with it the position
+        // of everything on the left. The panel shows it again on each mode change.
+        Main.panel.statusArea.activities?.container.hide();
+        if (user && !this._user)
             this._enableUser();
-            // On unlock the panel appends Activities after our buttons.
-            const {_leftBox: left, statusArea: {activities}} = Main.panel;
-            if (unlocked && activities?.container.get_parent() === left)
-                left.set_child_at_index(activities.container, 0);
-        } else if (!user && this._user) {
+        else if (!user && this._user)
             this._disableUser();
-        }
         this._user = user;
         this._placeInset();
     }
@@ -87,10 +99,8 @@ export default class SpacewarTouch extends Extension {
         this._synthetic = false;
         this._overrideHardware = false;
         this._physicalNodes = new Set();
+        this._recent.show();
         this._panel.container.show();
-        Main.panel.add_style_class_name('spacewar-macos-statusbar');
-        if (this._layoutKey)
-            Main.panel.add_style_class_name('spacewar-phone');
         const actions = SystemActions.getDefault();
         const updateLock = () => {
             this._lock.visible = actions.canLockScreen;
@@ -124,10 +134,30 @@ export default class SpacewarTouch extends Extension {
         this._attach();
     }
 
+    _icon(name) {
+        return new Gio.FileIcon({file: Gio.File.new_for_path(`${this.path}/icons/${name}.svg`)});
+    }
+
     _createButtons() {
+        // Looks like Activities with one workspace, but its width never changes.
+        // The same name gives it the same theme rules.
+        this._recent = new St.Button({
+            name: 'panelActivities',
+            style_class: 'panel-button spacewar-recent', accessible_name: 'Недавние',
+            can_focus: true, reactive: true, track_hover: true, width: 44,
+            child: new St.Widget({
+                style_class: 'workspace-dot spacewar-recent-pill',
+                x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
+            }),
+        });
+        this._recent.connect('clicked', () => {
+            if (Main.overview.shouldToggleByCornerOrButton())
+                Main.overview.toggle();
+        });
+        Main.panel._leftBox.insert_child_at_index(this._recent, 0);
         this._panel = new PanelMenu.Button(0.5, 'Клавиатура, окна и масштаб');
         this._panel.add_child(new St.Icon({
-            icon_name: 'spacewar-keyboard-symbolic', style_class: 'spacewar-touch-indicator',
+            gicon: this._icon('spacewar-keyboard-symbolic'), style_class: 'spacewar-touch-indicator',
         }));
         this._panel.menu.actor.add_style_class_name('spacewar-touch-menu');
         const item = (name, action) => this._panel.menu.addAction(name, () => {
@@ -154,7 +184,7 @@ export default class SpacewarTouch extends Extension {
         this._lock = new St.Button({
             style_class: 'panel-button spacewar-touch-lock', accessible_name: 'Заблокировать экран',
             can_focus: true, reactive: true, track_hover: true,
-            child: new St.Icon({icon_name: 'spacewar-lock-keyhole-symbolic'}),
+            child: new St.Icon({gicon: this._icon('spacewar-lock-keyhole-symbolic')}),
         });
         this._lock.connect('clicked', () => {
             if (actions.canLockScreen)
@@ -162,6 +192,7 @@ export default class SpacewarTouch extends Extension {
         });
         Main.panel._leftBox.add_child(this._lock);
         // Shown by _enableUser(): the lock screen must not offer them.
+        this._recent.hide();
         this._panel.container.hide();
         this._lock.hide();
     }
@@ -178,10 +209,9 @@ export default class SpacewarTouch extends Extension {
         this._detach();
         this._removeHandle();
         this._panel.menu.close();
+        this._recent.hide();
         this._panel.container.hide();
         this._lock.hide();
-        Main.panel.remove_style_class_name('spacewar-phone');
-        Main.panel.remove_style_class_name('spacewar-macos-statusbar');
         if (this._os.get_boolean(KBSETTING)) {
             if (this._restore)
                 this._os.set_value(KBSETTING, this._restore);
@@ -244,8 +274,7 @@ export default class SpacewarTouch extends Extension {
             clock, timeOnly: clock.time_only,
             height: panel.natural_height_set ? panel.natural_height : -1,
         };
-        if (this._user)
-            panel.add_style_class_name('spacewar-phone');
+        panel.add_style_class_name('spacewar-phone');
         clock.time_only = portrait || this._original.timeOnly;
         // Level with the camera when it is above the panel. Items are centered.
         panel.set_height(side === 'top' ? edge : this._original.height);
@@ -641,8 +670,17 @@ export default class SpacewarTouch extends Extension {
         this._query?.cancel();
         this._query = null;
         this._resetPanel();
-        this._lock?.destroy();
-        this._panel?.destroy();
-        this._lock = this._panel = this._scale = this._layout = null;
+        this._recent.destroy();
+        this._lock.destroy();
+        this._panel.destroy();
+        this._recent = this._lock = this._panel = this._scale = this._layout = null;
+        Main.panel.remove_style_class_name('spacewar-macos-statusbar');
+        if (Main.overview.visible)
+            Main.panel.add_style_pseudo_class('overview');
+        const {_leftBox: left, statusArea: {activities}} = Main.panel;
+        if (activities?.container.get_parent() === left) {
+            left.set_child_at_index(activities.container, 0);
+            activities.container.visible = Main.sessionMode.panel.left.includes('activities');
+        }
     }
 }

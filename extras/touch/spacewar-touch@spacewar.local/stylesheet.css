@@ -75,6 +75,10 @@
 #panel .spacewar-touch-lock {
     min-width: 44px;
 }
+#panel .spacewar-recent-pill {
+    width: 29px;
+    height: 8px;
+}
 .spacewar-touch-menu .popup-menu-item {
     min-height: 40px;
     padding: 4px 12px;
