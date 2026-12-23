@@ -22,6 +22,8 @@ const BUTTON = 44;
 // The place of the application name never changes, whatever the name is: 150 px of text
 // and the button padding.
 const APP_SLOT = 166;
+// Height of the notifications below the calendar in portrait.
+const NOTIFICATIONS = 320;
 // Indicators from left to right. The first group gives way to the application name when
 // the panel is too narrow. The second one can stop a recording and stays longer.
 const SOFT = ['keyboard', 'a11y', 'dwellClick'];
@@ -393,8 +395,16 @@ export default class SpacewarTouch extends Extension {
         if (!area)
             return;
         const {VERTICAL, HORIZONTAL} = Clutter.Orientation;
+        const {CENTER, FILL} = Clutter.ActorAlign;
         area.orientation = stacked ? VERTICAL : HORIZONTAL;
         area.set_child_at_index(list, stacked ? area.get_n_children() - 1 : 0);
+        area.get_child_at_index(stacked ? 0 : 1).x_align = stacked ? CENTER : FILL;
+        // Beside the calendar the list is as high as the calendar.
+        list.set_height(stacked ? NOTIFICATIONS : -1);
+        if (stacked)
+            area.add_style_class_name('spacewar-stacked');
+        else
+            area.remove_style_class_name('spacewar-stacked');
     }
 
     // The camera side has the panel colour. Above the panel it would cover the panel.

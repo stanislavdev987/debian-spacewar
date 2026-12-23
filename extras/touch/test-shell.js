@@ -95,7 +95,7 @@ function workArea() {
 // The parts of the calendar window and their direction.
 const calendar = () => {
     const area = Main.panel.statusArea.dateMenu._messageList.get_parent();
-    return [area.orientation, area.get_children().map(c => c.constructor.name)];
+    return [area.orientation, area.style_class, area.get_children().map(c => [c.constructor.name, c.x_align, c.natural_height_set])];
 };
 // Everything disable() has to give back.
 const stock = () => JSON.stringify([left, center, right].map(b => b.get_children().map(c => {
@@ -372,7 +372,11 @@ async function look() {
     system._indicator.icon_name = 'battery-level-70-symbolic';
     Main.overview.hide();
     await until('desktop', () => !Main.overview.visible);
+    // The settings remember the extension from the previous case.
+    Main.extensionManager.disableExtension(UUID);
+    await until('disable', () => !Main.extensionManager.lookup(UUID).stateObj?._active);
     await sleep(500);
+    must(center.get_n_children() === 1 && left.get_n_children() === 1, 'the panel is not stock at the start');
     const before = stock();
 
     must(Main.extensionManager.enableExtension(UUID), 'cannot enable the extension');
