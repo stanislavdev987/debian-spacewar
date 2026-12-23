@@ -637,7 +637,12 @@ export function init() {}
 export function finish() {}
 
 // GNOME Shell calls this after its startup and exits when it returns.
+let started = false;
 export async function run() {
+    // It also calls this each time the test helper appears on the bus again.
+    if (started)
+        await new Promise(() => {});
+    started = true;
     await disableHelperAutoExit();
     await sleep(1000);
     const dump = GLib.getenv('SPACEWAR_DUMP');
