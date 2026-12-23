@@ -303,6 +303,7 @@ export default class SpacewarTouch extends Extension {
         this._fit(null);
         Main.panel.remove_style_class_name('spacewar-phone');
         clock.time_only = timeOnly;
+        this._stackCalendar(false);
         Main.panel.set_height(height);
     }
 
@@ -345,6 +346,7 @@ export default class SpacewarTouch extends Extension {
         };
         panel.add_style_class_name('spacewar-phone');
         clock.time_only = true;
+        this._stackCalendar(layout.portrait);
         // Level with the camera when it is above the panel. Items are centered.
         panel.set_height(side === 'top' ? edge : BUTTON);
         panel.queue_relayout();
@@ -381,6 +383,18 @@ export default class SpacewarTouch extends Extension {
                 row.setOrnament(PopupMenu.Ornament.CHECK);
         }
         this._scale.visible = scales.length > 0;
+    }
+
+    // The calendar window is 825 px wide with the notifications beside the calendar. In
+    // portrait they go below it.
+    _stackCalendar(stacked) {
+        const list = Main.panel.statusArea.dateMenu._messageList;
+        const area = list?.get_parent();
+        if (!area)
+            return;
+        const {VERTICAL, HORIZONTAL} = Clutter.Orientation;
+        area.orientation = stacked ? VERTICAL : HORIZONTAL;
+        area.set_child_at_index(list, stacked ? area.get_n_children() - 1 : 0);
     }
 
     // The camera side has the panel colour. Above the panel it would cover the panel.

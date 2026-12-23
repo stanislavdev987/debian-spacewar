@@ -92,11 +92,16 @@ function workArea() {
     return [x, y, width, height];
 }
 
+// The parts of the calendar window and their direction.
+const calendar = () => {
+    const area = Main.panel.statusArea.dateMenu._messageList.get_parent();
+    return [area.orientation, area.get_children().map(c => c.constructor.name)];
+};
 // Everything disable() has to give back.
 const stock = () => JSON.stringify([left, center, right].map(b => b.get_children().map(c => {
     const item = c.child ?? c;
     return [item.constructor.name, c.visible, c.translation_x, item.y_align, item.natural_height_set, box(c)];
-})).concat([box(Main.panel), Main.panel.style_class, workArea()]));
+})).concat([box(Main.panel), Main.panel.style_class, workArea(), calendar()]));
 
 async function test() {
     const before0 = stock();
@@ -453,6 +458,20 @@ async function look() {
         button.menu.close(false);
         await sleep(300);
     }
+    // The widest window on every other size.
+    for (const [scale, rotation] of [[2, 0], [2, 1], [2, 3], [1.5, 1], [1.5, 3]]) {
+        await display(scale, rotation);
+        statusArea.dateMenu.menu.open(false);
+        await sleep(500);
+        const {width, height} = Main.layoutManager.primaryMonitor;
+        const [x, y, w, h] = box(statusArea.dateMenu.menu.actor);
+        must(x >= 0 && x + w <= width + 0.01 && y + h <= height + 0.01,
+            `calendar at ${width}x${height} is cut off: ${x}+${w}, ${y}+${h}`);
+        await shot(`calendar-${width}x${height}-${rotation}`, height);
+        statusArea.dateMenu.menu.close(false);
+        await sleep(300);
+    }
+    await display(1.5, 0);
     const windows = () => global.get_window_actors().filter(a => a.meta_window.get_window_type() === Meta.WindowType.NORMAL);
     ext._app.menu.open(false);
     must(ext._newWindow.visible === ext._target.can_open_new_window(), 'wrong New window item');
