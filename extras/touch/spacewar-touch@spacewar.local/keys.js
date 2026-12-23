@@ -8,7 +8,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {HIDE, OWN_LAYOUTS, PAD, ROW, keyRows} from './logic.js';
 
-const {CENTER, END, START} = Clutter.ActorAlign;
+const {CENTER, END, FILL, START} = Clutter.ActorAlign;
 const Purpose = Clutter.InputContentPurpose;
 // Shell has special layouts for these fields, they keep them.
 const STOCK_FIELDS = [Purpose.DIGITS, Purpose.NUMBER, Purpose.PHONE, Purpose.EMAIL, Purpose.URL];
@@ -133,8 +133,7 @@ export class Keys {
         const {side, edge = 0} = this._hooks.screen() ?? {};
         const strip = landscape && ['left', 'right'].includes(side) ? edge : 0;
         this._actor.set({
-            width: monitor.width - strip,
-            margin_left: side === 'left' ? strip : 0, margin_right: side === 'right' ? strip : 0,
+            width: monitor.width - strip, x_align: START, translation_x: side === 'left' ? strip : 0,
             height: Math.round(monitor.height * HEIGHT[landscape ? 'landscape' : 'portrait']),
         });
         for (const block of [this._left, this._right])
@@ -321,7 +320,7 @@ export class Keys {
         this._body.destroy();
         for (const name of ['spacewar-keyboard', 'spacewar-landscape'])
             actor.remove_style_class_name(name);
-        actor.set({margin_left: 0, margin_right: 0});
+        actor.set({x_align: FILL, translation_x: 0});
         actor._updateKeys();
         actor._relayout();
     }

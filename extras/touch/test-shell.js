@@ -642,12 +642,14 @@ async function keyboard() {
     };
     await language('ru');
 
-    const tree = a => [a.constructor.name, a.style_class, a.visible, a.get_children().map(tree)];
+    // Shell fills the emoji page and loads the icons when they are first needed.
+    const lazy = a => a === actor._emojiSelection || a instanceof St.Icon;
+    const tree = a => [a.constructor.name, a.style_class, a.visible, lazy(a) ? [] : a.get_children().map(tree)];
     const HOOKS = ['_addRowKeys', '_updateLayout', '_updateKeys', '_relayout', '_setActiveLevel', 'close', 'open', 'gestureActivate'];
     // Everything disable() has to give back, with the size of the keys.
     const stockKeyboard = async () => {
         await open();
-        const state = JSON.stringify([tree(actor), box(actor), actor.margin_left, actor.margin_right,
+        const state = JSON.stringify([tree(actor), box(actor), actor.x_align, actor.translation_x,
             HOOKS.filter(name => Object.hasOwn(actor, name)), Object.hasOwn(actor._aspectContainer, 'setRatio'),
             ['commit', 'keyvalPress', 'keyvalRelease'].map(name => controller[name].name),
             actor._currentPage.get_children().map(box)]);
@@ -694,7 +696,12 @@ async function keyboard() {
 
     // One run shows every fault.
     const faults = [];
-    const note = (ok, message) => ok || faults.push(message);
+    const note = (ok, message) => {
+        if (!ok) {
+            faults.push(message);
+            print(`  fault: ${message}`);
+        }
+    };
     // The keyboard is inside the screen and clear of the camera, keys do not overlap.
     const check = (what, rotation, scale) => {
         const {width, height} = Main.layoutManager.primaryMonitor;
@@ -735,6 +742,20 @@ async function keyboard() {
         await language('ru');
         await open();
         await view('ru');
+        if (what === '1200x540-camera-right') {
+            // PROBE
+            const probe = step => print(`  probe ${step}: x ${box(actor)[0]} w ${box(actor)[2]} set ${actor.natural_width} margin ${actor.margin_right} align ${actor.x_align}`);
+            probe('own');
+            actor.set({x_align: Clutter.ActorAlign.FILL, margin_right: 68});
+            await sleep(300);
+            probe('margin set');
+            actor.add_style_class_name('probe');
+            await sleep(300);
+            probe('style changed');
+            actor.remove_style_class_name('probe');
+            actor.set({x_align: Clutter.ActorAlign.START, margin_right: 0});
+            await sleep(300);
+        }
         if (rotation === 0) {
             await press(find('Ctrl, Esc, стрелки'));
             await view('ru-keys');
@@ -858,7 +879,7 @@ async function keyboard() {
         await close();
     }
     print('OK 5: 10 times off and on, the stock keyboard comes back');
-    must(faults.length === 0, `${faults.length} faults\n  fault: ${faults.slice(0, 40).join('\n  fault: ')}`);
+    must(faults.length === 0, `${faults.length} faults`);
     Main.extensionManager.disableExtension(UUID);
     destroyTestWindows();
 }

@@ -37,6 +37,7 @@
     background-color: #4a4163;
     color: #ffffff;
 }
+#keyboard.spacewar-keyboard .emoji-panel .keyboard-key,
 #keyboard.spacewar-keyboard .default-key,
 #keyboard.spacewar-keyboard .spacewar-service,
 #keyboard.spacewar-keyboard .spacewar-digit {
