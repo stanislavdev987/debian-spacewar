@@ -36,6 +36,8 @@ mkdir -p /run/systemd/seats # "systemd is present" for the lock screen
 cat > /tmp/session.sh <<'SESSION'
 set -euo pipefail
 export XDG_RUNTIME_DIR=/run/user/test XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland GSETTINGS_BACKEND=keyfile LIBGL_ALWAYS_SOFTWARE=1
+# dbusmock cannot update a property that is a struct, such as the signal of a modem.
+sed -i 's/value\.conjugate()/value/' /usr/lib/python3/dist-packages/dbusmock/mockobject.py
 # A private "system" bus with mock logind and GDM, so that GNOME can really lock.
 eval "$(dbus-daemon --session --fork --print-address=1 | sed 's/^/export DBUS_SYSTEM_BUS_ADDRESS="/;s/$/"/')"
 python3 -m dbusmock --system --template logind >/tmp/logind.log 2>&1 &

@@ -395,6 +395,7 @@ async function look() {
         for (const [name, x, , w, h] of items) {
             must(x >= end - 0.01, `${what}: ${name} starts at ${x}, before ${end}`);
             must(h === 44, `${what}: ${name} is ${h} high`);
+            must(!['recent', 'touch', 'lock'].includes(name) || w === 44, `${what}: ${name} is ${w} wide`);
             end = x + w;
         }
         must(end <= to + 0.01, `${what}: ends at ${end}, limit ${to}`);

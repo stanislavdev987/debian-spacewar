@@ -162,9 +162,10 @@ export class Status {
 
     destroy() {
         this._cancel.cancel();
-        const back = [...this._taken].sort((a, b) => a[1] - b[1]);
+        // Each place was counted without the ones taken earlier.
+        const back = [...this._taken.keys()].reverse();
         this.actor.destroy();
-        back.forEach(([actor]) => this._take(actor, false));
+        back.forEach(actor => this._take(actor, false));
         this._modems = this._power = this._quick = null;
     }
 }
