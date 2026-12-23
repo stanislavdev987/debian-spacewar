@@ -14,12 +14,12 @@ import * as SystemActions from 'resource:///org/gnome/shell/misc/systemActions.j
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
-import {MODS, mergedKeys, PAD, chord, panelFit, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} from './logic.js';
+import {mergedKeys, chord, panelFit, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} from './logic.js';
 import {Status} from './status.js';
+import {Keys} from './keys.js';
 
 const KBSETTING = 'screen-keyboard-enabled';
 const KEYBOARD = Clutter.InputDeviceType.KEYBOARD_DEVICE;
-const TERMINAL = Clutter.InputContentPurpose.TERMINAL;
 const BUTTON = 44;
 // The place of the application name never changes, whatever the name is: 150 px of text
 // and the button padding.
@@ -142,7 +142,6 @@ export default class SpacewarTouch extends Extension {
         this._seat = global.stage.context.get_backend().get_default_seat();
         this._udev = new GUdev.Client({subsystems: ['input']});
         this._mods = new Set();
-        this._page = null;
         this._manual = false;
         this._synthetic = false;
         this._overrideHardware = false;
@@ -283,6 +282,7 @@ export default class SpacewarTouch extends Extension {
             obj.disconnect(id);
         this._signals = [];
         this._detach();
+        this._gone = null;
         this._removeHandle();
         this._panel.menu.close();
         this._app.menu.close();
@@ -384,6 +384,8 @@ export default class SpacewarTouch extends Extension {
             });
         }
         this._syncStrip();
+        // Shell lays the keyboard out before the panel knows the new side of the camera.
+        this._keys?.relayout();
 
         const percent = s => `${Math.round(s * 100)}%`;
         this._scale.label.text = `Масштаб окон  ${percent(scale)}`;
@@ -624,12 +626,17 @@ export default class SpacewarTouch extends Extension {
 
     _clear() {
         this._mods?.clear();
-        for (const b of this._modButtons ?? [])
+        for (const b of this._keys?.modifiers ?? [])
             b.checked = false;
     }
 
     _restoreIfOwned(actor, key, wrapper, orig) {
-        if (actor?.[key] === wrapper && orig)
+        // Nothing was attached yet.
+        if (!actor || !wrapper || actor[key] !== wrapper)
+            return;
+        // Methods of the class come back by themselves.
+        delete actor[key];
+        if (orig && actor[key] !== orig)
             actor[key] = orig;
     }
 
@@ -647,35 +654,36 @@ export default class SpacewarTouch extends Extension {
         }
         this._restoreIfOwned(old, 'open', this._openWrapper, this._openOrig);
         this._restoreIfOwned(old, 'gestureActivate', this._activateWrapper, this._activateOrig);
-        this._restoreIfOwned(old, '_updateLayout', this._layoutWrapper, this._layoutOrig);
         this._restoreIfOwned(controller, 'commit', this._commitWrapper, this._commitOrig);
         this._restoreIfOwned(controller, 'keyvalPress', this._pressWrapper, this._pressOrig);
         this._restoreIfOwned(controller, 'keyvalRelease', this._releaseWrapper, this._releaseOrig);
-        this._root?.destroy();
-        this._actor = this._controller = this._root = this._rows = null;
-        this._modButtons = [];
+        this._keys?.destroy();
+        this._actor = this._controller = this._keys = null;
         this._clear();
     }
 
     _attach() {
         const actor = Main.keyboard.keyboardActor;
-        if (actor === this._actor)
+        // Shell still offers its destroyed keyboard while it shuts down.
+        if (actor === this._actor || (actor && actor === this._gone))
             return;
         this._detach();
         if (!actor)
             return;
         const controller = actor._keyboardController;
-        if (typeof actor._updateLayout !== 'function' || typeof actor.open !== 'function' ||
-            typeof controller?.commit !== 'function' || typeof controller.keyvalPress !== 'function' ||
-            typeof controller.keyvalRelease !== 'function')
-            throw new Error('ABI экранной клавиатуры GNOME изменился. Оставлена штатная клавиатура.');
+        if (['open', 'close'].some(name => typeof actor[name] !== 'function') ||
+            ['commit', 'keyvalPress', 'keyvalRelease'].some(name => typeof controller?.[name] !== 'function')) {
+            console.warn('Spacewar Touch: GNOME keyboard has changed, it stays stock');
+            return;
+        }
         this._actor = actor;
         this._controller = controller;
         this._destroyId = actor.connect('destroy', () => {
+            this._gone = actor;
             this._releasedEarly = undefined;
             this._destroyId = this._visibilityId = 0;
-            this._actor = this._controller = this._root = this._rows = null;
-            this._modButtons = [];
+            this._keys?.destroy(false);
+            this._actor = this._controller = this._keys = null;
             this._clear();
         });
         this._visibilityId = actor.connect('visibility-changed', () => {
@@ -683,7 +691,7 @@ export default class SpacewarTouch extends Extension {
                 this._releasedEarly = undefined;
                 this._manual = false;
                 this._clear();
-                this._showPage(null);
+                this._keys?.reset();
             }
         });
 
@@ -701,23 +709,13 @@ export default class SpacewarTouch extends Extension {
         if (typeof activate === 'function')
             actor.gestureActivate = this._activateWrapper;
 
-        // GNOME 48 lacks ru-extended.json and otherwise silently falls back to US
-        // in a terminal text-input context. Use the actual RU layout + our key pad.
-        const update = this._layoutOrig = actor._updateLayout;
-        this._layoutWrapper = (group, purpose) => update.call(actor, group,
-            /^ru(?:\+|$)/.test(group) && purpose === TERMINAL
-                ? Clutter.InputContentPurpose.NORMAL : purpose);
-        actor._updateLayout = this._layoutWrapper;
-        if (controller.purpose === TERMINAL && /^ru(?:\+|$)/.test(controller.getCurrentGroup()))
-            actor._updateKeys();
-
         const commit = this._commitOrig = controller.commit;
         const press = this._pressOrig = controller.keyvalPress;
         const release = this._releaseOrig = controller.keyvalRelease;
         this._commitWrapper = async (str, mods) => {
             if (!this._mods.size)
                 return commit.call(controller, str, mods);
-            const latched = new Set(this._mods);
+            const latched = this._latched();
             this._clear();
             for (const c of shortcutCharacters(str, latched))
                 this._chord(Clutter.unicode_to_keysym(c.codePointAt(0)), latched, mods);
@@ -725,7 +723,7 @@ export default class SpacewarTouch extends Extension {
         this._pressWrapper = value => {
             if (!this._mods.size)
                 return press.call(controller, value);
-            const latched = new Set(this._mods);
+            const latched = this._latched();
             this._clear();
             this._chord(value, latched);
             this._releasedEarly = value;
@@ -739,29 +737,18 @@ export default class SpacewarTouch extends Extension {
         controller.commit = this._commitWrapper;
         controller.keyvalPress = this._pressWrapper;
         controller.keyvalRelease = this._releaseWrapper;
-        this._root = new St.BoxLayout({
-            orientation: Clutter.Orientation.VERTICAL, style_class: 'spacewar-touch-top',
-        });
-        actor.insert_child_at_index(this._root, 0);
-        const toolbar = this._row(this._root);
-        this._button(toolbar, '123↔', 'Стрелки и навигация', () => this._showPage(this._page === 'nav' ? null : 'nav'));
-        this._button(toolbar, 'F1–12', 'Функциональные клавиши', () => this._showPage(this._page === 'function' ? null : 'function'));
-        this._modButtons = MODS.map(name => this._button(toolbar, name === 'Control' ? 'Ctrl' : name,
-            name, b => {
-                if (b.checked)
-                    this._mods.add(name);
-                else
-                    this._mods.delete(name);
-            }, true));
-        this._rows = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL, style_class: 'spacewar-touch-top-row'});
-        this._root.add_child(this._rows);
-        this._showPage(null);
-    }
-
-    _row(parent) {
-        const row = new St.BoxLayout({style_class: 'spacewar-touch-top-row', x_expand: true});
-        parent.add_child(row);
-        return row;
+        try {
+            this._keys = new Keys(actor, {
+                icon: name => this._icon(name),
+                screen: () => this._layout,
+                press: name => this._pressKey(name),
+                modifier: (name, on) => on ? this._mods.add(name) : this._mods.delete(name),
+                latched: name => this._mods.has(name),
+                clear: () => this._clear(),
+            });
+        } catch (e) {
+            console.warn('Spacewar Touch: the keyboard stays stock:', e.message);
+        }
     }
 
     _button(parent, label, name, fn, toggle = false) {
@@ -774,29 +761,21 @@ export default class SpacewarTouch extends Extension {
         return b;
     }
 
-    _showPage(page) {
-        this._page = page;
-        if (!this._rows)
-            return;
-        this._rows.destroy_all_children();
-        if (!page) {
-            this._rows.hide();
-            return;
+    // The capitals page is Shift: Ctrl+Shift+C copies in a terminal, Ctrl+C interrupts.
+    _latched() {
+        return new Set(this._keys?.shifted ? [...this._mods, 'Shift'] : this._mods);
+    }
+
+    // A key around the letters, with the latched modifiers and the shifted page.
+    _pressKey(name) {
+        const names = this._latched();
+        this._clear();
+        try {
+            this._chord(Clutter[`KEY_${name}`], names, this._actor?._modifiers);
+        } finally {
+            this._actor?._disableAllModifiers?.();
+            this._actor?._updateLevelFromHints?.(true);
         }
-        for (const keys of PAD[page]) {
-            const r = this._row(this._rows);
-            for (const [label, name] of keys)
-                this._button(r, label, name, () => {
-                    const set = new Set(this._mods);
-                    this._clear();
-                    try {
-                        this._chord(Clutter[`KEY_${name}`], set, this._actor?._modifiers);
-                    } finally {
-                        this._actor?._disableAllModifiers?.();
-                    }
-                });
-        }
-        this._rows.show();
     }
 
     _chord(key, names, native = []) {

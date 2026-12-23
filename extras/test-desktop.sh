@@ -205,7 +205,7 @@ import St from 'gi://St?version=16';
 import {PAD, MODS, MOD_KEYS, chord, physicalKeyboard, shortcutCharacters}
     from 'file:///usr/share/gnome-shell/extensions/spacewar-touch@spacewar.local/logic.js';
 function must(v, msg) { if (!v) throw new Error(msg); }
-for (const [, k] of [...PAD.nav.flat(), ...PAD.function.flat()]) {
+for (const [, k] of Object.values(PAD).flat().filter(([, name]) => /^[A-Z]/.test(name))) {
     must(Number.isInteger(Clutter['KEY_' + k]), 'missing keyval: ' + k);
 }
 for (const name of MODS)

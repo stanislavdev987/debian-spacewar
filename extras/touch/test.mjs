@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const code = readFileSync(new URL('./spacewar-touch@spacewar.local/logic.js', import.meta.url), 'utf8');
-const {PAD, MODS, MOD_KEYS, batteryIcon, mergedKeys, chord, networkText, wifiLevel, panelFit, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
+const {PAD, OWN_LAYOUTS, ROW, keyRows, MODS, MOD_KEYS, batteryIcon, mergedKeys, chord, networkText, wifiLevel, panelFit, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
     await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 
 const spec = ['DSI-1', '', '', ''];
@@ -75,13 +75,45 @@ test('оставляем штатную геометрию для внешнег
     }
 });
 
-test('полный блок навигации и терминала', () => {
-    const keys = new Set(PAD.nav.flat().map(([,name]) => name));
-    for (const n of ['Escape','Tab','Up','Down','Left','Right','Home','End','Page_Up','Page_Down','Delete','BackSpace'])
-        assert(keys.has(n));
+test('ряды клавиш по эскизу: ширина ряда одинаковая, буквы и цифры на месте', () => {
+    const text = keys => keys.filter(k => k.kind === 'letter' || k.kind === 'digit').map(k => k.strings[0]).join('');
+    for (const group of OWN_LAYOUTS) {
+        for (const options of [0, 1, 2, 3, 4, 5, 6, 7].map(n => ({shift: !!(n & 1), terminal: !!(n & 2), landscape: !!(n & 4)}))) {
+            const rows = keyRows(group, options);
+            assert.equal(rows.length, options.landscape ? 4 : 5);
+            for (const {keys} of rows) {
+                const used = keys.reduce((sum, k) => sum + k.width, 0) + 2 * keys[0].leftOffset;
+                assert.equal(used, ROW, JSON.stringify(keys));
+                assert(keys.every(k => k.action || k.keyval || k.strings?.[0]));
+            }
+        }
+    }
+    assert.deepEqual(keyRows('ru').map(r => text(r.keys)), ['1234567890', 'йцукенгшщзхъ', 'фывапролджэ', 'ячсмитьбю', ',.']);
+    assert.deepEqual(keyRows('us', {terminal: true}).map(r => text(r.keys)), ['1234567890', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm', '/-']);
+    assert.equal(text(keyRows('ru', {shift: true})[1].keys), 'ЙЦУКЕНГШЩЗХЪ');
 });
-test('F1–F12 в отдельном блоке, не мультимедиа', () => {
-    assert.deepEqual(PAD.function.flat().map(([,n]) => n), Array.from({length: 12}, (_,i) => 'F'+(i+1)));
+test('ё и ъ долгим нажатием, цифры в альбомной на верхнем ряду', () => {
+    const find = (rows, c) => rows.flatMap(r => r.keys).find(k => k.strings?.[0] === c);
+    assert.deepEqual(find(keyRows('ru'), 'е').strings, ['е', 'ё', 'е']);
+    assert.deepEqual(find(keyRows('ru', {shift: true}), 'Ь').strings, ['Ь', 'Ъ', 'Ь']);
+    const [ru] = keyRows('ru', {landscape: true}), [us] = keyRows('us', {landscape: true});
+    assert.equal(ru.keys.map(k => k.hint).join(''), '1234567890-=');
+    assert.deepEqual(ru.keys[4].strings, ['е', '5', 'ё']);
+    assert.equal(us.keys.map(k => k.strings[0]).join(''), 'qwertyuiop-=');
+    assert.equal(us.keys.map(k => k.hint ?? '').join(''), '1234567890');
+});
+test('служебные клавиши: терминал, навигация и F1–F12 в обеих ориентациях', () => {
+    const names = (...pages) => pages.flatMap(p => PAD[p].map(([, name]) => name));
+    assert.deepEqual(names('keys'), ['Escape', 'Tab', 'mod:Control', 'mod:Alt', 'mod:Super', 'Left', 'Down', 'Up', 'Right', 'page:function']);
+    assert.equal(PAD.left.length, 8);
+    assert.equal(PAD.right.length, 8);
+    for (const name of ['Escape', 'Tab', 'Home', 'End', 'Delete', 'Page_Up', 'Page_Down', 'Up', 'Down', 'Left', 'Right', 'hide'])
+        assert(names('left', 'right').includes(name), name);
+    const all = Array.from({length: 12}, (_, i) => `F${i + 1}`);
+    assert.deepEqual(names('function').filter(n => /^F\d/.test(n)), all);
+    assert.deepEqual(names('leftFunction', 'rightFunction').filter(n => /^F\d/.test(n)), all);
+    assert.equal(PAD.leftFunction[5][1], 'page:keys');      // на месте F1
+    assert.equal(PAD.left[5][1], 'page:function');
 });
 test('четыре модификатора', () => {
     assert.deepEqual(MODS.map(n => MOD_KEYS[n]), ['Control_L','Alt_L','Shift_L','Super_L']);

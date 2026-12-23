@@ -3,7 +3,13 @@
  *   #4b4170  button with an open menu
  *   #ffffff  text and icons
  *   #a79fc6  weak or missing mobile network
- *   #ffb4ab  battery up to 15% */
+ *   #ffb4ab  battery up to 15%
+ * and of the keyboard:
+ *   #1a1430  background
+ *   #4a4163  letters, space
+ *   #2f2747  service keys and digits
+ *   #d9d1ff  pressed or latched key, Enter, long press window, with #2a2144 on it
+ *   #cfc6ec  digit in the corner */
 #panel.spacewar-phone, .spacewar-camera-strip {
     background-color: #1d1631;
 }
@@ -23,18 +29,54 @@
 #panel .spacewar-low {
     color: #ffb4ab;
 }
+#keyboard.spacewar-keyboard {
+    background-color: #1a1430;
+}
+#keyboard.spacewar-keyboard .spacewar-letter,
+#keyboard.spacewar-keyboard .spacewar-space {
+    background-color: #4a4163;
+    color: #ffffff;
+}
+#keyboard.spacewar-keyboard .emoji-panel .keyboard-key,
+#keyboard.spacewar-keyboard .default-key,
+#keyboard.spacewar-keyboard .spacewar-service,
+#keyboard.spacewar-keyboard .spacewar-digit {
+    background-color: #2f2747;
+    color: #ffffff;
+}
+#keyboard.spacewar-keyboard .emoji-page .keyboard-key {
+    background-color: transparent;
+}
+#keyboard.spacewar-keyboard .spacewar-on,
+#keyboard.spacewar-keyboard .keyboard-key:active,
+#keyboard.spacewar-keyboard .keyboard-key:checked,
+#keyboard.spacewar-keyboard .keyboard-key:latched {
+    background-color: #d9d1ff;
+    color: #2a2144;
+}
+#keyboard.spacewar-keyboard .spacewar-hint {
+    color: #cfc6ec;
+}
+#keyboard.spacewar-keyboard .keyboard-key:active .spacewar-hint {
+    color: #2a2144;
+}
+.spacewar-subkeys {
+    -arrow-background-color: #d9d1ff;
+}
+.spacewar-subkeys .keyboard-key {
+    background-color: transparent;
+    color: #2a2144;
+}
+.spacewar-subkeys .keyboard-key:active,
+.spacewar-subkeys .keyboard-key:hover {
+    background-color: #2a2144;
+    color: #ffffff;
+}
 /* The lock screen keeps its own background. */
 #panel.spacewar-phone.unlock-screen {
     background-color: transparent;
 }
 
-.spacewar-touch-top {
-    padding: 4px 8px;
-    spacing: 6px;
-}
-.spacewar-touch-top-row {
-    spacing: 6px;
-}
 .spacewar-touch-key {
     min-height: 34px;
     min-width: 32px;
@@ -140,4 +182,85 @@
     border-radius: 12px;
     background-color: #28292e;
     color: #fff;
+}
+
+/* Keyboard. The rows and the gaps between the keys are in keys.js. */
+#keyboard.spacewar-keyboard {
+    border-radius: 28px 28px 0 0;
+    padding: 12px 8px 36px;
+    spacing: 8px;
+}
+#keyboard.spacewar-landscape {
+    padding: 10px 19px 14px;
+    spacing: 0;
+}
+.spacewar-keyboard-bar {
+    spacing: 4px;
+}
+.spacewar-keyboard-body {
+    spacing: 14px;
+}
+#keyboard.spacewar-keyboard .keyboard-key {
+    border: 0;
+    border-radius: 12px;
+    box-shadow: none;
+    font-size: 17px;
+    font-weight: 500;
+    padding: 0;
+}
+#keyboard.spacewar-keyboard .spacewar-letter {
+    font-size: 22px;
+}
+#keyboard.spacewar-keyboard .spacewar-digit {
+    font-size: 20px;
+}
+#keyboard.spacewar-keyboard .spacewar-space {
+    font-size: 16px;
+}
+#keyboard.spacewar-keyboard .spacewar-keyboard-bar .keyboard-key {
+    font-size: 15px;
+    min-height: 44px;
+}
+#keyboard.spacewar-landscape .spacewar-keyboard-body .spacewar-service {
+    font-size: 15px;
+}
+#keyboard.spacewar-keyboard .spacewar-chip {
+    border-radius: 22px;
+    padding: 0 16px;
+}
+#keyboard.spacewar-keyboard .keyboard-key StIcon {
+    icon-size: 22px;
+}
+#keyboard.spacewar-keyboard .spacewar-hint {
+    font-size: 12px;
+    padding: 3px 6px 0 0;
+}
+#keyboard.spacewar-keyboard .spacewar-page .key-container {
+    padding: 0;
+    spacing: 0;
+}
+/* Pages with GNOME's own rows. */
+#keyboard.spacewar-landscape .key-container {
+    padding: 2px 3px;
+}
+#keyboard.spacewar-keyboard .word-suggestions {
+    min-height: 0;
+    padding: 0;
+}
+.spacewar-subkeys {
+    -arrow-border-radius: 16px;
+    -arrow-border-width: 0;
+    -arrow-base: 0;
+    -arrow-rise: 0;
+}
+.spacewar-subkeys .key-container {
+    padding: 5px;
+    spacing: 4px;
+}
+.spacewar-subkeys .keyboard-key {
+    border: 0;
+    border-radius: 12px;
+    box-shadow: none;
+    font-size: 22px;
+    font-weight: 500;
 }

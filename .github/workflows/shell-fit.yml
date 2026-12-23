@@ -19,22 +19,26 @@ jobs:
   headless-shell:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
+    strategy:
+      fail-fast: false
+      matrix:
+        case: [layout, transitions, look, keyboard, old-copy]
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
         with:
           persist-credentials: false
       - run: node extras/touch/test.mjs
       - run: python3 -B extras/touch/test-copy.py
-      - name: Layout, painted frames, locks and an old copy in GNOME Shell 48
+      - name: ${{ matrix.case }} in GNOME Shell 48
         run: |
           mkdir -m777 "$RUNNER_TEMP/shots"
-          docker run --rm -e SPACEWAR_DISPOSABLE=1 -e SPACEWAR_PATIENCE=2 -e SPACEWAR_SHOTS=/shots \
+          docker run --rm -e SPACEWAR_DISPOSABLE=1 -e SPACEWAR_PATIENCE=2 -e SPACEWAR_SHOTS=/shots -e SPACEWAR_ONLY=${{ matrix.case }} \
             --mount "type=bind,src=$PWD,dst=/src,readonly" --mount "type=bind,src=$RUNNER_TEMP/shots,dst=/shots" \
             debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
             bash /src/extras/touch/test-shell.sh
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         if: always()
         with:
-          name: panel-screenshots
+          name: panel-screenshots-${{ matrix.case }}
           path: ${{ runner.temp }}/shots/
           retention-days: 7

@@ -76,18 +76,90 @@ export const MODS = ['Control', 'Alt', 'Shift', 'Super'];
 export const MOD_KEYS = {
     Control: 'Control_L', Alt: 'Alt_L', Shift: 'Shift_L', Super: 'Super_L',
 };
+// Keys around the letters as [label, name, icon]. Capitalised names are Clutter keysyms,
+// 'mod:' toggles a modifier, 'page:' switches the function keys, 'hide' closes.
+const f = (from, to) => Array.from({length: to - from + 1}, (_, i) => [`F${from + i}`, `F${from + i}`]);
+const HIDE = ['Скрыть', 'hide', 'hide'];
+const ARROWS = [['←', 'Left', 'left'], ['↓', 'Down', 'down'], ['↑', 'Up', 'up'], ['→', 'Right', 'right']];
+const [LEFT, DOWN, UP, RIGHT] = ARROWS;
+const FUNCTION = ['F1', 'page:function'];
+const BACK = ['‹', 'page:keys'];
+const MOD = Object.fromEntries([['Ctrl', 'Control'], ['Alt', 'Alt'], ['Super', 'Super']].map(([l, n]) => [n, [l, `mod:${n}`]]));
 export const PAD = {
-    nav: [
-        [['Esc', 'Escape'], ['Tab', 'Tab'], ['↑', 'Up'], ['⌫', 'BackSpace'],
-            ['Home', 'Home'], ['PgUp', 'Page_Up']],
-        [['Del', 'Delete'], ['←', 'Left'], ['↓', 'Down'], ['→', 'Right'],
-            ['End', 'End'], ['PgDn', 'Page_Down']],
-    ],
-    function: [0, 6].map(base => Array.from({length: 6}, (_, i) => {
-        const name = `F${base + i + 1}`;
-        return [name, name];
-    })),
+    // Portrait: one row above the digits.
+    keys: [['Esc', 'Escape'], ['Tab', 'Tab'], MOD.Control, MOD.Alt, MOD.Super, ...ARROWS, FUNCTION],
+    function: [BACK, ...f(1, 12)],
+    // Landscape: two columns on each side, row by row.
+    left: [['Esc', 'Escape'], ['Tab', 'Tab'], MOD.Control, MOD.Alt, MOD.Super, FUNCTION, ['Home', 'Home'], ['End', 'End']],
+    right: [HIDE, ['Del', 'Delete'], ['PgUp', 'Page_Up'], ['PgDn', 'Page_Down'], UP, DOWN, LEFT, RIGHT],
+    // The way back takes the place of F1, hide stays where it was.
+    leftFunction: [...f(1, 5), BACK, ...f(6, 7)],
+    rightFunction: [HIDE, ...f(8, 12), LEFT, RIGHT],
 };
+export {HIDE};
+
+// Letters of the own layouts. More characters come up on a long press.
+const LETTERS = {
+    ru: {name: 'Русская', rows: ['йцукенгшщзхъ', 'фывапролджэ', 'ячсмитьбю'], more: {е: 'ё', ь: 'ъ'}},
+    us: {
+        name: 'English', rows: ['qwertyuiop', 'asdfghjkl', 'zxcvbnm'],
+        more: {e: 'èéê', u: 'ûüù', i: 'îïí', o: 'ôöò', a: 'àáâ', s: 'ß', c: 'ç', n: 'ñ'},
+    },
+};
+export const OWN_LAYOUTS = Object.keys(LETTERS);
+// Every row is this wide. Twelve letters or ten digits divide it evenly.
+export const ROW = 60;
+const DIGITS = '1234567890';
+
+// Rows of the letter pages in the format of GNOME's keyboard models, plus 'kind', 'hint'
+// and the row's 'gap' and 'weight' for our own layout manager.
+export function keyRows(group, {shift = false, terminal = false, landscape = false} = {}) {
+    const {name, rows, more} = LETTERS[group];
+    const upper = c => shift ? c.toUpperCase() : c;
+    const unit = !landscape && group === 'us' ? 6 : 5;
+    const gap = landscape || unit === 6 ? 6 : 4;
+    const letter = (c, hint) => ({
+        // The popup of the sketch offers the letter itself too.
+        strings: [c, ...hint ?? '', ...more[c] ?? '', ...!hint && more[c] ? c : ''].map(upper), width: unit, kind: 'letter', hint,
+    });
+    const symbol = (text, width) => ({strings: [...text], width, kind: 'letter'});
+    const row = (keys, options) => {
+        const used = keys.reduce((sum, key) => sum + key.width, 0);
+        keys[0].leftOffset = (ROW - used) / 2;
+        return {keys, gap, weight: 64, ...options};
+    };
+
+    const top = [...rows[0]].map((c, i) => letter(c, landscape ? (DIGITS + (group === 'ru' ? '-=' : ''))[i] : undefined));
+    if (landscape && group === 'us')
+        top.push(symbol(shift ? '_-' : '-_', 5), symbol(shift ? '+=' : '=+', 5));
+    const side = (ROW - rows[2].length * unit) / 2;
+    const low = [
+        {action: 'levelSwitch', level: shift ? 'default' : 'shift', iconName: 'osk-shift-symbolic', width: side,
+            kind: shift ? 'on' : 'service'},
+        ...[...rows[2]].map(c => letter(c)),
+        {action: 'delete', iconName: 'osk-delete-symbolic', width: side, kind: 'service'},
+    ];
+
+    const more123 = width => ({action: 'levelSwitch', level: 'opt', label: '?123', width, kind: 'service'});
+    const language = width => ({action: 'languageMenu', iconName: 'osk-layout-symbolic', width, kind: 'service'});
+    const emoji = width => ({action: 'emoji', iconName: 'osk-emoji-picker-symbolic', width, kind: 'service'});
+    const space = width => ({strings: [' '], label: name, width, kind: 'space'});
+    const enter = width => ({keyval: '0xff0d', iconName: 'osk-enter-symbolic', width, kind: 'on'});
+    let last;
+    if (landscape) {
+        last = [more123(7.5), emoji(5), language(5), symbol(',;', 5), space(23.5), symbol('.?!:', 5), enter(9)];
+    } else if (terminal) {
+        last = [more123(8.5), language(6), symbol('/\\|~', 6), symbol('-_+=', 6), space(14),
+            {action: 'hide', iconName: 'osk-hide-symbolic', width: 7, kind: 'service'}, enter(12.5)];
+    } else {
+        last = [more123(8.5), emoji(5.5), language(5.5), symbol(',;', 5), space(20.5), symbol('.?!:', 5), enter(10)];
+    }
+    return [
+        ...landscape ? [] : [row([...DIGITS].map(c => ({strings: [c], width: 6, kind: 'digit'})), {gap: 6, weight: 56})],
+        row(top), row([...rows[1]].map(c => letter(c))), row(low), row(last),
+    ];
+}
+
 const RU = 'ёйцукенгшщзхъфывапролджэячсмитьбю';
 const US = '`qwertyuiop[]asdfghjkl;\'zxcvbnm,.';
 export function shortcutCharacters(str, modifiers) {
