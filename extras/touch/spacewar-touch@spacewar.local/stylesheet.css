@@ -116,8 +116,8 @@
     -natural-hpadding: 9px;
 }
 #panel.spacewar-phone .panel-button.spacewar-app {
-    -minimum-hpadding: 8px;
-    -natural-hpadding: 8px;
+    -minimum-hpadding: 6px;
+    -natural-hpadding: 6px;
 }
 #panel.spacewar-phone .panel-button.clock-display {
     -minimum-hpadding: 4px;

@@ -541,6 +541,7 @@ async function look() {
     await battery(100, 4, 'battery-100');
     mute(true);
     await row('row-3-muted-weak');
+    must(!ext._appName.clutter_text.get_layout().is_ellipsized(), 'the short name of the sketch does not fit');
     // The widest state has to fit everywhere.
     for (const [scale, rotation] of [[2, 0], [1.5, 0], [2, 1], [1.5, 3]]) {
         const exact = await display(scale, rotation);
