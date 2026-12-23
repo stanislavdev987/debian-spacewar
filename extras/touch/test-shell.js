@@ -558,7 +558,8 @@ async function look() {
     await battery(9, 1, 'battery-charging');
     await wifi('');
     await battery(74, 2, 'battery-70');
-    must(others() === at74, 'the panel did not return to its place');
+    await sleep(300);
+    must(others() === at74, `the panel did not return to its place\n${at74}\n${others()}`);
     print('  status: LTE, 5G, 3G, 2G, none, weak, Wi-Fi, mute, 9, 42, 74, 100% and charging');
 
     // The widest window on every other size.

@@ -82,7 +82,7 @@ check() {
     shift
     session "$@" > /tmp/shell.log 2>&1 || rc=$?
     echo "== $name"
-    grep -E '^(OK|FAIL|  [a-z])' /tmp/shell.log || :
+    grep -E '^(OK|FAIL|  [a-z0-9])' /tmp/shell.log || :
     if ! grep -qx SPACEWAR_SHELL_FIT_OK /tmp/shell.log; then
         sed -n '/^FAIL/,/^[^ ]*@/p' /tmp/shell.log
         tail -60 /tmp/shell.log
