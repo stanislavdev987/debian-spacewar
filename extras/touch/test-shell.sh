@@ -11,7 +11,7 @@ from=${SPACEWAR_EXT_SRC:-$src}
 if ! command -v gnome-shell >/dev/null; then
     apt-get -qq update
     apt-get -qq install -y --no-install-recommends gnome-shell gnome-settings-daemon-common \
-        gir1.2-gudev-1.0 python3-dbusmock python3-gi dbus libgl1-mesa-dri libegl1 adwaita-icon-theme fonts-cantarell >/dev/null
+        gir1.2-gudev-1.0 python3-dbusmock python3-gi dbus libgl1-mesa-dri libegl1 adwaita-icon-theme fonts-cantarell fonts-noto-color-emoji >/dev/null
     # dbusmock cannot update a property that is a struct, such as the signal of a modem.
     sed -i 's/value\.conjugate()/value/' /usr/lib/python3/dist-packages/dbusmock/mockobject.py
 fi
