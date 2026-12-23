@@ -25,6 +25,7 @@ cd "$work"
 git checkout -q --detach FETCH_HEAD
 bash "$p/apply"
 python3 -B "$p/../desktop/test-drivers.py" "$work"
+python3 -B "$p/../tests/test-usb-host-lines.py" "$work"
 bash "$p/configure"
 bash "$p/check-config"
 python3 -B "$p/../tests/check-power-parity.py" "$work"
