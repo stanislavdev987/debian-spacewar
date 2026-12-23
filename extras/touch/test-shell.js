@@ -4,6 +4,7 @@
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
+import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -260,6 +261,8 @@ async function transitions() {
     };
     const idle = () => !Main.overview.animationInProgress;
     const {workspace_manager: spaces} = global;
+    const windows = () => global.get_window_actors().map(a => a.meta_window)
+        .filter(w => w.get_window_type() === Meta.WindowType.NORMAL);
 
     await shot('usual');
     await during('overview', async () => {
@@ -278,19 +281,20 @@ async function transitions() {
     await during('window opened', async () => {
         await createTestWindow({width: 400, height: 500});
         await waitTestWindows();
-        await until('second workspace', () => spaces.n_workspaces === 2);
+        await until('window', () => windows().length === 1);
     });
-    const [window] = global.get_window_actors().map(a => a.meta_window);
-    for (const index of [1, 0]) {
+    const [window] = windows();
+    // GNOME keeps an empty workspace at the end: the second one in use adds a third.
+    for (const [index, total] of [[1, 3], [0, 2]]) {
         await during(`window on workspace ${index + 1}`, async () => {
             window.change_workspace_by_index(index, true);
             spaces.get_workspace_by_index(index).activate_with_focus(window, global.get_current_time());
-            await until('workspace', () => spaces.get_active_workspace_index() === index);
+            await until(`${total} workspaces`, () => spaces.get_active_workspace_index() === index && spaces.n_workspaces === total);
         });
     }
     await during('window closed', async () => {
         await destroyTestWindows();
-        await until('one workspace', () => spaces.n_workspaces === 1);
+        await until('no windows', () => windows().length === 0);
     });
     await during('locked', async () => {
         Main.screenShield.lock(true);
