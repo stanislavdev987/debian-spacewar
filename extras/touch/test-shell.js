@@ -142,7 +142,7 @@ async function test() {
             must(!inset.visible && workArea()[1] + h === height - edge, `bottom strut ${workArea()}`);
         } else if (rotation === 3) {
             must(x === edge && w === width - edge, `left strut ${workArea()}`);
-            must(left.get_first_child() === inset && inset.width === edge, 'left inset');
+            must(left.get_children().find(c => c.visible) === inset && inset.width === edge, 'left inset');
         }
         if (rotation)
             must(Main.panel.height === 44, `landscape panel height ${Main.panel.height}`);
