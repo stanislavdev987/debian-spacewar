@@ -705,7 +705,7 @@ export default class SpacewarTouch extends Extension {
         this._commitWrapper = async (str, mods) => {
             if (!this._mods.size)
                 return commit.call(controller, str, mods);
-            const latched = new Set(this._mods);
+            const latched = this._latched();
             this._clear();
             for (const c of shortcutCharacters(str, latched))
                 this._chord(Clutter.unicode_to_keysym(c.codePointAt(0)), latched, mods);
@@ -713,7 +713,7 @@ export default class SpacewarTouch extends Extension {
         this._pressWrapper = value => {
             if (!this._mods.size)
                 return press.call(controller, value);
-            const latched = new Set(this._mods);
+            const latched = this._latched();
             this._clear();
             this._chord(value, latched);
             this._releasedEarly = value;
@@ -751,11 +751,14 @@ export default class SpacewarTouch extends Extension {
         return b;
     }
 
+    // The capitals page is Shift: Ctrl+Shift+C copies in a terminal, Ctrl+C interrupts.
+    _latched() {
+        return new Set(this._keys?.shifted ? [...this._mods, 'Shift'] : this._mods);
+    }
+
     // A key around the letters, with the latched modifiers and the shifted page.
     _pressKey(name) {
-        const names = new Set(this._mods);
-        if (this._keys.shifted)
-            names.add('Shift');
+        const names = this._latched();
         this._clear();
         try {
             this._chord(Clutter[`KEY_${name}`], names, this._actor?._modifiers);

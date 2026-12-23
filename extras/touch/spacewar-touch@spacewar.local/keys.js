@@ -104,7 +104,8 @@ export class Keys {
     _build() {
         const actor = this._actor;
         actor.add_style_class_name('spacewar-keyboard');
-        this._bar = new St.BoxLayout({style_class: 'spacewar-keyboard-bar', x_expand: true});
+        // Its keys expand, but the free height belongs to the letters.
+        this._bar = new St.BoxLayout({style_class: 'spacewar-keyboard-bar', x_expand: true, y_expand: false});
         actor.insert_child_at_index(this._bar, 0);
         // The letters between two blocks. The blocks are shown only in landscape.
         this._body = new St.BoxLayout({style_class: 'spacewar-keyboard-body', x_expand: true, y_expand: true});

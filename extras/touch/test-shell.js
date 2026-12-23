@@ -690,6 +690,9 @@ async function keyboard() {
         await sleep(120);
     };
 
+    // One run shows every fault.
+    const faults = [];
+    const note = (ok, message) => ok || faults.push(message);
     // The keyboard is inside the screen and clear of the camera, keys do not overlap.
     const check = (what, rotation, scale) => {
         const {width, height} = Main.layoutManager.primaryMonitor;
@@ -697,23 +700,23 @@ async function keyboard() {
         const edge = landscape ? Math.ceil(CAMERA.bottom / scale) : 0;
         const [from, to] = [rotation === 3 ? edge : 0, rotation === 1 ? width - edge : width];
         const [x, y, w, h] = box(actor);
-        must(x === from && x + w === to, `${what}: keyboard ${x}+${w}, expected ${from}-${to}`);
-        must(h === Math.round(height * (landscape ? 0.42 : 0.34)) && y + h === height, `${what}: keyboard at ${y}, ${h} high`);
+        note(x === from && x + w === to, `${what}: keyboard ${x}+${w}, expected ${from}-${to}`);
+        note(h === Math.round(height * (landscape ? 0.42 : 0.34)) && y + h === height, `${what}: keyboard at ${y}, ${h} high`);
         const all = buttons().map(b => [texts(b)[0] ?? b.accessible_name ?? 'icon', ...box(b)]);
         let low = Infinity;
         all.forEach(([name, kx, ky, kw, kh], i) => {
-            must(kx >= from && kx + kw <= to && ky >= y && ky + kh <= height, `${what}: ${name} is outside: ${[kx, ky, kw, kh]}`);
-            must(kw >= 24, `${what}: ${name} is ${kw} wide`);
+            note(kx >= from && kx + kw <= to && ky >= y && ky + kh <= height, `${what}: ${name} is outside: ${[kx, ky, kw, kh]}`);
+            note(kw >= 24, `${what}: ${name} is ${kw} wide`);
             low = Math.min(low, kh);
             for (const [other, ox, oy, ow, oh] of all.slice(i + 1)) {
-                must(kx + kw <= ox + 0.01 || ox + ow <= kx + 0.01 || ky + kh <= oy + 0.01 || oy + oh <= ky + 0.01,
+                note(kx + kw <= ox + 0.01 || ox + ow <= kx + 0.01 || ky + kh <= oy + 0.01 || oy + oh <= ky + 0.01,
                     `${what}: ${name} overlaps ${other}`);
             }
         });
-        must(low >= 44, `${what}: a key is ${low} high`);
+        note(low >= 44, `${what}: a key is ${low} high`);
         for (const b of buttons()) {
             for (const t of under(b, a => a instanceof Clutter.Text))
-                must(!t.get_layout().is_ellipsized(), `${what}: ${t.text} is cut off`);
+                note(!t.get_layout().is_ellipsized(), `${what}: ${t.text} is cut off`);
         }
         print(`  ${what}: ${all.length} keys, ${Math.round(w)}x${Math.round(h)}, lowest ${low}`);
     };
@@ -724,8 +727,8 @@ async function keyboard() {
         const exact = await display(scale, rotation);
         const {height} = Main.layoutManager.primaryMonitor;
         const view = async name => {
-            check(`${what} ${name}`, rotation, exact);
             await shot(`keyboard-${what}-${name}`, height);
+            check(`${what} ${name}`, rotation, exact);
         };
         await language('ru');
         await open();
@@ -764,7 +767,7 @@ async function keyboard() {
         for (const action of actions)
             await action();
         await sleep(200);
-        must(sent.join(' ') === expected, `${what}: sent "${sent.join(' ')}", expected "${expected}"`);
+        note(sent.join(' ') === expected, `${what}: sent "${sent.join(' ')}", expected "${expected}"`);
     };
     const tap = name => () => press(find(name));
     const hold = (name, variant) => async () => {
@@ -789,6 +792,7 @@ async function keyboard() {
         await typed('arrows', ['Left', 'Down', 'Up', 'Right'].map(one).join(' '), ...['left', 'down', 'up', 'right'].map(n => () => press(special(n))));
         await typed('Ctrl+C', '+Control_L +c -c -Control_L', tap('Ctrl'), tap('с'));
         must(!find('Ctrl').checked, 'Ctrl stays latched');
+        await typed('Ctrl+Shift+C', '+Control_L +Shift_L +c -c -Shift_L -Control_L', tap('Ctrl'), () => press(special('shift')), tap('С'));
         await typed('F5', one('F5'), tap('F1'), tap('F5'));
         await typed('Alt+F4', '+Alt_L +F4 -F4 -Alt_L', tap('‹'), tap('Alt'), tap('F1'), tap('F4'));
         await close();
@@ -852,6 +856,7 @@ async function keyboard() {
         await close();
     }
     print('OK 5: 10 times off and on, the stock keyboard comes back');
+    must(faults.length === 0, `${faults.length} faults\n  fault: ${faults.slice(0, 40).join('\n  fault: ')}`);
     Main.extensionManager.disableExtension(UUID);
     destroyTestWindows();
 }
