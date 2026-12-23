@@ -8,7 +8,7 @@ import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
-import {createTestWindow, destroyTestWindows, disableHelperAutoExit, sleep, waitTestWindows} from 'resource:///org/gnome/shell/ui/scripting.js';
+import {_spawnPerfHelper, createTestWindow, destroyTestWindows, disableHelperAutoExit, sleep, waitTestWindows} from 'resource:///org/gnome/shell/ui/scripting.js';
 
 const UUID = 'spacewar-touch@spacewar.local';
 const DEST = 'org.gnome.Mutter.DisplayConfig';
@@ -577,8 +577,12 @@ async function look() {
     }
     await display(1.5, 0);
     const windows = () => global.get_window_actors().filter(a => a.meta_window.get_window_type() === Meta.WindowType.NORMAL);
-    // GNOME's helper closes its window by itself after 30 seconds.
+    // GNOME's helper quits by itself after 30 seconds, together with its window.
     if (windows().length === 0) {
+        _spawnPerfHelper();
+        await until('test helper', () => Gio.DBus.session.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus',
+            'org.freedesktop.DBus', 'NameHasOwner', new GLib.Variant('(s)', ['org.gnome.Shell.PerfHelper']),
+            null, Gio.DBusCallFlags.NONE, 2000, null).deepUnpack()[0]);
         await createTestWindow({width: 300, height: 300});
         await waitTestWindows();
     }
