@@ -1,21 +1,52 @@
 // SPDX-License-Identifier: MIT
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import Gio from 'gi://Gio';
 import GUdev from 'gi://GUdev';
 import Graphene from 'gi://Graphene';
 import Meta from 'gi://Meta';
+import Pango from 'gi://Pango';
+import Shell from 'gi://Shell';
 import St from 'gi://St';
-import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
+import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as SystemActions from 'resource:///org/gnome/shell/misc/systemActions.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
-import {MODS, mergedKeys, PAD, chord, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} from './logic.js';
+import {MODS, mergedKeys, PAD, chord, panelFit, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} from './logic.js';
+import {Status} from './status.js';
 
 const KBSETTING = 'screen-keyboard-enabled';
 const KEYBOARD = Clutter.InputDeviceType.KEYBOARD_DEVICE;
 const TERMINAL = Clutter.InputContentPurpose.TERMINAL;
+const BUTTON = 44;
+// The place of the application name never changes, whatever the name is: 150 px of text
+// and the button padding.
+const APP_SLOT = 166;
+// Height of the notifications below the calendar in portrait.
+const NOTIFICATIONS = 320;
+// Free space at the ends of the panel that have no camera.
+const EDGE = {left: 10, right: 4};
+// Indicators from left to right. The first group gives way to the application name when
+// the panel is too narrow. The second one can stop a recording and stays longer.
+const SOFT = ['keyboard', 'a11y', 'dwellClick'];
+const HARD = ['screenSharing', 'screenRecording'];
+// Moves an item out of sight and touch without a new layout pass.
+const AWAY = -10000;
+
+// Moves a child only when it is not there yet: each move costs a relayout.
+function place(box, actor, index) {
+    if (actor.get_parent() !== box) {
+        // Clutter shows a hidden actor when it gets a new parent.
+        const {visible} = actor;
+        actor.get_parent()?.remove_child(actor);
+        box.add_child(actor);
+        actor.visible = visible;
+    }
+    if (box.get_child_at_index(index) !== actor)
+        box.set_child_at_index(actor, index);
+}
 
 function isSpacewarKernel() {
     try {
@@ -45,14 +76,25 @@ export default class SpacewarTouch extends Extension {
         this._signals = [];
         this._layoutKey = null;
         this._user = null;
-        Main.panel.add_style_class_name('spacewar-macos-statusbar');
+        this._stockItems = new Map();
         this._createButtons();
+        // The stock layout gives each side at most half of the panel. Assigning the
+        // method would not reach C, InjectionManager installs it properly.
+        this._injections = new InjectionManager();
+        const extension = this;
+        this._injections.overrideMethod(Object.getPrototypeOf(Main.panel), 'vfunc_allocate',
+            original => function (box) {
+                if (extension._layout)
+                    extension._allocatePanel(this, box);
+                else
+                    original.call(this, box);
+            });
         const {_leftBox: left, _rightBox: right} = Main.panel;
         this._watchSession(Main.layoutManager, 'monitors-changed', () => this._updatePanel());
-        this._watchSession(Main.panel, 'notify::text-direction', () => this._placeInset());
-        // Other extensions may insert their items before the inset.
+        this._watchSession(Main.panel, 'notify::text-direction', () => this._arrange());
+        // Other extensions may insert their items anywhere.
         for (const box of [left, right])
-            this._watchSession(box, 'child-added', () => this._placeInset());
+            this._watchSession(box, 'child-added', () => this._arrange());
         // The panel handles this signal first, so its own items are already placed.
         this._watchSession(Main.sessionMode, 'updated', () => this._syncMode());
         // Connected after the panel's own handler, so no frame shows another background.
@@ -79,12 +121,18 @@ export default class SpacewarTouch extends Extension {
         // The workspace dots change the width of Activities, and with it the position
         // of everything on the left. The panel shows it again on each mode change.
         Main.panel.statusArea.activities?.container.hide();
+        // The lock screen has no clock and no buttons. Empty space of the same width
+        // keeps the status icons where they were.
+        this._buttonsGap.visible = !user;
+        this._clockGap.visible = !user;
+        this._clockGap.width = this._clockWidth ?? 0;
         if (user && !this._user)
             this._enableUser();
         else if (!user && this._user)
             this._disableUser();
         this._user = user;
-        this._placeInset();
+        this._syncStrip();
+        this._arrange();
     }
 
     _enableUser() {
@@ -100,7 +148,12 @@ export default class SpacewarTouch extends Extension {
         this._overrideHardware = false;
         this._physicalNodes = new Set();
         this._recent.show();
+        this._app.container.show();
         this._panel.container.show();
+        const tracker = Shell.WindowTracker.get_default();
+        this._watch(tracker, 'notify::focus-app', () => this._syncApp());
+        this._watch(global.workspace_manager, 'active-workspace-changed', () => this._syncApp());
+        this._syncApp();
         const actions = SystemActions.getDefault();
         const updateLock = () => {
             this._lock.visible = actions.canLockScreen;
@@ -139,26 +192,39 @@ export default class SpacewarTouch extends Extension {
     }
 
     _createButtons() {
-        // Looks like Activities with one workspace, but its width never changes.
-        // The same name gives it the same theme rules.
         this._recent = new St.Button({
-            name: 'panelActivities',
-            style_class: 'panel-button spacewar-recent', accessible_name: 'Недавние',
-            can_focus: true, reactive: true, track_hover: true, width: 44,
-            child: new St.Widget({
-                style_class: 'workspace-dot spacewar-recent-pill',
-                x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
-            }),
+            style_class: 'panel-button', accessible_name: 'Недавние',
+            can_focus: true, reactive: true, track_hover: true,
+            width: BUTTON, height: BUTTON, y_align: Clutter.ActorAlign.CENTER,
+            child: new St.Icon({gicon: this._icon('spacewar-recent-symbolic'), style_class: 'spacewar-panel-icon'}),
         });
         this._recent.connect('clicked', () => {
             if (Main.overview.shouldToggleByCornerOrButton())
                 Main.overview.toggle();
         });
         Main.panel._leftBox.insert_child_at_index(this._recent, 0);
+
+        this._app = new PanelMenu.Button(0, 'Активное приложение');
+        this._app.add_style_class_name('spacewar-app');
+        this._app.x_align = Clutter.ActorAlign.START;
+        this._app.container.set({min_width: 0, natural_width: APP_SLOT});
+        this._appName = new St.Label({style_class: 'spacewar-app-name', y_align: Clutter.ActorAlign.CENTER});
+        this._appName.clutter_text.ellipsize = Pango.EllipsizeMode.END;
+        this._app.add_child(this._appName);
+        this._newWindow = this._app.menu.addAction('Новое окно', () => this._target?.open_new_window(-1));
+        this._app.menu.addAction('Завершить', () => this._target?.request_quit());
+        this._app.menu.connect('open-state-changed', (_menu, open) => {
+            if (open)
+                this._newWindow.visible = this._target?.can_open_new_window() ?? false;
+        });
+        Main.panel.addToStatusArea('spacewar-app', this._app, 1, 'left');
+
         this._panel = new PanelMenu.Button(0.5, 'Клавиатура, окна и масштаб');
         this._panel.add_child(new St.Icon({
-            gicon: this._icon('spacewar-keyboard-symbolic'), style_class: 'spacewar-touch-indicator',
+            gicon: this._icon('spacewar-keyboard-symbolic'), style_class: 'spacewar-panel-icon', icon_size: 25,
         }));
+        this._panel.add_style_class_name('spacewar-touch');
+        this._panel.width = BUTTON;
         this._panel.menu.actor.add_style_class_name('spacewar-touch-menu');
         const item = (name, action) => this._panel.menu.addAction(name, () => {
             this._panel.menu.close();
@@ -179,19 +245,29 @@ export default class SpacewarTouch extends Extension {
                 ? 'Автопоказ разрешён' : 'Автопоказ при подключении клавиатуры выключен');
             this._deviceChanged();
         });
-        Main.panel.addToStatusArea('spacewar-touch', this._panel, 1, 'left');
+        Main.panel.addToStatusArea('spacewar-touch', this._panel, 0, 'right');
         const actions = SystemActions.getDefault();
         this._lock = new St.Button({
-            style_class: 'panel-button spacewar-touch-lock', accessible_name: 'Заблокировать экран',
+            style_class: 'panel-button', accessible_name: 'Заблокировать экран',
             can_focus: true, reactive: true, track_hover: true,
-            child: new St.Icon({gicon: this._icon('spacewar-lock-keyhole-symbolic')}),
+            width: BUTTON, height: BUTTON, y_align: Clutter.ActorAlign.CENTER,
+            child: new St.Icon({gicon: this._icon('spacewar-lock-symbolic'), style_class: 'spacewar-panel-icon'}),
         });
         this._lock.connect('clicked', () => {
             if (actions.canLockScreen)
                 actions.activateLockScreen();
         });
-        Main.panel._leftBox.add_child(this._lock);
+        Main.panel._rightBox.add_child(this._lock);
+        this._buttonsGap = new St.Widget({width: 2 * BUTTON, visible: false});
+        this._clockGap = new St.Widget({visible: false});
+        this._edges = [new St.Widget({width: EDGE.left}), new St.Widget({width: EDGE.right})];
+        Main.panel._leftBox.add_child(this._edges[0]);
+        Main.panel._rightBox.add_child(this._edges[1]);
+        this._status = new Status(Main.panel.statusArea.quickSettings, name => this._icon(name));
+        Main.panel._rightBox.add_child(this._buttonsGap);
+        Main.panel._rightBox.add_child(this._clockGap);
         // Shown by _enableUser(): the lock screen must not offer them.
+        this._app.container.hide();
         this._recent.hide();
         this._panel.container.hide();
         this._lock.hide();
@@ -209,6 +285,9 @@ export default class SpacewarTouch extends Extension {
         this._detach();
         this._removeHandle();
         this._panel.menu.close();
+        this._app.menu.close();
+        this._target = null;
+        this._app.container.hide();
         this._recent.hide();
         this._panel.container.hide();
         this._lock.hide();
@@ -232,8 +311,12 @@ export default class SpacewarTouch extends Extension {
             return;
         const {clock, timeOnly, height} = this._original;
         this._original = null;
+        this._layout = null;
+        this._fit(null);
         Main.panel.remove_style_class_name('spacewar-phone');
         clock.time_only = timeOnly;
+        this._holdDot(false);
+        this._stackCalendar(false);
         Main.panel.set_height(height);
     }
 
@@ -260,7 +343,7 @@ export default class SpacewarTouch extends Extension {
 
     // Changes values in place: the panel is never reset between two layouts.
     _applyPanel(layout) {
-        const {scale, scales, side, edge, portrait} = layout;
+        const {scale, scales, side, edge} = layout;
         const {width, height} = Main.layoutManager.primaryMonitor;
         const key = JSON.stringify([layout, width, height]);
         if (key === this._layoutKey)
@@ -275,12 +358,15 @@ export default class SpacewarTouch extends Extension {
             height: panel.natural_height_set ? panel.natural_height : -1,
         };
         panel.add_style_class_name('spacewar-phone');
-        clock.time_only = portrait || this._original.timeOnly;
+        clock.time_only = true;
+        this._holdDot(true);
+        this._stackCalendar(layout.portrait);
         // Level with the camera when it is above the panel. Items are centered.
-        panel.set_height(side === 'top' ? edge : this._original.height);
+        panel.set_height(side === 'top' ? edge : BUTTON);
+        panel.queue_relayout();
 
         this._inset ??= new St.Widget({style_class: 'spacewar-safe-inset', reactive: false});
-        this._placeInset();
+        this._arrange();
 
         const strut = {
             top: [0, 0, width, edge],
@@ -294,9 +380,10 @@ export default class SpacewarTouch extends Extension {
         this._strut.set_size(strut[2], strut[3]);
         if (created) {
             Main.layoutManager.addChrome(this._strut, {
-                affectsStruts: true, affectsInputRegion: false,
+                affectsStruts: true, affectsInputRegion: false, trackFullscreen: true,
             });
         }
+        this._syncStrip();
 
         const percent = s => `${Math.round(s * 100)}%`;
         this._scale.label.text = `Масштаб окон  ${percent(scale)}`;
@@ -312,23 +399,154 @@ export default class SpacewarTouch extends Extension {
         this._scale.visible = scales.length > 0;
     }
 
-    // A transparent actor keeps the panel items clear of the camera. The left box
-    // starts with it and the right box ends with it, in both text directions.
-    _placeInset() {
-        if (!this._inset)
+    // The notification dot appears beside the clock and a twin on the other side keeps the
+    // clock centered. Here the dot always has its place, so that nothing moves.
+    _holdDot(hold) {
+        const dot = Main.panel.statusArea.dateMenu._indicator;
+        const area = dot?.get_parent();
+        if (!area || hold === !!this._dotSpace)
             return;
-        const {_leftBox: left, _rightBox: right} = Main.panel;
-        const rtl = Main.panel.get_text_direction() === Clutter.TextDirection.RTL;
-        const {width, box} = panelInset(this._layout, rtl);
-        const target = box === 'left' ? left : right;
-        this._inset.set_size(width, 1);
-        this._inset.visible = width > 0;
-        const parent = this._inset.get_parent();
-        if (parent !== target) {
-            parent?.remove_child(this._inset);
-            target.add_child(this._inset);
+        if (hold) {
+            this._dotTwin = area.get_first_child();
+            area.remove_child(this._dotTwin);
+            this._dotSpace = new St.Widget({style_class: 'spacewar-dot-space'});
+            dot.bind_property('visible', this._dotSpace, 'visible',
+                GObject.BindingFlags.SYNC_CREATE | GObject.BindingFlags.INVERT_BOOLEAN);
+            area.add_child(this._dotSpace);
+        } else {
+            this._dotSpace.destroy();
+            area.insert_child_at_index(this._dotTwin, 0);
+            this._dotTwin.visible = dot.visible;
+            this._dotSpace = this._dotTwin = null;
         }
-        target.set_child_at_index(this._inset, box === 'left' ? 0 : target.get_n_children() - 1);
+    }
+
+    // The calendar window is 825 px wide with the notifications beside the calendar. In
+    // portrait they go below it.
+    _stackCalendar(stacked) {
+        const list = Main.panel.statusArea.dateMenu._messageList;
+        const area = list?.get_parent();
+        if (!area)
+            return;
+        const {VERTICAL, HORIZONTAL} = Clutter.Orientation;
+        const {CENTER, FILL} = Clutter.ActorAlign;
+        area.orientation = stacked ? VERTICAL : HORIZONTAL;
+        area.set_child_at_index(list, stacked ? area.get_n_children() - 1 : 0);
+        area.get_child_at_index(stacked ? 0 : 1).x_align = stacked ? CENTER : FILL;
+        // Beside the calendar the list is as high as the calendar.
+        list.set_height(stacked ? NOTIFICATIONS : -1);
+        if (stacked)
+            area.add_style_class_name('spacewar-stacked');
+        else
+            area.remove_style_class_name('spacewar-stacked');
+    }
+
+    // The camera side has the panel colour. Above the panel it would cover the panel.
+    _syncStrip() {
+        if (!this._strut)
+            return;
+        if (this._user && this._layout.side !== 'top')
+            this._strut.add_style_class_name('spacewar-camera-strip');
+        else
+            this._strut.remove_style_class_name('spacewar-camera-strip');
+    }
+
+    _syncApp() {
+        const app = Shell.WindowTracker.get_default().focus_app;
+        this._target = app?.is_on_workspace(global.workspace_manager.get_active_workspace()) ? app : null;
+        this._appName.text = this._target?.get_name() ?? '';
+        // Only the button goes away, its place stays.
+        this._app.visible = this._target !== null;
+    }
+
+    // The whole order of the panel. Shell rebuilds it on each session mode change, and
+    // this runs in the same frame. Children run from right to left in RTL.
+    _arrange() {
+        if (this._arranging)
+            return;
+        this._arranging = true;
+        const {_leftBox: left, _rightBox: right, statusArea} = Main.panel;
+        const rtl = Main.panel.get_text_direction() === Clutter.TextDirection.RTL;
+        const head = [this._recent, this._app.container];
+        const tail = [this._panel.container, this._lock, this._buttonsGap,
+            statusArea.quickSettings?.container, statusArea.dateMenu?.container, this._clockGap, this._edges[1]];
+        let camera = false;
+        if (this._inset && this._layout) {
+            // A transparent actor keeps the items clear of the camera.
+            const {width, box} = panelInset(this._layout, rtl);
+            this._inset.set_size(width, 1);
+            this._inset.visible = width > 0;
+            if (box === 'left') {
+                head.unshift(this._inset);
+                camera = width > 0;
+            } else {
+                tail.push(this._inset);
+            }
+        }
+        // Next to the camera its inset is enough.
+        head.unshift(this._edges[0]);
+        this._edges[0].visible = !camera;
+        head.forEach((actor, i) => place(left, actor, i));
+        [...SOFT, ...HARD].map(role => statusArea[role]?.container).filter(c => c?.get_parent() === right)
+            .forEach((actor, i) => place(right, actor, i));
+        const last = tail.filter(actor => actor);
+        last.forEach(actor => actor.get_parent() !== right && place(right, actor, right.get_n_children()));
+        const start = right.get_n_children() - last.length;
+        last.forEach((actor, i) => place(right, actor, start + i));
+
+        for (const item of Object.values(statusArea)) {
+            if (this._stockItems.has(item))
+                continue;
+            this._stockItems.set(item, item.y_align);
+            item.connectObject('destroy', () => this._stockItems.delete(item), this);
+            item.set({y_align: Clutter.ActorAlign.CENTER, height: BUTTON});
+        }
+        this._arranging = false;
+    }
+
+    // Takes items that do not fit out of sight. Runs inside the allocation, so it may
+    // change only transforms.
+    _fit(fit) {
+        const {statusArea} = Main.panel;
+        this._app.container.translation_x = fit && !fit.app ? AWAY : 0;
+        [...SOFT, ...HARD].map(role => statusArea[role]?.container).filter(c => c?.visible).forEach((actor, i) => {
+            actor.translation_x = fit && i < fit.hidden ? AWAY : 0;
+        });
+    }
+
+    _allocatePanel(panel, box) {
+        panel.set_allocation(box);
+        const [width, height] = [box.x2 - box.x1, box.y2 - box.y1];
+        const natural = actor => actor.visible ? actor.get_preferred_width(-1)[1] : 0;
+        const {_leftBox: left, _centerBox: center, _rightBox: right, statusArea} = panel;
+        if (this._user)
+            this._clockWidth = natural(statusArea.dateMenu.container);
+
+        // The lock screen hides the left side. Count it all the same, so that the
+        // indicators on the right do not come and go.
+        const app = natural(this._app.container);
+        const fixed = natural(left) - app;
+        const widths = roles => roles.map(role => statusArea[role]?.container).filter(c => c?.visible).map(natural);
+        const sizes = {left: 0, center: natural(center), right: natural(right)};
+        const fit = panelFit(width, {
+            fixed: this._user ? fixed : fixed + BUTTON, app: APP_SLOT,
+            right: sizes.right, soft: widths(SOFT), hard: widths(HARD),
+        });
+        this._fit(fit);
+        sizes.left = fixed + Math.min(app, fit.app);
+
+        const rtl = panel.get_text_direction() === Clutter.TextDirection.RTL;
+        const put = (actor, x, size) => {
+            const child = new Clutter.ActorBox();
+            child.set_origin(rtl ? width - x - size : x, 0);
+            child.set_size(size, height);
+            actor.allocate(child);
+        };
+        put(left, 0, sizes.left);
+        put(right, width - sizes.right, sizes.right);
+        // Empty unless another extension uses it.
+        const middle = Math.min((width - sizes.center) / 2, width - sizes.right - sizes.center);
+        put(center, Math.floor(Math.max(sizes.left, middle)), sizes.center);
     }
 
     _setScale(scale) {
@@ -670,17 +888,22 @@ export default class SpacewarTouch extends Extension {
         this._query?.cancel();
         this._query = null;
         this._resetPanel();
-        this._recent.destroy();
-        this._lock.destroy();
-        this._panel.destroy();
-        this._recent = this._lock = this._panel = this._scale = this._layout = null;
-        Main.panel.remove_style_class_name('spacewar-macos-statusbar');
+        this._injections.clear();
+        this._fit(null);
+        this._status.destroy();
+        for (const [item, yAlign] of this._stockItems) {
+            item.disconnectObject(this);
+            item.set({y_align: yAlign, height: -1});
+        }
+        this._stockItems.clear();
+        for (const actor of [this._recent, this._app, this._panel, this._lock, this._buttonsGap, this._clockGap,
+            ...this._edges])
+            actor.destroy();
+        this._recent = this._app = this._appName = this._newWindow = this._panel = this._lock = null;
+        this._buttonsGap = this._clockGap = this._edges = this._status = this._scale = this._injections = null;
         if (Main.overview.visible)
             Main.panel.add_style_pseudo_class('overview');
-        const {_leftBox: left, statusArea: {activities}} = Main.panel;
-        if (activities?.container.get_parent() === left) {
-            left.set_child_at_index(activities.container, 0);
-            activities.container.visible = Main.sessionMode.panel.left.includes('activities');
-        }
+        // Shell puts its own items back where the session mode wants them.
+        Main.panel._updatePanel();
     }
 }

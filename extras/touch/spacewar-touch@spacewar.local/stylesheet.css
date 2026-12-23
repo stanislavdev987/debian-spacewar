@@ -1,3 +1,33 @@
+/* Colours of the panel, in one place. St has no CSS variables.
+ *   #1d1631  panel and the strip beside the camera
+ *   #4b4170  button with an open menu
+ *   #ffffff  text and icons
+ *   #a79fc6  weak or missing mobile network
+ *   #ffb4ab  battery up to 15% */
+#panel.spacewar-phone, .spacewar-camera-strip {
+    background-color: #1d1631;
+}
+#panel.spacewar-phone .panel-button {
+    color: #ffffff;
+}
+#panel.spacewar-phone .panel-button:active,
+#panel.spacewar-phone .panel-button:checked,
+#panel.spacewar-phone .panel-button:focus,
+#panel.spacewar-phone .panel-button.clock-display:active,
+#panel.spacewar-phone .panel-button.clock-display:focus {
+    background-color: #4b4170 !important;
+}
+#panel .spacewar-status-text.spacewar-weak {
+    color: #a79fc6;
+}
+#panel .spacewar-low {
+    color: #ffb4ab;
+}
+/* The lock screen keeps its own background. */
+#panel.spacewar-phone.unlock-screen {
+    background-color: transparent;
+}
+
 .spacewar-touch-top {
     padding: 4px 8px;
     spacing: 6px;
@@ -25,59 +55,80 @@
     margin: 0;
 }
 
-/* macOS Tahoe 26/27 menu-bar cues: transparent surface, readable 22px
- * symbols and 44px hit areas. No panel background, opacity or radius is set
- * here, so Open Bar/Blur My Shell remain the owners of those preferences. */
-#panel.spacewar-macos-statusbar .panel-button {
-    -minimum-hpadding: 8px;
-    -natural-hpadding: 10px;
-    min-width: 44px;
-    min-height: 44px;
-    border-radius: 10px;
-}
-#panel.spacewar-macos-statusbar .panel-button:hover,
-#panel.spacewar-macos-statusbar .panel-button:focus {
-    background-color: rgba(127, 127, 127, 0.18);
-}
-#panel.spacewar-macos-statusbar .panel-button .system-status-icon,
-#panel.spacewar-macos-statusbar .panel-button > StIcon,
-#panel.spacewar-macos-statusbar .spacewar-touch-indicator,
-#panel.spacewar-macos-statusbar .spacewar-touch-lock StIcon {
-    icon-size: 22px;
-}
-#panel.spacewar-macos-statusbar .spacewar-touch-indicator,
-#panel.spacewar-macos-statusbar .spacewar-touch-lock StIcon {
+/* Panel: 44 px buttons, 24 px icons. */
+#panel .spacewar-panel-icon {
+    icon-size: 24px;
     padding: 0;
     margin: 0;
 }
-
+#panel.spacewar-phone .panel-button {
+    -minimum-hpadding: 10px;
+    -natural-hpadding: 10px;
+    border: 0;
+    border-radius: 12px;
+    box-shadow: none;
+}
+/* Its icon is 25 px wide. */
+#panel.spacewar-phone .panel-button.spacewar-touch {
+    -minimum-hpadding: 9px;
+    -natural-hpadding: 9px;
+}
+#panel.spacewar-phone .panel-button.spacewar-app {
+    -minimum-hpadding: 6px;
+    -natural-hpadding: 6px;
+}
+#panel.spacewar-phone .panel-button.clock-display {
+    -minimum-hpadding: 4px;
+    -natural-hpadding: 4px;
+}
+/* The dot has its place right of the time, also when there is none. */
+#panel.spacewar-phone .clock-display-box {
+    spacing: 1px;
+}
+#panel.spacewar-phone .clock-display-box .messages-indicator {
+    icon-size: 10px;
+}
+.spacewar-dot-space {
+    width: 10px;
+}
+/* Stock indicators that are not in the sketch: accessibility, microphone and others. */
+#panel.spacewar-phone .panel-button .system-status-icon {
+    icon-size: 20px;
+    padding: 0;
+    margin: 0;
+}
+#panel.spacewar-phone .panel-status-indicators-box, .spacewar-status {
+    spacing: 8px;
+}
+#panel .spacewar-status-text {
+    font-size: 15px;
+    font-weight: 600;
+    font-feature-settings: "tnum";
+}
+#panel.spacewar-phone .panel-button.clock-display .clock {
+    border: 0;
+    padding: 0 0 0 4px;
+    box-shadow: none;
+    background-color: transparent;
+    font-size: 17px;
+    font-weight: 600;
+}
+#panel .spacewar-app-name {
+    font-size: 17px;
+    font-weight: 700;
+}
+#panel .spacewar-app-name {
+    max-width: 150px;
+}
 /* Equal digit widths: the clock and the battery percentage must not shift. */
 #panel .clock,
 #panel .power-status StLabel {
     font-feature-settings: "tnum";
 }
 
-#panel.spacewar-phone .panel-button {
-    -minimum-hpadding: 2px;
-    -natural-hpadding: 5px;
-}
-#panel.spacewar-phone .panel-button .system-status-icon {
-    padding: 0;
-    margin: 0 2px;
-}
-#panel.spacewar-phone .panel-status-indicators-box {
-    spacing: 2px;
-}
-#panel .spacewar-touch-indicator, #panel .spacewar-touch-lock StIcon {
-    icon-size: 20px;
-    padding: 0 10px;
-}
-#panel .spacewar-touch-lock {
-    min-width: 44px;
-}
-#panel .spacewar-recent-pill {
-    width: 29px;
-    height: 8px;
+.spacewar-stacked .message-list {
+    border: 0;
+    margin: 0;
 }
 .spacewar-touch-menu .popup-menu-item {
     min-height: 40px;

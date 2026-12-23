@@ -32,6 +32,46 @@ export function panelInset({side, edge, inset}, rtl) {
     };
 }
 
+// Shares the panel between both sides. The soft indicators, from left to right, make
+// room for a readable application name. A name that still has no place is hidden, and
+// then the indicators go only as far as the panel needs. Returns the width of the name
+// and the number of hidden indicators.
+const APP_READABLE = 90;
+const APP_MIN = 56;
+export function panelFit(width, {fixed, app, right, soft, hard}) {
+    const free = hidden => Math.floor(width - fixed - right +
+        [...soft, ...hard].slice(0, hidden).reduce((a, b) => a + b, 0));
+    let hidden = 0;
+    while (hidden < soft.length && free(hidden) < Math.min(app, APP_READABLE))
+        hidden++;
+    if (free(hidden) >= Math.min(app, APP_MIN))
+        return {app: Math.min(app, free(hidden)), hidden};
+    hidden = 0;
+    while (hidden < soft.length + hard.length && free(hidden) < 0)
+        hidden++;
+    return {app: 0, hidden};
+}
+
+// Text for MMModemAccessTechnology bits, the fastest one first.
+export function networkText(bits) {
+    for (const [mask, text] of [[0x8000, '5G'], [0x34000, 'LTE'], [0x3be0, '3G'], [0x41e, '2G']]) {
+        if (bits & mask)
+            return text;
+    }
+    return '';
+}
+
+// Number of the Wi-Fi icon, 1 to 3, for the name of the stock icon.
+export function wifiLevel(icon) {
+    const [, level] = /-signal-(\w+)/.exec(icon) ?? [];
+    return {excellent: 3, good: 3, ok: 2}[level] ?? 1;
+}
+
+export function batteryIcon(percent, charging) {
+    const step = Math.round(Math.max(0, Math.min(100, percent)) / 10) * 10;
+    return `spacewar-battery-${charging ? 'charging' : step}-symbolic`;
+}
+
 export const MODS = ['Control', 'Alt', 'Shift', 'Super'];
 export const MOD_KEYS = {
     Control: 'Control_L', Alt: 'Alt_L', Shift: 'Shift_L', Super: 'Super_L',

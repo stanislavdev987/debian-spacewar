@@ -11,7 +11,9 @@ from=${SPACEWAR_EXT_SRC:-$src}
 if ! command -v gnome-shell >/dev/null; then
     apt-get -qq update
     apt-get -qq install -y --no-install-recommends gnome-shell gnome-settings-daemon-common \
-        gir1.2-gudev-1.0 python3-dbusmock python3-gi dbus libgl1-mesa-dri libegl1 adwaita-icon-theme >/dev/null
+        gir1.2-gudev-1.0 python3-dbusmock python3-gi dbus libgl1-mesa-dri libegl1 adwaita-icon-theme fonts-cantarell >/dev/null
+    # dbusmock cannot update a property that is a struct, such as the signal of a modem.
+    sed -i 's/value\.conjugate()/value/' /usr/lib/python3/dist-packages/dbusmock/mockobject.py
 fi
 gnome-shell --version
 id tester >/dev/null 2>&1 || useradd -m tester
@@ -40,13 +42,21 @@ export XDG_RUNTIME_DIR=/run/user/test XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE
 eval "$(dbus-daemon --session --fork --print-address=1 | sed 's/^/export DBUS_SYSTEM_BUS_ADDRESS="/;s/$/"/')"
 python3 -m dbusmock --system --template logind >/tmp/logind.log 2>&1 &
 python3 -m dbusmock --system org.gnome.DisplayManager /org/gnome/DisplayManager/Manager org.gnome.DisplayManager.Manager >/tmp/gdm.log 2>&1 &
-for name in org.freedesktop.login1 org.gnome.DisplayManager; do
+# Battery 74% and a registered LTE modem, as in the approved sketch.
+python3 -m dbusmock --system --template upower --parameters '{"DaemonVersion": "1.0", "OnBattery": true}' >/tmp/upower.log 2>&1 &
+python3 -m dbusmock --system --is-object-manager org.freedesktop.ModemManager1 /org/freedesktop/ModemManager1 org.freedesktop.ModemManager1 >/tmp/modem.log 2>&1 &
+for name in org.freedesktop.login1 org.gnome.DisplayManager org.freedesktop.UPower org.freedesktop.ModemManager1; do
     gdbus wait --address "$DBUS_SYSTEM_BUS_ADDRESS" --timeout 60 "$name"
 done
 gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.gnome.DisplayManager --object-path /org/gnome/DisplayManager/Manager \
     --method org.freedesktop.DBus.Mock.AddProperty org.gnome.DisplayManager.Manager Version '<"48.0">' >/dev/null
 gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.login1 --object-path /org/freedesktop/login1 \
     --method org.freedesktop.DBus.Mock.AddSession c1 seat0 "$UID" tester true >/dev/null
+gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.UPower --object-path /org/freedesktop/UPower \
+    --method org.freedesktop.DBus.Mock.SetupDisplayDevice 2 2 74.0 50.0 100.0 5.0 3600 0 true battery-good-symbolic 1 >/dev/null
+gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.ModemManager1 --object-path /org/freedesktop/ModemManager1 \
+    --method org.freedesktop.DBus.Mock.AddObject /org/freedesktop/ModemManager1/Modem/0 org.freedesktop.ModemManager1.Modem \
+    "{'Plugin': <'qcom-soc'>, 'State': <int32 11>, 'AccessTechnologies': <uint32 16384>, 'SignalQuality': <(uint32 80, true)>}" "[]" >/dev/null
 export XDG_SESSION_ID=c1
 gsettings set org.gnome.shell welcome-dialog-last-shown-version 99
 gsettings set org.gnome.desktop.interface enable-animations "${ANIMATIONS:-false}"
@@ -72,7 +82,7 @@ check() {
     shift
     session "$@" > /tmp/shell.log 2>&1 || rc=$?
     echo "== $name"
-    grep -E '^(OK|FAIL|  [a-z])' /tmp/shell.log || :
+    grep -E '^(OK|FAIL|  [a-z0-9])' /tmp/shell.log || :
     if ! grep -qx SPACEWAR_SHELL_FIT_OK /tmp/shell.log; then
         sed -n '/^FAIL/,/^[^ ]*@/p' /tmp/shell.log
         tail -60 /tmp/shell.log
@@ -82,14 +92,18 @@ check() {
     ! grep -E "JS ERROR.*$uuid|Spacewar Touch:" /tmp/shell.log
 }
 [[ -z ${SPACEWAR_ONLY:-} ]] || { check "$SPACEWAR_ONLY" SPACEWAR_CASE="$SPACEWAR_ONLY" ANIMATIONS=true; exit; }
-check layout
-check transitions SPACEWAR_CASE=transitions ANIMATIONS=true
+# Run every case, so that one run shows all problems.
+failed=0
+check layout || failed=1
+check transitions SPACEWAR_CASE=transitions ANIMATIONS=true || failed=1
+check look SPACEWAR_CASE=look ANIMATIONS=true || failed=1
 
 # The case from A063: version 5 in the home directory hides the packaged one.
 cp -r "$ext" "$home/"
 sed -i 's/"version": [0-9]*/"version": 5/' "$home/$uuid/metadata.json"
 chown -R tester: /home/tester
-check 'old copy' SPACEWAR_CASE=oldCopy
+check 'old copy' SPACEWAR_CASE=oldCopy || failed=1
 rm -r "${home:?}/$uuid"
 runuser -u tester -- env HOME=/home/tester spacewar-touch-copy
+((failed == 0))
 echo SPACEWAR_SHELL_TESTS_OK
