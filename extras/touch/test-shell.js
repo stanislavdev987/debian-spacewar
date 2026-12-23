@@ -292,7 +292,8 @@ async function transitions() {
     await during('window opened', async () => {
         await createTestWindow({width: 400, height: 500});
         await waitTestWindows();
-        await until('window', () => windows().length === 1);
+        // The actor exists before its first frame.
+        await until('painted window', () => windows().length === 1 && frames > 3);
     });
     const [window] = windows();
     // GNOME keeps an empty workspace at the end: the second one in use adds a third.
