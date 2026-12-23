@@ -144,6 +144,17 @@ export class Keys {
         this._landscape = landscape;
         this._mark(this._actor, 'spacewar-landscape', landscape);
         this._actor._updateKeys();
+        this._renewEmoji();
+    }
+
+    // Shell keeps the drawn emoji page although its number of columns has changed.
+    _renewEmoji() {
+        const pager = this._actor._emojiSelection?._emojiPager;
+        if (!pager)
+            return;
+        pager._curPage = null;
+        if (pager.mapped)
+            pager.setCurrentPage(0);
     }
 
     // The first view again, for the next time the keyboard opens.
@@ -327,5 +338,6 @@ export class Keys {
         actor.set({x_align: FILL, translation_x: 0});
         actor._updateKeys();
         actor._relayout();
+        this._renewEmoji();
     }
 }

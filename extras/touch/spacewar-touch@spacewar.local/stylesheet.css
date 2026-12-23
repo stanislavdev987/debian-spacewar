@@ -44,6 +44,9 @@
     background-color: #2f2747;
     color: #ffffff;
 }
+#keyboard.spacewar-keyboard .emoji-page .keyboard-key {
+    background-color: transparent;
+}
 #keyboard.spacewar-keyboard .spacewar-on,
 #keyboard.spacewar-keyboard .keyboard-key:active,
 #keyboard.spacewar-keyboard .keyboard-key:checked,

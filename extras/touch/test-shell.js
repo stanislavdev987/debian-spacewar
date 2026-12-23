@@ -835,13 +835,28 @@ async function keyboard() {
         const exact = await display(scale, rotation);
         check(`turned to ${what}`, rotation, exact);
     }
+    // The first row of emoji: how many, how wide, and only on the background of the keyboard.
+    const emoji = (what, columns) => {
+        const keys = actor._emojiSelection._emojiPager._panel.get_children().filter(c => c.keyButton);
+        const row = keys.filter(k => box(k)[1] === box(keys[0])[1]);
+        note(row.length === columns && box(row[0].keyButton)[2] >= 32, `${what}: ${row.length} emoji, ${box(row[0].keyButton)[2]} wide`);
+        const color = row[1].keyButton.get_theme_node().get_background_color();
+        note(color.alpha === 0, `${what}: emoji on ${color.to_string()}`);
+    };
     await press(special('emoji'));
+    await sleep(300);
+    emoji('landscape', 20);
     await shot('keyboard-emoji-landscape', Main.layoutManager.primaryMonitor.height);
+    await display(2, 0);
+    emoji('turned to portrait', 10);
+    await display(1.5, 1);
     must(actor._emojiSelection.visible && actor._emojiSelection.width > 400, `emoji page is ${actor._emojiSelection.width} wide`);
     await close();
     await display(2, 0);
     await open();
     await press(special('emoji'));
+    await sleep(300);
+    emoji('portrait', 10);
     await shot('keyboard-emoji-portrait', 1200);
     await close();
     await field(Purpose.DIGITS);
