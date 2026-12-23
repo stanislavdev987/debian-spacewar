@@ -117,3 +117,10 @@ test('без штатных модификаторов сохраняется п
     assert.deepEqual(mergedKeys(new Set(['Alt','Control']), undefined,
         {KEY_Control_L: 1, KEY_Alt_L: 2}), [1, 2]);
 });
+test('GNOME узнаёт иконки по первым байтам и перекрашивает только заливку', () => {
+    for (const name of ['spacewar-keyboard-symbolic', 'spacewar-lock-keyhole-symbolic']) {
+        const svg = readFileSync(new URL(`./spacewar-touch@spacewar.local/icons/${name}.svg`, import.meta.url), 'utf8');
+        assert(svg.startsWith('<svg '), name);
+        assert(!/stroke[=-]|fill="none"/.test(svg), name);
+    }
+});

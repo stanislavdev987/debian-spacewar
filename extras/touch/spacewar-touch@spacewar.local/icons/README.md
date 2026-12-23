@@ -7,7 +7,8 @@ The Spacewar status bar uses two Lucide Icons glyphs:
   (source commit `97fcbd189d5f5d855d26bb1698680367cf3d9391)).
 
 The strokes are expanded to filled paths, because GNOME Shell recolours
-symbolic icons only by their fill. The shapes are unchanged.
+symbolic icons only by their fill. The licence comment is inside the `<svg>`
+element: the image loader looks only at the first bytes. The shapes are unchanged.
 
 Lucide is distributed under the ISC License. The two imported glyphs are
 derived from Feather and also carry the MIT notice. The complete notices are

@@ -216,6 +216,9 @@ async function transitions() {
     St.Settings.get().slow_down_factor = PATIENCE;
     must(Main.extensionManager.enableExtension(UUID), 'cannot enable the extension');
     await until('extension', () => Main.extensionManager.lookup(UUID)?.stateObj?._layoutKey);
+    // GNOME starts in the overview.
+    Main.overview.hide();
+    await until('desktop', () => !Main.overview.visible);
     await sleep(1500);
 
     const place = actor => {
@@ -235,9 +238,17 @@ async function transitions() {
     // No broken pictures: every icon on the left must resolve to a real file.
     const theme = new St.IconTheme();
     for (const icon of icons(left)) {
-        const file = theme.lookup_by_gicon(icon.gicon, 22, 0)?.get_filename();
-        if (!file || file.includes('image-missing') || !file.endsWith('-symbolic.svg'))
-            problems.add(`icon ${icon.gicon.to_string()} is ${file}`);
+        const name = icon.gicon.to_string();
+        const info = theme.lookup_by_gicon(icon.gicon, 22, 0);
+        if (!info || info.get_filename()?.includes('image-missing')) {
+            problems.add(`icon ${name} is missing`);
+            continue;
+        }
+        try {
+            must(info.load_icon().get_width() > 0, 'empty');
+        } catch (e) {
+            problems.add(`icon ${name} cannot be loaded: ${e.message}`);
+        }
     }
     must(icons(left).length === 2, `expected two own icons, found ${icons(left).length}`);
 
