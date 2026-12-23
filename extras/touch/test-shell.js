@@ -252,9 +252,10 @@ async function transitions() {
     }
     must(icons(left).length === 2, `expected two own icons, found ${icons(left).length}`);
 
-    let step = 'idle', frames = 0;
+    let step = 'idle', frames = 0, seen = 0;
     const id = global.stage.connect('after-paint', () => {
         frames++;
+        seen = [...tracked.keys()].filter(a => a.mapped).length;
         for (const [actor, at] of tracked) {
             if (actor.mapped && place(actor) !== at)
                 problems.add(`${step}: ${actor} moved: ${at} -> ${place(actor)}`);
@@ -268,7 +269,8 @@ async function transitions() {
         await action();
         await sleep(700 * PATIENCE);
         must(frames > 3, `${name}: only ${frames} frames`);
-        print(`  ${name}: ${frames} frames`);
+        print(`  ${name}: ${frames} frames, ${seen} of ${tracked.size} items shown`);
+        return seen;
     };
     const idle = () => !Main.overview.animationInProgress;
     const {workspace_manager: spaces} = global;
@@ -312,12 +314,17 @@ async function transitions() {
         await destroyTestWindows();
         await until('no windows', () => windows().length === 0);
     });
-    await during('locked', async () => {
+    const status = icons(right).length + right.get_children().filter(c => tracked.has(c)).length;
+    const locked = await during('locked', async () => {
         Main.screenShield.lock(true);
         await until('lock', () => Main.sessionMode.isLocked);
         await sleep(800 * PATIENCE);
+        // GNOME fades to black until the screen is touched.
+        Main.screenShield._wakeUpScreen();
+        await sleep(800 * PATIENCE);
         await shot('locked');
     });
+    must(locked >= status, `only ${locked} of ${status} status items were shown on the lock screen`);
     await during('unlocked', async () => {
         Main.screenShield.deactivate(true);
         await until('unlock', () => !Main.sessionMode.isLocked && !Main.screenShield.active);
