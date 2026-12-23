@@ -223,6 +223,8 @@ export default class SpacewarTouch extends Extension {
         this._panel.add_child(new St.Icon({
             gicon: this._icon('spacewar-keyboard-symbolic'), style_class: 'spacewar-panel-icon', icon_size: 25,
         }));
+        this._panel.add_style_class_name('spacewar-touch');
+        this._panel.width = BUTTON;
         this._panel.menu.actor.add_style_class_name('spacewar-touch-menu');
         const item = (name, action) => this._panel.menu.addAction(name, () => {
             this._panel.menu.close();
