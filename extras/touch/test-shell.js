@@ -748,20 +748,6 @@ async function keyboard() {
         await language('ru');
         await open();
         await view('ru');
-        if (what === '1200x540-camera-right') {
-            // PROBE
-            const probe = step => print(`  probe ${step}: x ${box(actor)[0]} w ${box(actor)[2]} set ${actor.natural_width} margin ${actor.margin_right} align ${actor.x_align}`);
-            probe('own');
-            actor.set({x_align: Clutter.ActorAlign.FILL, margin_right: 68});
-            await sleep(300);
-            probe('margin set');
-            actor.add_style_class_name('probe');
-            await sleep(300);
-            probe('style changed');
-            actor.remove_style_class_name('probe');
-            actor.set({x_align: Clutter.ActorAlign.START, margin_right: 0});
-            await sleep(300);
-        }
         if (rotation === 0) {
             await press(find('Ctrl, Esc, стрелки'));
             await view('ru-keys');

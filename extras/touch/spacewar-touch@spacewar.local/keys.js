@@ -125,6 +125,7 @@ export class Keys {
     }
 
     // Size and side of the keyboard. In landscape it stays clear of the camera strip.
+    // St sets the margins to those of the theme on every style change, so none are used.
     relayout() {
         const monitor = Main.layoutManager.keyboardMonitor;
         if (!monitor)
@@ -210,7 +211,8 @@ export class Keys {
 
     _dress(key, {iconName, hint, kind, action, keyval}) {
         const button = key.keyButton;
-        button.add_style_class_name(`spacewar-${kind ?? (action || keyval ? 'service' : 'letter')}`);
+        const stock = keyval === '0xff0d' ? 'on' : action || keyval ? 'service' : 'letter';
+        button.add_style_class_name(`spacewar-${kind ?? stock}`);
         if (ICONS[iconName]) {
             key._icon.gicon = this._hooks.icon(`spacewar-${ICONS[iconName]}-symbolic`);
             // Shell sets its own shift icon whenever the page changes.
@@ -256,8 +258,10 @@ export class Keys {
             if (first) {
                 const more = this._button(['Ctrl, Esc, стрелки', 'expand']);
                 const hide = this._button(HIDE);
-                more.add_style_class_name('spacewar-chip');
-                hide.add_style_class_name('spacewar-chip');
+                for (const chip of [more, hide]) {
+                    chip.add_style_class_name('spacewar-chip');
+                    chip.x_expand = false;
+                }
                 this._bar.insert_child_at_index(more, 0);
                 this._bar.add_child(hide);
             } else {
@@ -275,7 +279,7 @@ export class Keys {
             style_class: 'keyboard-key spacewar-service', accessible_name: name === 'expand' ? label : value ?? name,
             can_focus: false, reactive: true, track_hover: true,
             toggle_mode: kind === 'mod', checked: kind === 'mod' && this._hooks.latched(value),
-            x_expand: name !== 'expand' && name !== 'hide', y_expand: true,
+            x_expand: true, y_expand: true,
         });
         if (icon)
             button.child = new St.Icon({gicon: this._hooks.icon(`spacewar-${icon}-symbolic`)});

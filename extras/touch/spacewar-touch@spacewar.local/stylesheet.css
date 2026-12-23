@@ -236,6 +236,10 @@
     padding: 0;
     spacing: 0;
 }
+/* Pages with GNOME's own rows. */
+#keyboard.spacewar-landscape .key-container {
+    padding: 2px 3px;
+}
 #keyboard.spacewar-keyboard .word-suggestions {
     min-height: 0;
     padding: 0;
