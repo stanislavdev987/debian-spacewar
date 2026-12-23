@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const code = readFileSync(new URL('./spacewar-touch@spacewar.local/logic.js', import.meta.url), 'utf8');
-const {PAD, MODS, MOD_KEYS, mergedKeys, chord, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
+const {PAD, MODS, MOD_KEYS, mergedKeys, chord, panelFit, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
     await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 
 const spec = ['DSI-1', '', '', ''];
@@ -32,6 +32,21 @@ test('отступ стоит со стороны камеры в LTR и RTL', (
         [{width: 94, box: 'left'}, {width: 68, box: 'right'}, {width: 0, box: 'left'}, {width: 68, box: 'left'}]);
     assert.deepEqual([0, 1, 2, 3].map(r => at(r, true)),
         [{width: 94, box: 'right'}, {width: 68, box: 'left'}, {width: 0, box: 'right'}, {width: 68, box: 'right'}]);
+});
+test('место на панели: сначала уступает имя приложения, потом раскладка', () => {
+    const fit = (width, extras) => panelFit(width, {fixed: 138, app: 166, right: 280 + extras.reduce((a, b) => a + b, 0), extras});
+    assert.deepEqual(fit(1200, [40, 44]), {app: 166, hidden: 0});
+    assert.deepEqual(fit(540, []), {app: 122, hidden: 0});        // имя с многоточием
+    assert.deepEqual(fit(540, [40, 44]), {app: 0, hidden: 0});    // имя скрыто, индикаторы на месте
+    assert.deepEqual(fit(480, [40, 44]), {app: 0, hidden: 1});    // теперь и раскладка
+    assert.deepEqual(fit(430, [40, 44]), {app: 0, hidden: 2});
+    assert.deepEqual(fit(300, [40, 44]), {app: 0, hidden: 2});    // свои кнопки не прячем
+    for (let width = 360; width <= 1300; width++) {
+        const {app, hidden} = fit(width, [40, 44]);
+        const used = 138 + app + 280 + [40, 44].slice(hidden).reduce((a, b) => a + b, 0);
+        assert(width < 418 || used <= width, `${width}: ${used}`);
+        assert(!hidden || !app);
+    }
 });
 test('оставляем штатную геометрию для внешнего экрана и неподдерживаемых режимов', () => {
     for (const change of [
@@ -118,7 +133,7 @@ test('без штатных модификаторов сохраняется п
         {KEY_Control_L: 1, KEY_Alt_L: 2}), [1, 2]);
 });
 test('GNOME узнаёт иконки по первым байтам и перекрашивает только заливку', () => {
-    for (const name of ['spacewar-keyboard-symbolic', 'spacewar-lock-keyhole-symbolic']) {
+    for (const name of ['spacewar-keyboard-symbolic', 'spacewar-lock-keyhole-symbolic', 'spacewar-recent-symbolic']) {
         const svg = readFileSync(new URL(`./spacewar-touch@spacewar.local/icons/${name}.svg`, import.meta.url), 'utf8');
         assert(svg.startsWith('<svg '), name);
         assert(!/stroke[=-]|fill="none"/.test(svg), name);

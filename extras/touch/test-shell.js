@@ -77,7 +77,7 @@ function checkPortrait(ext, scale, rtl = false) {
     const limit = CAMERA.right / scale;
     for (const b of [left, center, right]) {
         for (const c of b.get_children()) {
-            if (!c.visible || c === ext._inset || c.width === 0)
+            if (!c.visible || [ext._inset, ext._buttonsGap, ext._clockGap].includes(c) || c.width === 0 || c.translation_x)
                 continue;
             const [x, y, w, h] = box(c);
             must(x >= limit - 0.01, `item under the camera at ${scale}, rtl ${rtl}: ${x} < ${limit}`);
@@ -92,9 +92,14 @@ function workArea() {
     return [x, y, width, height];
 }
 
+// Everything disable() has to give back.
+const stock = () => JSON.stringify([left, center, right].map(b => b.get_children().map(c => {
+    const item = c.child ?? c;
+    return [String(item), c.visible, c.translation_x, item.y_align, item.natural_height_set, box(c)];
+})).concat([box(Main.panel), Main.panel.style_class, workArea()]));
+
 async function test() {
-    const stockChildren = left.get_children();
-    const stockHeight = Main.panel.height;
+    const before0 = stock();
 
     // desktop/monitors.xml with this monitor's identity must give 200% from the start.
     const [, , [logical]] = (await call('GetCurrentState', null)).recursiveUnpack();
@@ -133,7 +138,8 @@ async function test() {
             must(left.get_first_child() === inset && inset.width === edge, 'left inset');
         }
         if (rotation)
-            must(Main.panel.height === stockHeight, `landscape panel height ${Main.panel.height}, stock ${stockHeight}`);
+            must(Main.panel.height === 44, `landscape panel height ${Main.panel.height}`);
+        must(ext._strut.has_style_class_name('spacewar-camera-strip') === (rotation !== 0), 'camera strip');
     }
     must(blocks() === reference[1.5], `panel moved after a full turn ${reference[1.5]} -> ${blocks()}`);
     await display(2, 0);
@@ -166,7 +172,7 @@ async function test() {
             `same ${info.stateObj === ext}, active ${ext._active}, modes ${info.sessionModes}, ` +
             `mode ${Main.sessionMode.currentMode}, error ${info.error}`);
         must(ext._strut === strut && ext._inset === inset, 'the lock rebuilt the panel');
-        must(!ext._recent.visible && !ext._panel.container.visible && !ext._lock.visible && !ext._panel.menu.isOpen,
+        must(!ext._recent.visible && !ext._app.container.visible && !ext._panel.container.visible && !ext._lock.visible && !ext._panel.menu.isOpen,
             'buttons on the lock screen');
         must(!activities.visible, 'Activities on the lock screen');
         must(ext._signals.length === 0 && !ext._actor && !ext._handle, 'user hooks on the lock screen');
@@ -203,10 +209,8 @@ async function test() {
     Main.extensionManager.disableExtension(UUID);
     await until('disable', () => !ext._active);
     await sleep(300);
-    must(JSON.stringify(left.get_children().map(String)) === JSON.stringify(stockChildren.map(String)) &&
-        Main.panel.height === stockHeight, 'the stock panel was not restored');
-    must(workArea()[1] === stockHeight, 'the strut stayed');
-    must(activities.visible, 'Activities was not restored');
+    await display(2, 0);
+    must(stock() === before0, `the stock panel was not restored\n${before0}\n${stock()}`);
     print('OK 8: disabling restores the stock panel');
 }
 
@@ -219,6 +223,8 @@ async function transitions() {
     // GNOME starts in the overview.
     Main.overview.hide();
     await until('desktop', () => !Main.overview.visible);
+    // The application name has its full place here.
+    await display(1.5, 0);
     await sleep(1500);
 
     const place = actor => {
@@ -231,13 +237,15 @@ async function transitions() {
     const icons = actor => actor.get_children().filter(c => c.visible)
         .flatMap(c => c instanceof St.Icon ? [c] : icons(c));
     const items = [left, center, right].flatMap(b => b.get_children()).filter(c => c.visible && c.width > 0);
+    must(items.length >= 9, `only ${items.length} items`);
     const tracked = new Map([...items, ...items.flatMap(icons)].map(a => [a, place(a)]));
     const background = () => Main.panel.get_theme_node().get_background_color().to_string();
     const usual = background();
 
-    // No broken pictures: every icon on the left must resolve to a real file.
+    // No broken pictures: every own icon must resolve to a real file.
     const theme = new St.IconTheme();
-    for (const icon of icons(left)) {
+    const own = [...icons(left), ...icons(right)].filter(i => i.gicon instanceof Gio.FileIcon);
+    for (const icon of own) {
         const name = icon.gicon.to_string();
         const info = theme.lookup_by_gicon(icon.gicon, 22, 0);
         if (!info || info.get_filename()?.includes('image-missing')) {
@@ -250,7 +258,7 @@ async function transitions() {
             problems.add(`icon ${name} cannot be loaded: ${e.message}`);
         }
     }
-    must(icons(left).length === 2, `expected two own icons, found ${icons(left).length}`);
+    must(own.length === 3, `expected three own icons, found ${own.length}`);
 
     let step = 'idle', frames = 0, seen = 0;
     const id = global.stage.connect('after-paint', () => {
@@ -314,7 +322,8 @@ async function transitions() {
         await destroyTestWindows();
         await until('no windows', () => windows().length === 0);
     });
-    const status = icons(right).length + right.get_children().filter(c => tracked.has(c)).length;
+    const status = ['keyboard', 'a11y', 'quickSettings'].map(role => Main.panel.statusArea[role].container)
+        .filter(c => tracked.has(c)).reduce((n, c) => n + 1 + icons(c).length, 0);
     const locked = await during('locked', async () => {
         Main.screenShield.lock(true);
         await until('lock', () => Main.sessionMode.isLocked);
@@ -335,13 +344,138 @@ async function transitions() {
 }
 const problems = new Set();
 
-async function shot(name) {
+async function shot(name, height = Main.panel.height + 8) {
     const dir = GLib.getenv('SPACEWAR_SHOTS');
     if (!dir)
         return;
     const stream = Gio.File.new_for_path(`${dir}/${name}.png`).replace(null, false, Gio.FileCreateFlags.NONE, null);
-    await new Shell.Screenshot().screenshot_area(0, 0, Main.panel.width, Main.panel.height + 8, stream);
+    await new Shell.Screenshot().screenshot_area(0, 0, global.screen_width, height, stream);
     stream.close(null);
+}
+
+// The look: every size and side from the specification, nothing cut off or overlapping.
+async function look() {
+    const {statusArea} = Main.panel;
+    await until('indicators', () => statusArea.quickSettings._system);
+    // Like on the phone: mobile network, sound, battery with a percentage.
+    global.context.unsafe_mode = false;
+    const {_indicators: status, _system: system} = statusArea.quickSettings;
+    for (const icon_name of ['audio-volume-high-symbolic', 'network-cellular-signal-good-symbolic'])
+        status.insert_child_at_index(new St.Icon({icon_name, style_class: 'system-status-icon'}), 0);
+    system._percentageLabel.text = '74%';
+    system._percentageLabel.show();
+    system._indicator.icon_name = 'battery-level-70-symbolic';
+    Main.overview.hide();
+    await until('desktop', () => !Main.overview.visible);
+    await sleep(500);
+    const before = stock();
+
+    must(Main.extensionManager.enableExtension(UUID), 'cannot enable the extension');
+    await until('extension', () => Main.extensionManager.lookup(UUID)?.stateObj?._layoutKey);
+    const ext = Main.extensionManager.lookup(UUID).stateObj;
+    await createTestWindow({width: 300, height: 300});
+    await waitTestWindows();
+    await until('application name', () => ext._app.visible);
+    must(ext._appName.text === ext._target.get_name(), 'wrong application name');
+
+    const named = () => ({
+        recent: ext._recent, name: ext._app.visible ? ext._app : null, touch: ext._panel, lock: ext._lock,
+        layout: statusArea.keyboard, a11y: statusArea.a11y, status: statusArea.quickSettings, clock: statusArea.dateMenu,
+    });
+    // Visible items from left to right with their edges.
+    const shown = () => Object.entries(named()).filter(([, a]) => a?.mapped && (a.container ?? a).translation_x === 0)
+        .map(([name, a]) => [name, ...box(a)]).sort((a, b) => a[1] - b[1]);
+    const fits = (what, from, to) => {
+        const items = shown();
+        let end = from;
+        for (const [name, x, , w, h] of items) {
+            must(x >= end - 0.01, `${what}: ${name} starts at ${x}, before ${end}`);
+            must(h === 44, `${what}: ${name} is ${h} high`);
+            end = x + w;
+        }
+        must(end <= to + 0.01, `${what}: ends at ${end}, limit ${to}`);
+        for (const [name, order] of [['recent', 0], ['clock', items.length - 1]])
+            must(items[order][0] === name, `${what}: ${name} is not at its end`);
+        print(`  ${what}: ${items.map(([n, x, , w]) => `${n} ${Math.round(x)}+${Math.round(w)}`).join(', ')}`);
+    };
+    const names = ['Файлы', 'Очень длинное имя приложения для проверки', ''];
+    const setName = name => {
+        ext._appName.text = name;
+        ext._app.visible = name !== '';
+    };
+    const others = () => JSON.stringify(shown().filter(([n]) => n !== 'name'));
+
+    for (const [what, scale, rotation] of [['540x1200', 2, 0], ['720x1600', 1.5, 0], ['1200x540-camera-right', 2, 1],
+        ['1200x540-camera-left', 2, 3], ['1600x720-camera-right', 1.5, 1], ['1600x720-camera-left', 1.5, 3]]) {
+        await display(scale, rotation);
+        const {width, height} = Main.layoutManager.primaryMonitor;
+        const edge = Math.ceil(CAMERA.bottom / scale);
+        const [from, to] = {0: [CAMERA.right / scale, width], 1: [0, width - edge], 3: [edge, width]}[rotation];
+        setName(names[0]);
+        await sleep(300);
+        fits(what, from, to);
+        const still = others();
+        for (const name of [...names, names[0]]) {
+            setName(name);
+            await sleep(200);
+            must(others() === still, `${what}: the name ${name} moved the others`);
+        }
+        await shot(what, height);
+    }
+    print('OK 1: every size and both camera sides');
+
+    // Without the extra indicators 200% has room for a shortened name.
+    await display(2, 0);
+    const a11y = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y'});
+    a11y.set_boolean('always-show-universal-access-status', false);
+    statusArea.keyboard.container.hide();
+    setName(names[1]);
+    await sleep(400);
+    fits('540x1200 without extra indicators', CAMERA.right / 2, 540);
+    must(shown().some(([n]) => n === 'name'), 'no name');
+    await shot('540x1200-long-name', 1200);
+    a11y.reset('always-show-universal-access-status');
+    statusArea.keyboard.container.show();
+
+    await display(1.5, 0);
+    setName(names[0]);
+    for (const [name, button] of [['app-menu', ext._app], ['calendar', statusArea.dateMenu], ['quick-settings', statusArea.quickSettings]]) {
+        button.menu.open(false);
+        await sleep(500);
+        const [x, , w] = box(button.menu.actor);
+        must(x >= 0 && x + w <= 720.01, `${name} is cut off: ${x}+${w}`);
+        const color = button.get_theme_node().get_background_color().to_string();
+        must(color === '#4b4170ff', `${name}: open button is ${color}`);
+        await shot(name, 1600);
+        button.menu.close(false);
+        await sleep(300);
+    }
+    const windows = () => global.get_window_actors().filter(a => a.meta_window.get_window_type() === Meta.WindowType.NORMAL);
+    ext._app.menu.open(false);
+    must(ext._newWindow.visible === ext._target.can_open_new_window(), 'wrong New window item');
+    ext._app.menu._getMenuItems().at(-1).activate(Clutter.get_current_event());
+    await until('quit', () => windows().length === 0);
+    await until('empty name', () => !ext._app.visible);
+    print('OK 2: names, menus and quitting an application');
+
+    await display(2, 0);
+    Main.extensionManager.disableExtension(UUID);
+    await until('disable', () => !ext._active);
+    await sleep(400);
+    let size;
+    for (let i = 0; i < 10; i++) {
+        must(stock() === before, `cycle ${i}: the stock panel was not restored\n${before}\n${stock()}`);
+        size ??= count(Main.layoutManager.uiGroup);
+        must(count(Main.layoutManager.uiGroup) === size, `cycle ${i}: ${size} actors became ${count(Main.layoutManager.uiGroup)}`);
+        Main.extensionManager.enableExtension(UUID);
+        await until('enable', () => ext._active && ext._layoutKey);
+        await sleep(200);
+        fits(`enabled again ${i + 1}`, CAMERA.right / 2, 540);
+        Main.extensionManager.disableExtension(UUID);
+        await until('disable', () => !ext._active);
+        await sleep(300);
+    }
+    print(`OK 3: 10 times off and on, the stock panel comes back, ${size} actors`);
 }
 
 // An old copy in the home directory hides the packaged extension. The packaged
@@ -375,7 +509,7 @@ export async function run() {
         return;
     }
     try {
-        await ({transitions, oldCopy}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
+        await ({transitions, look, oldCopy}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
         print('SPACEWAR_SHELL_FIT_OK');
     } catch (e) {
         print(`FAIL: ${e.message}\n${e.stack}`);

@@ -31,7 +31,7 @@ for f in metadata.json extension.js logic.js stylesheet.css; do
 done
 # Lucide keyboard/lock glyphs are vendored with their ISC/MIT notices. The
 # extension loads them by path: hicolor has no scalable/symbolic directory.
-for f in spacewar-keyboard-symbolic.svg spacewar-lock-keyhole-symbolic.svg; do
+for f in spacewar-{keyboard,lock-keyhole,recent}-symbolic.svg; do
     install -Dm644 "$uuid/icons/$f" "$dest/icons/$f"
 done
 install -Dm755 spacewar-touch-run "$root/usr/bin/spacewar-touch-run"

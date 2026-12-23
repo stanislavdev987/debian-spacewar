@@ -11,7 +11,7 @@ from=${SPACEWAR_EXT_SRC:-$src}
 if ! command -v gnome-shell >/dev/null; then
     apt-get -qq update
     apt-get -qq install -y --no-install-recommends gnome-shell gnome-settings-daemon-common \
-        gir1.2-gudev-1.0 python3-dbusmock python3-gi dbus libgl1-mesa-dri libegl1 adwaita-icon-theme >/dev/null
+        gir1.2-gudev-1.0 python3-dbusmock python3-gi dbus libgl1-mesa-dri libegl1 adwaita-icon-theme fonts-cantarell >/dev/null
 fi
 gnome-shell --version
 id tester >/dev/null 2>&1 || useradd -m tester
@@ -84,6 +84,7 @@ check() {
 [[ -z ${SPACEWAR_ONLY:-} ]] || { check "$SPACEWAR_ONLY" SPACEWAR_CASE="$SPACEWAR_ONLY" ANIMATIONS=true; exit; }
 check layout
 check transitions SPACEWAR_CASE=transitions ANIMATIONS=true
+check look SPACEWAR_CASE=look ANIMATIONS=true
 
 # The case from A063: version 5 in the home directory hides the packaged one.
 cp -r "$ext" "$home/"

@@ -32,6 +32,18 @@ export function panelInset({side, edge, inset}, rtl) {
     };
 }
 
+// Shares the panel between both sides. The application name gives way first, then
+// the extra indicators from left to right. The name is not cut below APP_MIN.
+const APP_MIN = 56;
+export function panelFit(width, {fixed, app, right, extras}) {
+    let hidden = 0;
+    while (fixed + right > width && hidden < extras.length)
+        right -= extras[hidden++];
+    const room = Math.max(0, Math.floor(width - fixed - right));
+    const fits = !hidden && room >= Math.min(app, APP_MIN);
+    return {app: fits ? Math.min(app, room) : 0, hidden};
+}
+
 export const MODS = ['Control', 'Alt', 'Shift', 'Super'];
 export const MOD_KEYS = {
     Control: 'Control_L', Alt: 'Alt_L', Shift: 'Shift_L', Super: 'Super_L',
