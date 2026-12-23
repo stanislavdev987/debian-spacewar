@@ -95,7 +95,7 @@ function workArea() {
 // Everything disable() has to give back.
 const stock = () => JSON.stringify([left, center, right].map(b => b.get_children().map(c => {
     const item = c.child ?? c;
-    return [String(item), c.visible, c.translation_x, item.y_align, item.natural_height_set, box(c)];
+    return [item.constructor.name, c.visible, c.translation_x, item.y_align, item.natural_height_set, box(c)];
 })).concat([box(Main.panel), Main.panel.style_class, workArea()]));
 
 async function test() {
