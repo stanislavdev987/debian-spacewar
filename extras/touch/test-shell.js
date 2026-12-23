@@ -23,13 +23,13 @@ function must(ok, message) {
         throw new Error(message);
 }
 
-async function until(what, ready) {
+async function until(what, ready, state = () => '') {
     for (let i = 0; i < 100 * PATIENCE; i++) {
         if (ready())
             return;
         await sleep(100);
     }
-    throw new Error(`timeout: ${what}`);
+    throw new Error(`timeout: ${what} ${state()}`);
 }
 
 function call(method, args) {
@@ -289,22 +289,26 @@ async function transitions() {
         Main.overview.hide();
         await until('desktop', () => !Main.overview.visible);
     });
-    await during('window opened', async () => {
-        await createTestWindow({width: 400, height: 500});
-        await waitTestWindows();
-        // The actor exists before its first frame.
-        await until('painted window', () => windows().length === 1 && frames > 3);
-    });
-    const [window] = windows();
-    // GNOME keeps an empty workspace at the end: the second one in use adds a third.
-    for (const [index, total] of [[1, 3], [0, 2]]) {
-        await during(`window on workspace ${index + 1}`, async () => {
-            window.change_workspace_by_index(index, true);
-            spaces.get_workspace_by_index(index).activate_with_focus(window, global.get_current_time());
-            await until(`${total} workspaces`, () => spaces.get_active_workspace_index() === index && spaces.n_workspaces === total);
+    for (const total of [1, 2]) {
+        await during(`window ${total} opened`, async () => {
+            await createTestWindow({width: 400, height: 500});
+            await waitTestWindows();
+            // The actor exists before its first frame.
+            await until('painted window', () => windows().length === total && frames > 3);
         });
     }
-    await during('window closed', async () => {
+    // GNOME keeps one empty workspace at the end and removes the others, so only a
+    // second window can fill a second workspace and add a third one.
+    const [, window] = windows();
+    for (const [index, total] of [[1, 3], [0, 2]]) {
+        await during(`window moved to workspace ${index + 1}`, async () => {
+            window.change_workspace_by_index(index, true);
+            spaces.get_workspace_by_index(index).activate_with_focus(window, global.get_current_time());
+            await until(`${total} workspaces`, () => spaces.get_active_workspace_index() === index &&
+                spaces.n_workspaces === total, () => `${spaces.get_active_workspace_index() + 1} of ${spaces.n_workspaces}`);
+        });
+    }
+    await during('windows closed', async () => {
         await destroyTestWindows();
         await until('no windows', () => windows().length === 0);
     });
