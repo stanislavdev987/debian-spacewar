@@ -494,6 +494,7 @@ async function look() {
         icon.set({icon_name: `network-wireless-signal-${level}-symbolic`, visible: level !== ''});
         must(view._wifi.visible === (level !== '') && view._text.visible === (level === ''), `Wi-Fi ${level}`);
     };
+    const {icon_name, visible} = quick._volumeOutput._indicator;
     const mute = on => {
         quick._volumeOutput._indicator.set({icon_name: `audio-volume-${on ? 'muted' : 'high'}-symbolic`, visible: true});
         must(view._muted.visible === on && !quick._volumeOutput.mapped, `mute ${on}`);
@@ -577,6 +578,7 @@ async function look() {
     }
     await display(1.5, 0);
     const windows = () => global.get_window_actors().filter(a => a.meta_window.get_window_type() === Meta.WindowType.NORMAL);
+    quick._volumeOutput._indicator.set({icon_name, visible});
     // GNOME's helper quits by itself after 30 seconds, together with its window.
     if (windows().length === 0) {
         _spawnPerfHelper();
