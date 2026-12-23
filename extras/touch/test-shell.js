@@ -346,6 +346,8 @@ async function transitions() {
         await until('unlock', () => !Main.sessionMode.isLocked && !Main.screenShield.active);
     });
     global.stage.disconnect(id);
+    await sleep(1000);
+    print('  the frames are checked');
     must(problems.size === 0, `${problems.size} problems\n${[...problems].slice(0, 12).join('\n')}`);
     print(`OK: ${tracked.size} panel items and the background never changed, the icons are real`);
 }
@@ -892,6 +894,26 @@ async function keyboard() {
         await close();
     }
     print('OK 5: 10 times off and on, the stock keyboard comes back');
+
+    // The lock screen has the stock keyboard, the user gets ours back.
+    await enable();
+    const styled = () => Main.keyboard.keyboardActor?.has_style_class_name('spacewar-keyboard') ?? false;
+    for (let i = 0; i < 6; i++) {
+        Main.screenShield.lock(i % 2 === 0);
+        await until('lock', () => Main.sessionMode.isLocked);
+        await sleep(500);
+        note(!ext._keys && !styled(), `lock ${i + 1}: our keyboard on the lock screen`);
+        Main.screenShield.deactivate(i % 2 === 0);
+        await until('unlock', () => !Main.sessionMode.isLocked && !Main.screenShield.active);
+        await sleep(500);
+        note(ext._keys && ext._actor === Main.keyboard.keyboardActor && styled(), `unlock ${i + 1}: the keyboard is stock`);
+    }
+    Main.keyboard.open(Main.layoutManager.focusIndex);
+    await until('open after unlocking', () => Main.keyboard.visible);
+    await sleep(500);
+    note(ext._keys?._plan && Main.keyboard.keyboardActor._currentPage.spacewarRows?.length === 5, 'other rows after unlocking');
+    Main.keyboard.close();
+    print('OK 6: 6 locks, stock keyboard on the lock screen, ours after it');
     must(faults.length === 0, `${faults.length} faults`);
     Main.extensionManager.disableExtension(UUID);
     destroyTestWindows();

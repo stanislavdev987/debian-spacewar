@@ -89,22 +89,29 @@ check() {
         echo "gnome-shell: $rc"
         return 1
     fi
-    ! grep -E "JS ERROR.*$uuid|Spacewar Touch:" /tmp/shell.log
+    ! grep -E -B6 -A6 "JS ERROR.*$uuid|Spacewar Touch:" /tmp/shell.log
 }
-[[ -z ${SPACEWAR_ONLY:-} ]] || { check "$SPACEWAR_ONLY" SPACEWAR_CASE="$SPACEWAR_ONLY" ANIMATIONS=true; exit; }
-# Run every case, so that one run shows all problems.
+run() {
+    case $1 in
+        layout) check layout ;;
+        transitions | look | keyboard) check "$1" SPACEWAR_CASE="$1" ANIMATIONS=true ;;
+        old-copy)
+            # The case from A063: version 5 in the home directory hides the packaged one.
+            local rc=0
+            cp -r "$ext" "$home/"
+            sed -i 's/"version": [0-9]*/"version": 5/' "$home/$uuid/metadata.json"
+            chown -R tester: /home/tester
+            check 'old copy' SPACEWAR_CASE=oldCopy || rc=1
+            rm -r "${home:?}/$uuid"
+            runuser -u tester -- env HOME=/home/tester spacewar-touch-copy || rc=1
+            return "$rc" ;;
+        *) echo "unknown case $1" >&2; return 64 ;;
+    esac
+}
+# Run every case, so that one run shows all problems. CI gives each case its own job.
 failed=0
-check layout || failed=1
-check transitions SPACEWAR_CASE=transitions ANIMATIONS=true || failed=1
-check look SPACEWAR_CASE=look ANIMATIONS=true || failed=1
-check keyboard SPACEWAR_CASE=keyboard ANIMATIONS=true || failed=1
-
-# The case from A063: version 5 in the home directory hides the packaged one.
-cp -r "$ext" "$home/"
-sed -i 's/"version": [0-9]*/"version": 5/' "$home/$uuid/metadata.json"
-chown -R tester: /home/tester
-check 'old copy' SPACEWAR_CASE=oldCopy || failed=1
-rm -r "${home:?}/$uuid"
-runuser -u tester -- env HOME=/home/tester spacewar-touch-copy
+for name in ${SPACEWAR_ONLY:-layout transitions look keyboard old-copy}; do
+    run "$name" || failed=1
+done
 ((failed == 0))
 echo SPACEWAR_SHELL_TESTS_OK
