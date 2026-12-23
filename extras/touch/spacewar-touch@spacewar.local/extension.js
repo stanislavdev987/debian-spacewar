@@ -282,6 +282,7 @@ export default class SpacewarTouch extends Extension {
             obj.disconnect(id);
         this._signals = [];
         this._detach();
+        this._gone = null;
         this._removeHandle();
         this._panel.menu.close();
         this._app.menu.close();
@@ -663,7 +664,8 @@ export default class SpacewarTouch extends Extension {
 
     _attach() {
         const actor = Main.keyboard.keyboardActor;
-        if (actor === this._actor)
+        // Shell still offers its destroyed keyboard while it shuts down.
+        if (actor === this._actor || (actor && actor === this._gone))
             return;
         this._detach();
         if (!actor)
@@ -677,6 +679,7 @@ export default class SpacewarTouch extends Extension {
         this._actor = actor;
         this._controller = controller;
         this._destroyId = actor.connect('destroy', () => {
+            this._gone = actor;
             this._releasedEarly = undefined;
             this._destroyId = this._visibilityId = 0;
             this._keys?.destroy(false);
