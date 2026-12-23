@@ -30,8 +30,11 @@ const AWAY = -10000;
 // Moves a child only when it is not there yet: each move costs a relayout.
 function place(box, actor, index) {
     if (actor.get_parent() !== box) {
+        // Clutter shows a hidden actor when it gets a new parent.
+        const {visible} = actor;
         actor.get_parent()?.remove_child(actor);
         box.add_child(actor);
+        actor.visible = visible;
     }
     if (box.get_child_at_index(index) !== actor)
         box.set_child_at_index(actor, index);
