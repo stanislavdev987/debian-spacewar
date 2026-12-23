@@ -102,7 +102,8 @@ const stock = () => JSON.stringify([left, center, right].map(b => b.get_children
     const item = c.child ?? c;
     return [item.constructor.name, c.visible, c.translation_x, item.y_align, item.natural_height_set, box(c)];
 })).concat([box(Main.panel), Main.panel.style_class, workArea(), calendar(),
-    Main.panel.statusArea.quickSettings._indicators.get_children().map(c => [c.constructor.name, c.visible])]));
+    ...[Main.panel.statusArea.quickSettings._indicators, Main.panel.statusArea.dateMenu._indicator.get_parent()]
+        .map(b => b.get_children().map(c => [c.constructor.name, c.visible]))]));
 
 async function test() {
     const before0 = stock();
@@ -264,7 +265,7 @@ async function transitions() {
             problems.add(`icon ${name} cannot be loaded: ${e.message}`);
         }
     }
-    must(own.length === 3, `expected three own icons, found ${own.length}`);
+    must(own.length === 4, `expected four own icons, found ${own.length}`);
 
     let step = 'idle', frames = 0, seen = 0;
     const id = global.stage.connect('after-paint', () => {
@@ -456,52 +457,108 @@ async function look() {
         button.menu.close(false);
         await sleep(300);
     }
-    // The states of network, sound and battery. The neighbours must not move.
+    // The states of network, sound and battery, like in the approved preview.
     const quick = statusArea.quickSettings;
     const set = (name, path, iface, values) => new Promise((resolve, reject) => Gio.DBus.system.call(name, path,
         'org.freedesktop.DBus.Mock', 'UpdateProperties', new GLib.Variant('(sa{sv})', [iface, values]),
         null, Gio.DBusCallFlags.NONE, 8000, null, (bus, result) => {
             try { resolve(bus.call_finish(result)); } catch (e) { reject(e); }
         }));
-    const modem = bits => set('org.freedesktop.ModemManager1', '/org/freedesktop/ModemManager1/Modem/0',
-        'org.freedesktop.ModemManager1.Modem', {AccessTechnologies: new GLib.Variant('u', bits)});
-    const battery = (percent, state) => set('org.freedesktop.UPower', '/org/freedesktop/UPower/devices/DisplayDevice',
-        'org.freedesktop.UPower.Device', {Percentage: new GLib.Variant('d', percent), State: new GLib.Variant('u', state)});
-    const {_text: network, _label: percent, _wifi: wifi, _muted: muted} = ext._status;
-    must(network.text === 'LTE' && percent.text === '74%' && ext._status._battery.visible,
-        `status is ${network.text} ${percent.text}`);
-    must(quick._system.get_parent() === null && quick._volumeOutput.get_parent() === null, 'stock indicators are still shown');
-    const place = others();
-    for (const [bits, text] of [[1 << 14 | 1 << 15, '5G'], [1 << 9, '3G'], [1 << 14, 'LTE']]) {
-        await modem(bits);
-        await until(text, () => network.text === text);
-        must(others() === place, `${text} moved the panel`);
-    }
-    for (const [value, state, name] of [[15, 2, 'low'], [58, 1, 'charging'], [74, 2, null]]) {
-        await battery(value, state);
-        await until(`${value}%`, () => percent.text === `${value}%`);
-        must(others() === place, `battery ${value}% moved the panel`);
-        await sleep(300);
-        if (name)
-            await shot(`status-${name}`, 80);
-    }
-    if (quick._network) {
+    const view = ext._status;
+    const picture = actor => actor.gicon.get_file().get_basename().replace(/^spacewar-|-symbolic\.svg$/g, '');
+    const modem = async (state, bits, quality, text, weak) => {
+        await set('org.freedesktop.ModemManager1', '/org/freedesktop/ModemManager1/Modem/0', 'org.freedesktop.ModemManager1.Modem', {
+            State: new GLib.Variant('i', state), AccessTechnologies: new GLib.Variant('u', bits),
+            SignalQuality: new GLib.Variant('(ub)', [quality, true]),
+        });
+        await until(`network ${text}`, () => view._text.text === text && view._text.has_style_class_name('spacewar-weak') === weak);
+        const color = view._text.get_theme_node().get_foreground_color().to_string();
+        must(color === (weak ? '#a79fc6ff' : '#ffffffff'), `${text} is ${color}`);
+    };
+    const battery = async (percent, state, icon, low = false) => {
+        await set('org.freedesktop.UPower', '/org/freedesktop/UPower/devices/DisplayDevice', 'org.freedesktop.UPower.Device',
+            {Percentage: new GLib.Variant('d', percent), State: new GLib.Variant('u', state)});
+        await until(`battery ${percent}`, () => view._label.text === `${percent}%`);
+        // Shell has set its own icon for this change by now. Ours stays.
+        must(picture(view._battery) === icon && view._battery.mapped, `battery ${percent}: ${picture(view._battery)}`);
+        must(!quick._system.mapped, 'the stock battery is back');
+        for (const actor of [view._battery, view._label]) {
+            const color = actor.get_theme_node().get_foreground_color().to_string();
+            must(color === (low ? '#ffb4abff' : '#ffffffff'), `battery ${percent} is ${color}`);
+        }
+    };
+    const wifi = async level => {
         const icon = quick._network._primaryIndicator;
-        quick._network.show();
-        icon.set({icon_name: 'network-wireless-signal-ok-symbolic', visible: true});
-        must(wifi.visible && !network.visible && others() === place, 'Wi-Fi is not shown or moved the panel');
-        await sleep(300);
-        await shot('status-wifi', 80);
-        icon.visible = false;
-        quick._network.hide();
-    }
-    quick._volumeOutput._indicator.set({icon_name: 'audio-volume-muted-symbolic', visible: true});
-    must(muted.visible, 'mute is not shown');
+        quick._network.visible = level !== '';
+        icon.set({icon_name: `network-wireless-signal-${level}-symbolic`, visible: level !== ''});
+        must(view._wifi.visible === (level !== '') && view._text.visible === (level === ''), `Wi-Fi ${level}`);
+    };
+    const mute = on => {
+        quick._volumeOutput._indicator.set({icon_name: `audio-volume-${on ? 'muted' : 'high'}-symbolic`, visible: true});
+        must(view._muted.visible === on && !quick._volumeOutput.mapped, `mute ${on}`);
+    };
+    const row = async name => {
+        setName(names[0]);
+        statusArea.dateMenu._clockDisplay.text = '22:14';
+        await sleep(400);
+        await shot(name, Main.panel.height);
+    };
+    const [LTE, NR, HSPA] = [1 << 14, 1 << 15, 1 << 9];
+    must(quick._network && !quick._network.mapped, 'the stock network indicator is still shown');
+
+    await display(2, 0);
+    setName(names[0]);
     await sleep(300);
-    await shot('status-muted', 80);
-    quick._volumeOutput._indicator.set({icon_name: 'audio-volume-high-symbolic', visible: false});
-    must(!muted.visible && others() === place, 'mute stayed');
-    print('  status: LTE, 5G, 3G, Wi-Fi, mute, low and charging battery');
+    const at74 = others();
+    for (const [bits, text] of [[LTE | NR, '5G'], [HSPA, '3G'], [2, '2G'], [LTE, 'LTE']]) {
+        await modem(11, bits, 80, text, false);
+        must(others() === at74, `${text} moved the panel`);
+    }
+    await modem(3, 0, 0, '—', true);
+    must(others() === at74, 'no network moved the panel');
+    await modem(11, LTE, 80, 'LTE', false);
+    const dot = statusArea.dateMenu._indicator;
+    for (const visible of [true, false]) {
+        dot.visible = visible;
+        await sleep(200);
+        must(others() === at74, `the notification dot ${visible} moved the panel`);
+        if (visible)
+            await row('row-notification');
+    }
+
+    await row('row-1-sketch');
+    await wifi('good');
+    await battery(42, 1, 'battery-charging');
+    must(others() === at74, 'Wi-Fi or charging moved the panel');
+    await row('row-2-wifi-charging');
+    await wifi('');
+    await battery(42, 2, 'battery-40');
+    await modem(11, LTE, 20, 'LTE', true);
+    await battery(100, 4, 'battery-100');
+    mute(true);
+    await row('row-3-muted-weak');
+    // The widest state has to fit everywhere.
+    for (const [scale, rotation] of [[2, 0], [1.5, 0], [2, 1], [1.5, 3]]) {
+        const exact = await display(scale, rotation);
+        const {width, height} = Main.layoutManager.primaryMonitor;
+        const edge = Math.ceil(CAMERA.bottom / exact);
+        setName(names[0]);
+        await sleep(300);
+        const [from, to] = {0: [CAMERA.right / exact, width], 1: [0, width - edge], 3: [edge, width]}[rotation];
+        fits(`${width}x${height} widest status`, from, to);
+        await row(`widest-${width}x${height}`);
+    }
+    await display(2, 0);
+    mute(false);
+    await modem(11, LTE, 80, 'LTE', false);
+    await wifi('weak');
+    await battery(9, 2, 'battery-10', true);
+    await row('row-4-low');
+    await battery(9, 1, 'battery-charging');
+    await wifi('');
+    await battery(74, 2, 'battery-70');
+    must(others() === at74, 'the panel did not return to its place');
+    print('  status: LTE, 5G, 3G, 2G, none, weak, Wi-Fi, mute, 9, 42, 74, 100% and charging');
 
     // The widest window on every other size.
     for (const [scale, rotation] of [[2, 0], [2, 1], [2, 3], [1.5, 1], [1.5, 3]]) {

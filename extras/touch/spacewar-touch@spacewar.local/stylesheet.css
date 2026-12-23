@@ -1,7 +1,9 @@
 /* Colours of the panel, in one place. St has no CSS variables.
  *   #1d1631  panel and the strip beside the camera
  *   #4b4170  button with an open menu
- *   #ffffff  text and icons */
+ *   #ffffff  text and icons
+ *   #a79fc6  weak or missing mobile network
+ *   #ffb4ab  battery up to 15% */
 #panel.spacewar-phone, .spacewar-camera-strip {
     background-color: #1d1631;
 }
@@ -14,6 +16,12 @@
 #panel.spacewar-phone .panel-button.clock-display:active,
 #panel.spacewar-phone .panel-button.clock-display:focus {
     background-color: #4b4170 !important;
+}
+#panel .spacewar-status-text.spacewar-weak {
+    color: #a79fc6;
+}
+#panel .spacewar-low {
+    color: #ffb4ab;
 }
 /* The lock screen keeps its own background. */
 #panel.spacewar-phone.unlock-screen {
@@ -60,33 +68,49 @@
     border-radius: 12px;
     box-shadow: none;
 }
-#panel.spacewar-phone .panel-button.clock-display,
 #panel.spacewar-phone .panel-button.spacewar-app {
     -minimum-hpadding: 8px;
     -natural-hpadding: 8px;
 }
+#panel.spacewar-phone .panel-button.clock-display {
+    -minimum-hpadding: 4px;
+    -natural-hpadding: 4px;
+}
+/* The dot has its place right of the time, also when there is none. */
+#panel.spacewar-phone .clock-display-box {
+    spacing: 1px;
+}
+#panel.spacewar-phone .clock-display-box .messages-indicator {
+    icon-size: 10px;
+}
+.spacewar-dot-space {
+    width: 10px;
+}
+/* Stock indicators that are not in the sketch: accessibility, microphone and others. */
 #panel.spacewar-phone .panel-button .system-status-icon {
-    icon-size: 24px;
+    icon-size: 20px;
     padding: 0;
     margin: 0;
 }
 #panel.spacewar-phone .panel-status-indicators-box, .spacewar-status {
-    spacing: 9px;
+    spacing: 8px;
 }
 #panel .spacewar-status-text {
     font-size: 15px;
-    font-weight: 500;
+    font-weight: 600;
     font-feature-settings: "tnum";
 }
 #panel.spacewar-phone .panel-button.clock-display .clock {
     border: 0;
-    padding: 0;
+    padding: 0 0 0 4px;
     box-shadow: none;
     background-color: transparent;
-}
-#panel.spacewar-phone .clock, #panel.spacewar-phone .spacewar-app-name {
     font-size: 17px;
-    font-weight: bold;
+    font-weight: 600;
+}
+#panel .spacewar-app-name {
+    font-size: 17px;
+    font-weight: 700;
 }
 #panel .spacewar-app-name {
     max-width: 150px;

@@ -54,7 +54,7 @@ gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.UPower --
     --method org.freedesktop.DBus.Mock.SetupDisplayDevice 2 2 74.0 50.0 100.0 5.0 3600 0 true battery-good-symbolic 1 >/dev/null
 gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.ModemManager1 --object-path /org/freedesktop/ModemManager1 \
     --method org.freedesktop.DBus.Mock.AddObject /org/freedesktop/ModemManager1/Modem/0 org.freedesktop.ModemManager1.Modem \
-    "{'Plugin': <'qcom-soc'>, 'State': <int32 11>, 'AccessTechnologies': <uint32 16384>}" "[]" >/dev/null
+    "{'Plugin': <'qcom-soc'>, 'State': <int32 11>, 'AccessTechnologies': <uint32 16384>, 'SignalQuality': <(uint32 80, true)>}" "[]" >/dev/null
 export XDG_SESSION_ID=c1
 gsettings set org.gnome.shell welcome-dialog-last-shown-version 99
 gsettings set org.gnome.desktop.interface enable-animations "${ANIMATIONS:-false}"

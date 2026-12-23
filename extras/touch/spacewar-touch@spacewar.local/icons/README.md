@@ -1,12 +1,7 @@
 # Panel icons
 
-The keyboard, lock and recent applications icons are drawn for this project
-after the approved sketch of the panel, under the MIT licence of the project.
-Their size and shape follow the measurements of the sketch.
+Exact outlines of the approved sketch, drawn for this project by its owner,
+under the MIT licence of the project. The lines are expanded to fills, because
+GNOME Shell recolours symbolic icons only by their fill.
 
-They contain only fills, because GNOME Shell recolours symbolic icons by their
-fill, and the comment is inside the `<svg>` element, because the image loader
-looks only at the first bytes.
-
-Earlier versions used [Lucide](https://github.com/lucide-icons/lucide) glyphs.
-Their notices stay in `/usr/share/doc/spacewar-touch/Licenses/Lucide-ISC`.
+Do not redraw them. A changed icon needs a new approved file.

@@ -29,10 +29,10 @@ dest="$root/usr/share/gnome-shell/extensions/$uuid"
 for f in metadata.json extension.js logic.js status.js stylesheet.css; do
     install -Dm644 "$uuid/$f" "$dest/$f"
 done
-# The panel icons follow the approved sketch. The
-# extension loads them by path: hicolor has no scalable/symbolic directory.
-for f in spacewar-{keyboard,lock-keyhole,recent}-symbolic.svg; do
-    install -Dm644 "$uuid/icons/$f" "$dest/icons/$f"
+# The panel icons are the approved ones. The extension loads them by path: hicolor
+# has no scalable/symbolic directory.
+for f in "$uuid"/icons/*.svg; do
+    install -Dm644 "$f" "$dest/icons/${f##*/}"
 done
 install -Dm755 spacewar-touch-run "$root/usr/bin/spacewar-touch-run"
 # Runs outside the extension: an old user copy would be loaded instead of it.
@@ -41,10 +41,6 @@ install -Dm644 spacewar-touch-copy.desktop "$root/etc/xdg/autostart/spacewar-tou
 install -Dm644 touch-check.html "$root/usr/share/doc/spacewar-touch/touch-check.html"
 # Keep the installed operator documentation in sync with the extension package.
 install -Dm644 README.md "$root/usr/share/doc/spacewar-touch/README.md"
-install -Dm644 "$uuid/icons/Lucide-ISC.txt" \
-    "$root/usr/share/doc/spacewar-touch/Licenses/Lucide-ISC.txt"
-install -Dm644 "$uuid/icons/README.md" \
-    "$root/usr/share/doc/spacewar-touch/Licenses/Lucide-README.md"
 if ((default)); then
     schemas="$root/usr/share/glib-2.0/schemas"
     install -Dm644 99_spacewar-touch.gschema.override "$schemas/99_spacewar-touch.gschema.override"

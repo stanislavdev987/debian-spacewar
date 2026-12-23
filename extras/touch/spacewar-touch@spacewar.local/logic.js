@@ -61,15 +61,15 @@ export function networkText(bits) {
     return '';
 }
 
-// Lit arcs of the Wi-Fi icon for the name of the stock icon.
+// Number of the Wi-Fi icon, 1 to 3, for the name of the stock icon.
 export function wifiLevel(icon) {
     const [, level] = /-signal-(\w+)/.exec(icon) ?? [];
-    return {excellent: 3, good: 3, ok: 2, weak: 1}[level] ?? 0;
+    return {excellent: 3, good: 3, ok: 2}[level] ?? 1;
 }
 
-// A nearly empty battery still shows a mark.
-export function batteryFill(percent, full) {
-    return percent <= 0 ? 0 : Math.max(2, Math.min(100, percent) / 100 * full);
+export function batteryIcon(percent, charging) {
+    const step = Math.round(Math.max(0, Math.min(100, percent)) / 10) * 10;
+    return `spacewar-battery-${charging ? 'charging' : step}-symbolic`;
 }
 
 export const MODS = ['Control', 'Alt', 'Shift', 'Super'];

@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 import Clutter from 'gi://Clutter';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import Gio from 'gi://Gio';
 import GUdev from 'gi://GUdev';
 import Graphene from 'gi://Graphene';
@@ -26,7 +27,7 @@ const APP_SLOT = 166;
 // Height of the notifications below the calendar in portrait.
 const NOTIFICATIONS = 320;
 // Free space at the ends of the panel that have no camera.
-const EDGE = 10;
+const EDGE = {left: 10, right: 4};
 // Indicators from left to right. The first group gives way to the application name when
 // the panel is too narrow. The second one can stop a recording and stays longer.
 const SOFT = ['keyboard', 'a11y', 'dwellClick'];
@@ -220,7 +221,7 @@ export default class SpacewarTouch extends Extension {
 
         this._panel = new PanelMenu.Button(0.5, 'Клавиатура, окна и масштаб');
         this._panel.add_child(new St.Icon({
-            gicon: this._icon('spacewar-keyboard-symbolic'), style_class: 'spacewar-panel-icon',
+            gicon: this._icon('spacewar-keyboard-symbolic'), style_class: 'spacewar-panel-icon', icon_size: 25,
         }));
         this._panel.menu.actor.add_style_class_name('spacewar-touch-menu');
         const item = (name, action) => this._panel.menu.addAction(name, () => {
@@ -248,7 +249,7 @@ export default class SpacewarTouch extends Extension {
             style_class: 'panel-button', accessible_name: 'Заблокировать экран',
             can_focus: true, reactive: true, track_hover: true,
             width: BUTTON, height: BUTTON, y_align: Clutter.ActorAlign.CENTER,
-            child: new St.Icon({gicon: this._icon('spacewar-lock-keyhole-symbolic'), style_class: 'spacewar-panel-icon'}),
+            child: new St.Icon({gicon: this._icon('spacewar-lock-symbolic'), style_class: 'spacewar-panel-icon'}),
         });
         this._lock.connect('clicked', () => {
             if (actions.canLockScreen)
@@ -257,10 +258,10 @@ export default class SpacewarTouch extends Extension {
         Main.panel._rightBox.add_child(this._lock);
         this._buttonsGap = new St.Widget({width: 2 * BUTTON, visible: false});
         this._clockGap = new St.Widget({visible: false});
-        this._edges = [new St.Widget({width: EDGE}), new St.Widget({width: EDGE})];
+        this._edges = [new St.Widget({width: EDGE.left}), new St.Widget({width: EDGE.right})];
         Main.panel._leftBox.add_child(this._edges[0]);
         Main.panel._rightBox.add_child(this._edges[1]);
-        this._status = new Status(Main.panel.statusArea.quickSettings);
+        this._status = new Status(Main.panel.statusArea.quickSettings, name => this._icon(name));
         Main.panel._rightBox.add_child(this._buttonsGap);
         Main.panel._rightBox.add_child(this._clockGap);
         // Shown by _enableUser(): the lock screen must not offer them.
@@ -312,6 +313,7 @@ export default class SpacewarTouch extends Extension {
         this._fit(null);
         Main.panel.remove_style_class_name('spacewar-phone');
         clock.time_only = timeOnly;
+        this._holdDot(false);
         this._stackCalendar(false);
         Main.panel.set_height(height);
     }
@@ -355,6 +357,7 @@ export default class SpacewarTouch extends Extension {
         };
         panel.add_style_class_name('spacewar-phone');
         clock.time_only = true;
+        this._holdDot(true);
         this._stackCalendar(layout.portrait);
         // Level with the camera when it is above the panel. Items are centered.
         panel.set_height(side === 'top' ? edge : BUTTON);
@@ -392,6 +395,28 @@ export default class SpacewarTouch extends Extension {
                 row.setOrnament(PopupMenu.Ornament.CHECK);
         }
         this._scale.visible = scales.length > 0;
+    }
+
+    // The notification dot appears beside the clock and a twin on the other side keeps the
+    // clock centered. Here the dot always has its place, so that nothing moves.
+    _holdDot(hold) {
+        const dot = Main.panel.statusArea.dateMenu._indicator;
+        const area = dot?.get_parent();
+        if (!area || hold === !!this._dotSpace)
+            return;
+        if (hold) {
+            this._dotTwin = area.get_first_child();
+            area.remove_child(this._dotTwin);
+            this._dotSpace = new St.Widget({style_class: 'spacewar-dot-space'});
+            dot.bind_property('visible', this._dotSpace, 'visible',
+                GObject.BindingFlags.SYNC_CREATE | GObject.BindingFlags.INVERT_BOOLEAN);
+            area.add_child(this._dotSpace);
+        } else {
+            this._dotSpace.destroy();
+            area.insert_child_at_index(this._dotTwin, 0);
+            this._dotTwin.visible = dot.visible;
+            this._dotSpace = this._dotTwin = null;
+        }
     }
 
     // The calendar window is 825 px wide with the notifications beside the calendar. In

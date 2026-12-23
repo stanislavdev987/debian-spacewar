@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const code = readFileSync(new URL('./spacewar-touch@spacewar.local/logic.js', import.meta.url), 'utf8');
-const {PAD, MODS, MOD_KEYS, batteryFill, mergedKeys, chord, networkText, wifiLevel, panelFit, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
+const {PAD, MODS, MOD_KEYS, batteryIcon, mergedKeys, chord, networkText, wifiLevel, panelFit, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
     await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 
 const spec = ['DSI-1', '', '', ''];
@@ -56,9 +56,11 @@ test('состояние системы: тип сети, уровень Wi-Fi �
     assert.deepEqual([1 << 14, 1 << 14 | 1 << 15, 1 << 9, 1 << 5, 1 << 4, 0].map(networkText),
         ['LTE', '5G', '3G', '3G', '2G', '']);
     assert.deepEqual(['excellent', 'good', 'ok', 'weak', 'none'].map(l => wifiLevel(`network-wireless-signal-${l}-symbolic`)),
-        [3, 3, 2, 1, 0]);
-    assert.equal(wifiLevel('network-wireless-acquiring-symbolic'), 0);
-    assert.deepEqual([0, 1, 50, 74, 100, 120].map(p => batteryFill(p, 20)), [0, 2, 10, 14.8, 20, 20]);
+        [3, 3, 2, 1, 1]);
+    assert.equal(wifiLevel('network-wireless-acquiring-symbolic'), 1);
+    assert.deepEqual([0, 4, 9, 42, 74, 95, 100, 120].map(p => batteryIcon(p, false).match(/\d+/)[0]),
+        ['0', '0', '10', '40', '70', '100', '100', '100']);
+    assert.equal(batteryIcon(42, true), 'spacewar-battery-charging-symbolic');
 });
 test('оставляем штатную геометрию для внешнего экрана и неподдерживаемых режимов', () => {
     for (const change of [
@@ -145,7 +147,9 @@ test('без штатных модификаторов сохраняется п
         {KEY_Control_L: 1, KEY_Alt_L: 2}), [1, 2]);
 });
 test('GNOME узнаёт иконки по первым байтам и перекрашивает только заливку', () => {
-    for (const name of ['spacewar-keyboard-symbolic', 'spacewar-lock-keyhole-symbolic', 'spacewar-recent-symbolic']) {
+    const names = ['keyboard', 'lock', 'recent', 'muted', 'wifi-1', 'wifi-2', 'wifi-3', 'battery-charging',
+        ...Array.from({length: 11}, (_, i) => `battery-${i * 10}`)].map(n => `spacewar-${n}-symbolic`);
+    for (const name of names) {
         const svg = readFileSync(new URL(`./spacewar-touch@spacewar.local/icons/${name}.svg`, import.meta.url), 'utf8');
         assert(svg.startsWith('<svg '), name);
         assert(!/stroke[=-]|fill="none"/.test(svg), name);
