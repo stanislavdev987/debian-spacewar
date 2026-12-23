@@ -577,6 +577,12 @@ async function look() {
     }
     await display(1.5, 0);
     const windows = () => global.get_window_actors().filter(a => a.meta_window.get_window_type() === Meta.WindowType.NORMAL);
+    // GNOME's helper closes its window by itself after 30 seconds.
+    if (windows().length === 0) {
+        await createTestWindow({width: 300, height: 300});
+        await waitTestWindows();
+    }
+    await until('application', () => ext._target);
     ext._app.menu.open(false);
     must(ext._newWindow.visible === ext._target.can_open_new_window(), 'wrong New window item');
     ext._app.menu._getMenuItems().at(-1).activate(Clutter.get_current_event());
