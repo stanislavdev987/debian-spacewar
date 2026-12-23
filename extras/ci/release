@@ -4,7 +4,7 @@ set -euo pipefail
 src=$(realpath "$1"); dest=$(realpath "$2")
 cd "$(dirname "$0")"/..
 profile=base
-if [[ $(wc -l <base/packages.sha256) == 879 ]];then profile=full;fi
+if [[ $(wc -l <base/packages.sha256) == 880 ]];then profile=full;fi
 python3 -B extras/ci/public.py "$src" "$dest" "$profile"
 (cd "$src";sha256sum --quiet -c SHA256SUMS.raw;sha256sum --quiet -c SHA256SUMS.boot)
 cp "$src"/{*.deb,boot.img,probe.img,usb.img,initrd-*.gz,SHA256SUMS.raw,SHA256SUMS.boot,spacewar-packages.tsv} "$dest/"

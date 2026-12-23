@@ -12,6 +12,7 @@ bash touch/install.sh "$root"
 bash build-server/install.sh --stage "$root"
 bash network/install.sh --stage "$root"
 install -Dm755 spacewar-accept "$root/usr/bin/spacewar-accept"
+install -Dm644 -t "$root/usr/share/glib-2.0/schemas" 99_spacewar-workstation.gschema.override
 mkdir -p "$root/DEBIAN"
 cat >"$root/DEBIAN/control" <<CONTROL
 Package: spacewar-workstation

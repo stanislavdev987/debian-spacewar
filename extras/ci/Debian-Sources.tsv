@@ -241,6 +241,9 @@ fonts-cantarell	0.303.1-4	f9463a0659c63e57e381fdd753cf1929225395c5b4913598942476
 fonts-dejavu	2.37-8	219f7f8fba98827caaa296520730171ec230d3090ed8b6d663edb66839b48847	2156	pool/main/f/fonts-dejavu/fonts-dejavu_2.37-8.dsc	fonts-dejavu-core,fonts-dejavu-mono
 fonts-dejavu	2.37-8	2401402245dec8a59fc5f0f8eff76d203a38440797f7f223e1d044e07c2d41fb	13176	pool/main/f/fonts-dejavu/fonts-dejavu_2.37-8.debian.tar.xz	fonts-dejavu-core,fonts-dejavu-mono
 fonts-dejavu	2.37-8	4b21c5203f792343d5e90ab1cb0cf07e99887218abe3d83cd9a98cea9085e799	12050109	pool/main/f/fonts-dejavu/fonts-dejavu_2.37.orig.tar.bz2	fonts-dejavu-core,fonts-dejavu-mono
+fonts-inter	4.1+ds-1	2305ce97147a28cb525a38826c3ee7356350b3982c4c720846b49778609c6b82	2005	pool/main/f/fonts-inter/fonts-inter_4.1+ds-1.dsc	fonts-inter-variable
+fonts-inter	4.1+ds-1	8325981122b3c003ef9b8878ac89c9f64eda56dcc2fe98be6877b3f5ad58572e	5368	pool/main/f/fonts-inter/fonts-inter_4.1+ds-1.debian.tar.xz	fonts-inter-variable
+fonts-inter	4.1+ds-1	f9a1f166ff34cc85419eb8945121823c8e7a78adebe717ce3b2027dbecfba6a6	7977848	pool/main/f/fonts-inter/fonts-inter_4.1+ds.orig.tar.xz	fonts-inter-variable
 fonts-noto-color-emoji	2.051-0+deb13u1	a0a6b888ac823da08b373c6d688225f5bbf0d6a1894b8b61e5cf2560d5058f6d	5676	pool/main/f/fonts-noto-color-emoji/fonts-noto-color-emoji_2.051-0+deb13u1.debian.tar.xz	fonts-noto-color-emoji
 fonts-noto-color-emoji	2.051-0+deb13u1	ca084e447d6154ad807a3765c51cfb02a8e9ad870505fe9a5cb396116f2d39ed	149633272	pool/main/f/fonts-noto-color-emoji/fonts-noto-color-emoji_2.051.orig.tar.xz	fonts-noto-color-emoji
 fonts-noto-color-emoji	2.051-0+deb13u1	d39f3dc242e271e5ecaef52f57eb055573dc00522acbb2f50f1f73158cba86e0	2283	pool/main/f/fonts-noto-color-emoji/fonts-noto-color-emoji_2.051-0+deb13u1.dsc	fonts-noto-color-emoji

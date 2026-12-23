@@ -6,12 +6,14 @@ on:
       - extras/touch/**
       - desktop/monitors.xml
       - desktop/99_spacewar.gschema.override
+      - extras/99_spacewar-workstation.gschema.override
       - .github/workflows/shell-fit.yml
   pull_request:
     paths:
       - extras/touch/**
       - desktop/monitors.xml
       - desktop/99_spacewar.gschema.override
+      - extras/99_spacewar-workstation.gschema.override
       - .github/workflows/shell-fit.yml
 permissions:
   contents: read

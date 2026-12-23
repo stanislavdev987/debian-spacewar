@@ -1,0 +1,4 @@
+# Inter comes with this package. GNOME 48 itself uses a variant of it, Debian 13 has none.
+[org.gnome.desktop.interface]
+font-name='Inter Variable 11'
+document-font-name='Inter Variable 11'

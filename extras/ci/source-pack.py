@@ -4,7 +4,7 @@
 import argparse,csv,hashlib,subprocess,re,sys,tarfile,tempfile,shutil,os,urllib.parse,concurrent.futures
 from pathlib import Path
 INDEX=Path(__file__).with_name('Debian-Sources.tsv')
-DIGEST='21b0561e632515071886548c5a37edcedfa0da4f025cd4517a900930c9c11f4a'
+DIGEST='31725f97d4bedbeb3a74c3ca1c1a81e806bcc111f98391653c83db32d0d309fc'
 REPO=INDEX.resolve().parents[2]
 def check(ok,msg):
     if not ok:raise ValueError(msg)
@@ -13,7 +13,7 @@ def load():
     check(hashlib.sha256(INDEX.read_bytes()).hexdigest()==DIGEST,'Повреждён индекс исходников')
     with INDEX.open() as f: rows=list(csv.DictReader(f,delimiter='\t'))
     binaries={s.split()[1].rsplit('/',1)[1].split('_')[0] for t in (REPO/'base/packages.sha256', REPO/'extras/packages.sha256') for s in t.read_text().splitlines()}
-    check(len(binaries)==879 and binaries=={b for row in rows for b in row['deb'].split(',') if ':' not in b},'Несовпадение пакетов Debian')
+    check(len(binaries)==880 and binaries=={b for row in rows for b in row['deb'].split(',') if ':' not in b},'Несовпадение пакетов Debian')
     unique={}
     for row in rows:
         rel=row['path'];v=(row['sha256'],int(row['bytes']))
@@ -21,8 +21,8 @@ def load():
         check(re.fullmatch(r'[0-9a-f]{64}',v[0]) and v[1]>0,'Некорректный размер или SHA')
         check(unique.setdefault(rel,v)==v,'Конфликт имён источников')
     count=len(set((r['source'],r['version']) for r in rows))
-    check(len(unique)==1901 and count==600,'Нарушена полнота индекса')
-    print('Debian main: 879 deb →',count,'исходных версий,',len(unique),'разных файлов,',sum(x[1] for x in unique.values()),'байт',flush=True)
+    check(len(unique)==1904 and count==601,'Нарушена полнота индекса')
+    print('Debian main: 880 deb →',count,'исходных версий,',len(unique),'разных файлов,',sum(x[1] for x in unique.values()),'байт',flush=True)
     return unique
 
 def valid(src,sha,size):
