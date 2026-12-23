@@ -70,8 +70,13 @@
     padding: 0;
     margin: 0;
 }
-#panel.spacewar-phone .panel-status-indicators-box {
-    spacing: 5px;
+#panel.spacewar-phone .panel-status-indicators-box, .spacewar-status {
+    spacing: 9px;
+}
+#panel .spacewar-status-text {
+    font-size: 15px;
+    font-weight: 500;
+    font-feature-settings: "tnum";
 }
 #panel.spacewar-phone .panel-button.clock-display .clock {
     border: 0;

@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const code = readFileSync(new URL('./spacewar-touch@spacewar.local/logic.js', import.meta.url), 'utf8');
-const {PAD, MODS, MOD_KEYS, mergedKeys, chord, panelFit, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
+const {PAD, MODS, MOD_KEYS, batteryFill, mergedKeys, chord, networkText, wifiLevel, panelFit, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
     await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 
 const spec = ['DSI-1', '', '', ''];
@@ -50,6 +50,15 @@ test('место на панели: индикаторы уступают име
         assert(width < 438 || used <= width, `${width}: ${used}`);
         assert(!app || (app >= 56 && hidden <= soft.length));
     }
+});
+test('состояние системы: тип сети, уровень Wi-Fi и заливка батареи', () => {
+    // MMModemAccessTechnology: LTE, LTE + 5G NSA, HSPA+, UMTS, EDGE, неизвестно.
+    assert.deepEqual([1 << 14, 1 << 14 | 1 << 15, 1 << 9, 1 << 5, 1 << 4, 0].map(networkText),
+        ['LTE', '5G', '3G', '3G', '2G', '']);
+    assert.deepEqual(['excellent', 'good', 'ok', 'weak', 'none'].map(l => wifiLevel(`network-wireless-signal-${l}-symbolic`)),
+        [3, 3, 2, 1, 0]);
+    assert.equal(wifiLevel('network-wireless-acquiring-symbolic'), 0);
+    assert.deepEqual([0, 1, 50, 74, 100, 120].map(p => batteryFill(p, 20)), [0, 2, 10, 14.8, 20, 20]);
 });
 test('оставляем штатную геометрию для внешнего экрана и неподдерживаемых режимов', () => {
     for (const change of [

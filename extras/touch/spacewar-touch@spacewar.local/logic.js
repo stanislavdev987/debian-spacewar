@@ -52,6 +52,26 @@ export function panelFit(width, {fixed, app, right, soft, hard}) {
     return {app: 0, hidden};
 }
 
+// Text for MMModemAccessTechnology bits, the fastest one first.
+export function networkText(bits) {
+    for (const [mask, text] of [[0x8000, '5G'], [0x34000, 'LTE'], [0x3be0, '3G'], [0x41e, '2G']]) {
+        if (bits & mask)
+            return text;
+    }
+    return '';
+}
+
+// Lit arcs of the Wi-Fi icon for the name of the stock icon.
+export function wifiLevel(icon) {
+    const [, level] = /-signal-(\w+)/.exec(icon) ?? [];
+    return {excellent: 3, good: 3, ok: 2, weak: 1}[level] ?? 0;
+}
+
+// A nearly empty battery still shows a mark.
+export function batteryFill(percent, full) {
+    return percent <= 0 ? 0 : Math.max(2, Math.min(100, percent) / 100 * full);
+}
+
 export const MODS = ['Control', 'Alt', 'Shift', 'Super'];
 export const MOD_KEYS = {
     Control: 'Control_L', Alt: 'Alt_L', Shift: 'Shift_L', Super: 'Super_L',

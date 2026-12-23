@@ -170,6 +170,7 @@ if (( !base )); then
     [[ "$active" != *"'$UUID'"* ]]
     p=/usr/share/gnome-shell/extensions/$UUID
     test -s "$p/stylesheet.css"
+    test -s "$p/status.js"
     test -x /usr/bin/spacewar-touch-run
     # The packaged version is loaded only without an older copy in the home directory.
     /usr/bin/spacewar-touch-copy

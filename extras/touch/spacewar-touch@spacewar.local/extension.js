@@ -14,6 +14,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {MODS, mergedKeys, PAD, chord, panelFit, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} from './logic.js';
+import {Status} from './status.js';
 
 const KBSETTING = 'screen-keyboard-enabled';
 const KEYBOARD = Clutter.InputDeviceType.KEYBOARD_DEVICE;
@@ -24,6 +25,8 @@ const BUTTON = 44;
 const APP_SLOT = 166;
 // Height of the notifications below the calendar in portrait.
 const NOTIFICATIONS = 320;
+// Free space at the ends of the panel that have no camera.
+const EDGE = 10;
 // Indicators from left to right. The first group gives way to the application name when
 // the panel is too narrow. The second one can stop a recording and stays longer.
 const SOFT = ['keyboard', 'a11y', 'dwellClick'];
@@ -254,6 +257,10 @@ export default class SpacewarTouch extends Extension {
         Main.panel._rightBox.add_child(this._lock);
         this._buttonsGap = new St.Widget({width: 2 * BUTTON, visible: false});
         this._clockGap = new St.Widget({visible: false});
+        this._edges = [new St.Widget({width: EDGE}), new St.Widget({width: EDGE})];
+        Main.panel._leftBox.add_child(this._edges[0]);
+        Main.panel._rightBox.add_child(this._edges[1]);
+        this._status = new Status(Main.panel.statusArea.quickSettings);
         Main.panel._rightBox.add_child(this._buttonsGap);
         Main.panel._rightBox.add_child(this._clockGap);
         // Shown by _enableUser(): the lock screen must not offer them.
@@ -435,17 +442,23 @@ export default class SpacewarTouch extends Extension {
         const rtl = Main.panel.get_text_direction() === Clutter.TextDirection.RTL;
         const head = [this._recent, this._app.container];
         const tail = [this._panel.container, this._lock, this._buttonsGap,
-            statusArea.quickSettings?.container, statusArea.dateMenu?.container, this._clockGap];
+            statusArea.quickSettings?.container, statusArea.dateMenu?.container, this._clockGap, this._edges[1]];
+        let camera = false;
         if (this._inset && this._layout) {
             // A transparent actor keeps the items clear of the camera.
             const {width, box} = panelInset(this._layout, rtl);
             this._inset.set_size(width, 1);
             this._inset.visible = width > 0;
-            if (box === 'left')
+            if (box === 'left') {
                 head.unshift(this._inset);
-            else
+                camera = width > 0;
+            } else {
                 tail.push(this._inset);
+            }
         }
+        // Next to the camera its inset is enough.
+        head.unshift(this._edges[0]);
+        this._edges[0].visible = !camera;
         head.forEach((actor, i) => place(left, actor, i));
         [...SOFT, ...HARD].map(role => statusArea[role]?.container).filter(c => c?.get_parent() === right)
             .forEach((actor, i) => place(right, actor, i));
@@ -850,15 +863,17 @@ export default class SpacewarTouch extends Extension {
         this._resetPanel();
         this._injections.clear();
         this._fit(null);
+        this._status.destroy();
         for (const [item, yAlign] of this._stockItems) {
             item.disconnectObject(this);
             item.set({y_align: yAlign, height: -1});
         }
         this._stockItems.clear();
-        for (const actor of [this._recent, this._app, this._panel, this._lock, this._buttonsGap, this._clockGap])
+        for (const actor of [this._recent, this._app, this._panel, this._lock, this._buttonsGap, this._clockGap,
+            ...this._edges])
             actor.destroy();
         this._recent = this._app = this._appName = this._newWindow = this._panel = this._lock = null;
-        this._buttonsGap = this._clockGap = this._scale = this._injections = null;
+        this._buttonsGap = this._clockGap = this._edges = this._status = this._scale = this._injections = null;
         if (Main.overview.visible)
             Main.panel.add_style_pseudo_class('overview');
         // Shell puts its own items back where the session mode wants them.

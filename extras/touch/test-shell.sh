@@ -40,13 +40,21 @@ export XDG_RUNTIME_DIR=/run/user/test XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE
 eval "$(dbus-daemon --session --fork --print-address=1 | sed 's/^/export DBUS_SYSTEM_BUS_ADDRESS="/;s/$/"/')"
 python3 -m dbusmock --system --template logind >/tmp/logind.log 2>&1 &
 python3 -m dbusmock --system org.gnome.DisplayManager /org/gnome/DisplayManager/Manager org.gnome.DisplayManager.Manager >/tmp/gdm.log 2>&1 &
-for name in org.freedesktop.login1 org.gnome.DisplayManager; do
+# Battery 74% and a registered LTE modem, as in the approved sketch.
+python3 -m dbusmock --system --template upower --parameters '{"DaemonVersion": "1.0", "OnBattery": true}' >/tmp/upower.log 2>&1 &
+python3 -m dbusmock --system --is-object-manager org.freedesktop.ModemManager1 /org/freedesktop/ModemManager1 org.freedesktop.ModemManager1 >/tmp/modem.log 2>&1 &
+for name in org.freedesktop.login1 org.gnome.DisplayManager org.freedesktop.UPower org.freedesktop.ModemManager1; do
     gdbus wait --address "$DBUS_SYSTEM_BUS_ADDRESS" --timeout 60 "$name"
 done
 gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.gnome.DisplayManager --object-path /org/gnome/DisplayManager/Manager \
     --method org.freedesktop.DBus.Mock.AddProperty org.gnome.DisplayManager.Manager Version '<"48.0">' >/dev/null
 gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.login1 --object-path /org/freedesktop/login1 \
     --method org.freedesktop.DBus.Mock.AddSession c1 seat0 "$UID" tester true >/dev/null
+gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.UPower --object-path /org/freedesktop/UPower \
+    --method org.freedesktop.DBus.Mock.SetupDisplayDevice 2 2 74.0 50.0 100.0 5.0 3600 0 true battery-good-symbolic 1 >/dev/null
+gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.ModemManager1 --object-path /org/freedesktop/ModemManager1 \
+    --method org.freedesktop.DBus.Mock.AddObject /org/freedesktop/ModemManager1/Modem/0 org.freedesktop.ModemManager1.Modem \
+    "{'Plugin': <'qcom-soc'>, 'State': <int32 11>, 'AccessTechnologies': <uint32 16384>}" "[]" >/dev/null
 export XDG_SESSION_ID=c1
 gsettings set org.gnome.shell welcome-dialog-last-shown-version 99
 gsettings set org.gnome.desktop.interface enable-animations "${ANIMATIONS:-false}"

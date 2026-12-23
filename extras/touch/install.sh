@@ -26,10 +26,10 @@ if [[ "$root" == / ]]; then
       { echo '--default предназначен только для нового образа, не для действующего рабочего стола.' >&2; exit 64; }
 fi
 dest="$root/usr/share/gnome-shell/extensions/$uuid"
-for f in metadata.json extension.js logic.js stylesheet.css; do
+for f in metadata.json extension.js logic.js status.js stylesheet.css; do
     install -Dm644 "$uuid/$f" "$dest/$f"
 done
-# Lucide keyboard/lock glyphs are vendored with their ISC/MIT notices. The
+# The panel icons follow the approved sketch. The
 # extension loads them by path: hicolor has no scalable/symbolic directory.
 for f in spacewar-{keyboard,lock-keyhole,recent}-symbolic.svg; do
     install -Dm644 "$uuid/icons/$f" "$dest/icons/$f"
