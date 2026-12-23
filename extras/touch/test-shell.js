@@ -207,7 +207,7 @@ async function test() {
     print('OK 6: RTL keeps the physical left edge free');
 
     const clock = Main.panel.statusArea.dateMenu._clockDisplay;
-    for (const label of [clock, Main.panel.statusArea.quickSettings._system._percentageLabel]) {
+    for (const label of [clock, ext._status._label]) {
         label.ensure_style();
         must(/tnum/.test(label.get_theme_node().get_font_features() ?? ''), `no tnum: ${label}`);
     }

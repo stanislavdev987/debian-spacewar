@@ -90,15 +90,18 @@ check() {
     ! grep -E "JS ERROR.*$uuid|Spacewar Touch:" /tmp/shell.log
 }
 [[ -z ${SPACEWAR_ONLY:-} ]] || { check "$SPACEWAR_ONLY" SPACEWAR_CASE="$SPACEWAR_ONLY" ANIMATIONS=true; exit; }
-check layout
-check transitions SPACEWAR_CASE=transitions ANIMATIONS=true
-check look SPACEWAR_CASE=look ANIMATIONS=true
+# Run every case, so that one run shows all problems.
+failed=0
+check layout || failed=1
+check transitions SPACEWAR_CASE=transitions ANIMATIONS=true || failed=1
+check look SPACEWAR_CASE=look ANIMATIONS=true || failed=1
 
 # The case from A063: version 5 in the home directory hides the packaged one.
 cp -r "$ext" "$home/"
 sed -i 's/"version": [0-9]*/"version": 5/' "$home/$uuid/metadata.json"
 chown -R tester: /home/tester
-check 'old copy' SPACEWAR_CASE=oldCopy
+check 'old copy' SPACEWAR_CASE=oldCopy || failed=1
 rm -r "${home:?}/$uuid"
 runuser -u tester -- env HOME=/home/tester spacewar-touch-copy
+((failed == 0))
 echo SPACEWAR_SHELL_TESTS_OK
