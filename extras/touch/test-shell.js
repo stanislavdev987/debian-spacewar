@@ -602,6 +602,260 @@ async function look() {
     print(`OK 3: 10 times off and on, the stock panel comes back, ${size} actors`);
 }
 
+// The on-screen keyboard: real touches on every size, compared with the specification.
+async function keyboard() {
+    const Purpose = Clutter.InputContentPurpose;
+    Main.overview.hide();
+    await until('desktop', () => !Main.overview.visible);
+    const sources = new Gio.Settings({schema_id: 'org.gnome.desktop.input-sources'});
+    sources.set_value('sources', new GLib.Variant('a(ss)', [['xkb', 'ru'], ['xkb', 'us']]));
+    new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.applications'}).set_boolean('screen-keyboard-enabled', true);
+    await until('keyboard', () => Main.keyboard.keyboardActor);
+    Main.extensionManager.disableExtension(UUID);
+    await until('disable', () => !Main.extensionManager.lookup(UUID).stateObj?._active);
+    await display(2, 0);
+    const actor = Main.keyboard.keyboardActor;
+    const controller = actor._keyboardController;
+    const manager = controller._inputSourceManager;
+    const language = async id => {
+        const source = Object.values(manager.inputSources).find(i => i.xkbId === id);
+        must(source, `no input source ${id}`);
+        source.activate(false);
+        await until(`language ${id}`, () => controller.getCurrentGroup() === id);
+        await sleep(200);
+    };
+    const field = async purpose => {
+        controller._purpose = purpose;
+        controller.emit('purpose-changed', purpose);
+        await sleep(200);
+    };
+    const open = async () => {
+        Main.keyboard.open(Main.layoutManager.focusIndex);
+        await until('open', () => Main.keyboard.visible && actor.translation_y === -actor.height && !actor.get_transition('translation-y'));
+        await sleep(150);
+    };
+    const close = async () => {
+        Main.keyboard.close();
+        await until('close', () => !Main.keyboard.visible && !Main.layoutManager.keyboardBox.visible);
+    };
+    await language('ru');
+
+    const tree = a => [a.constructor.name, a.style_class, a.visible, a.get_children().map(tree)];
+    const HOOKS = ['_addRowKeys', '_updateLayout', '_updateKeys', '_relayout', '_setActiveLevel', 'close', 'open', 'gestureActivate'];
+    // Everything disable() has to give back, with the size of the keys.
+    const stockKeyboard = async () => {
+        await open();
+        const state = JSON.stringify([tree(actor), box(actor), actor.margin_left, actor.margin_right,
+            HOOKS.filter(name => Object.hasOwn(actor, name)), Object.hasOwn(actor._aspectContainer, 'setRatio'),
+            ['commit', 'keyvalPress', 'keyvalRelease'].map(name => controller[name].name),
+            actor._currentPage.get_children().map(box)]);
+        await close();
+        return state;
+    };
+    await stockKeyboard();
+    const before = await stockKeyboard();
+
+    const enable = async () => {
+        must(Main.extensionManager.enableExtension(UUID), 'cannot enable the extension');
+        await until('extension', () => Main.extensionManager.lookup(UUID)?.stateObj?._layoutKey);
+        await until('own keyboard', () => Main.extensionManager.lookup(UUID).stateObj._keys);
+        await sleep(300);
+    };
+    await enable();
+    const ext = Main.extensionManager.lookup(UUID).stateObj;
+    await createTestWindow({width: 300, height: 300});
+    await waitTestWindows();
+
+    const under = (a, ok) => [...a.visible && ok(a) ? [a] : [], ...a.visible ? a.get_children().flatMap(c => under(c, ok)) : []];
+    const buttons = () => under(actor, a => a instanceof St.Button && a.has_style_class_name('keyboard-key'));
+    const texts = b => under(b, a => a instanceof St.Label || a instanceof Clutter.Text).map(a => a.text);
+    const find = name => {
+        const found = buttons().find(b => b.accessible_name === name || texts(b)[0] === name);
+        must(found, `no key ${name} among ${buttons().map(b => texts(b)[0] ?? b.accessible_name)}`);
+        return found;
+    };
+    const special = icon => {
+        const found = buttons().find(b => b.child instanceof St.Icon &&
+            b.child.gicon?.get_file?.().get_basename() === `spacewar-${icon}-symbolic.svg`);
+        must(found, `no key with the icon ${icon}`);
+        return found;
+    };
+    const touch = Clutter.get_default_backend().get_default_seat().create_virtual_device(Clutter.InputDeviceType.TOUCHSCREEN_DEVICE);
+    const now = () => GLib.get_monotonic_time();
+    const press = async (target, hold = 60) => {
+        const [x, y, w, h] = box(target);
+        touch.notify_touch_down(now(), 0, x + w / 2, y + h / 2);
+        await sleep(hold);
+        touch.notify_touch_up(now(), 0);
+        await sleep(120);
+    };
+
+    // The keyboard is inside the screen and clear of the camera, keys do not overlap.
+    const check = (what, rotation, scale) => {
+        const {width, height} = Main.layoutManager.primaryMonitor;
+        const landscape = width > height;
+        const edge = landscape ? Math.ceil(CAMERA.bottom / scale) : 0;
+        const [from, to] = [rotation === 3 ? edge : 0, rotation === 1 ? width - edge : width];
+        const [x, y, w, h] = box(actor);
+        must(x === from && x + w === to, `${what}: keyboard ${x}+${w}, expected ${from}-${to}`);
+        must(h === Math.round(height * (landscape ? 0.42 : 0.34)) && y + h === height, `${what}: keyboard at ${y}, ${h} high`);
+        const all = buttons().map(b => [texts(b)[0] ?? b.accessible_name ?? 'icon', ...box(b)]);
+        let low = Infinity;
+        all.forEach(([name, kx, ky, kw, kh], i) => {
+            must(kx >= from && kx + kw <= to && ky >= y && ky + kh <= height, `${what}: ${name} is outside: ${[kx, ky, kw, kh]}`);
+            must(kw >= 24, `${what}: ${name} is ${kw} wide`);
+            low = Math.min(low, kh);
+            for (const [other, ox, oy, ow, oh] of all.slice(i + 1)) {
+                must(kx + kw <= ox + 0.01 || ox + ow <= kx + 0.01 || ky + kh <= oy + 0.01 || oy + oh <= ky + 0.01,
+                    `${what}: ${name} overlaps ${other}`);
+            }
+        });
+        must(low >= 44, `${what}: a key is ${low} high`);
+        for (const b of buttons()) {
+            for (const t of under(b, a => a instanceof Clutter.Text))
+                must(!t.get_layout().is_ellipsized(), `${what}: ${t.text} is cut off`);
+        }
+        print(`  ${what}: ${all.length} keys, ${Math.round(w)}x${Math.round(h)}, lowest ${low}`);
+    };
+
+    const SIZES = [['540x1200', 2, 0], ['720x1600', 1.5, 0], ['1200x540-camera-right', 2, 1], ['1200x540-camera-left', 2, 3],
+        ['1600x720-camera-right', 1.5, 1], ['1600x720-camera-left', 1.5, 3]];
+    for (const [what, scale, rotation] of SIZES) {
+        const exact = await display(scale, rotation);
+        const {height} = Main.layoutManager.primaryMonitor;
+        const view = async name => {
+            check(`${what} ${name}`, rotation, exact);
+            await shot(`keyboard-${what}-${name}`, height);
+        };
+        await language('ru');
+        await open();
+        await view('ru');
+        if (rotation === 0) {
+            await press(find('Ctrl, Esc, стрелки'));
+            await view('ru-keys');
+        }
+        await press(find('F1'));
+        await view('function');
+        await press(find('‹'));
+        await field(Purpose.TERMINAL);
+        await view('ru-terminal');
+        await language('us');
+        await view('us-terminal');
+        await field(Purpose.NORMAL);
+        await view('us');
+        await press(special('shift'));
+        must(texts(find('Q')).includes('Q'), 'no capitals');
+        await press(find('?123'));
+        await view('symbols');
+        await close();
+    }
+    print('OK 1: every size, both camera sides, both languages, terminal and function keys');
+
+    // What the keys send. The virtual device is the last step before the application.
+    await display(2, 0);
+    await language('ru');
+    const device = controller._virtualDevice;
+    let sent = [];
+    controller._virtualDevice = {notify_keyval: (_time, keyval, state) => {
+        sent.push((state === Clutter.KeyState.PRESSED ? '+' : '-') + Clutter.keyval_name(keyval));
+    }};
+    const typed = async (what, expected, ...actions) => {
+        sent = [];
+        for (const action of actions)
+            await action();
+        await sleep(200);
+        must(sent.join(' ') === expected, `${what}: sent "${sent.join(' ')}", expected "${expected}"`);
+    };
+    const tap = name => () => press(find(name));
+    const hold = (name, variant) => async () => {
+        const key = find(name).get_parent();
+        await press(key.keyButton, 700);
+        await until(`variants of ${name}`, () => key._boxPointer?.visible);
+        await sleep(400);
+        if (variant === 'ё')
+            await shot(`keyboard-popup-${Main.layoutManager.primaryMonitor.width}`, Main.layoutManager.primaryMonitor.height);
+        await press(key._extendedKeyboard.get_children().find(c => c.extendedKey === variant));
+        await sleep(300);
+    };
+    const one = name => `+${name} -${name}`;
+    try {
+        await open();
+        await typed('ъ', one('Cyrillic_hardsign'), tap('ъ'));
+        await typed('ё', one('Cyrillic_io'), hold('е', 'ё'));
+        await typed('digits', `${one('1')} ${one('0')}`, tap('1'), tap('0'));
+        await typed('Shift', `${one('Cyrillic_A')} ${one('Cyrillic_a')}`, () => press(special('shift')), tap('А'), tap('а'));
+        await typed('Enter', one('Return'), () => press(special('enter')));
+        await tap('Ctrl, Esc, стрелки')();
+        await typed('arrows', ['Left', 'Down', 'Up', 'Right'].map(one).join(' '), ...['left', 'down', 'up', 'right'].map(n => () => press(special(n))));
+        await typed('Ctrl+C', '+Control_L +c -c -Control_L', tap('Ctrl'), tap('с'));
+        must(!find('Ctrl').checked, 'Ctrl stays latched');
+        await typed('F5', one('F5'), tap('F1'), tap('F5'));
+        await typed('Alt+F4', '+Alt_L +F4 -F4 -Alt_L', tap('‹'), tap('Alt'), tap('F1'), tap('F4'));
+        await close();
+        await display(2, 1);
+        await open();
+        await typed('ё in landscape', one('Cyrillic_io'), hold('е', 'ё'));
+        await typed('ъ in landscape', one('Cyrillic_hardsign'), tap('ъ'));
+        await typed('digits in landscape', `${one('5')} ${one('equal')}`, hold('е', '5'), hold('ъ', '='));
+        await typed('navigation', ['Escape', 'Delete', 'Page_Up', 'End'].map(one).join(' '), tap('Esc'), tap('Del'), tap('PgUp'), tap('End'));
+        await typed('Ctrl+C in landscape', '+Control_L +c -c -Control_L', tap('Ctrl'), tap('с'));
+        await press(special('hide'));
+        await until('hide key', () => !Main.keyboard.visible);
+    } finally {
+        controller._virtualDevice = device;
+    }
+    print('OK 2: ё, ъ, digits, Shift, Ctrl+C, arrows, F5 and Alt+F4 in both orientations');
+
+    // Rotation with the open keyboard.
+    await open();
+    for (const [what, scale, rotation] of [SIZES[0], SIZES[3], SIZES[1], SIZES[2]]) {
+        const exact = await display(scale, rotation);
+        check(`turned to ${what}`, rotation, exact);
+    }
+    await press(special('emoji'));
+    await shot('keyboard-emoji-landscape', Main.layoutManager.primaryMonitor.height);
+    must(actor._emojiSelection.visible && actor._emojiSelection.width > 400, `emoji page is ${actor._emojiSelection.width} wide`);
+    await close();
+    await display(2, 0);
+    await open();
+    await press(special('emoji'));
+    await shot('keyboard-emoji-portrait', 1200);
+    await close();
+    await field(Purpose.DIGITS);
+    await open();
+    await shot('keyboard-digits', 1200);
+    must(!actor._currentPage.spacewarRows, 'the digits layout was replaced');
+    await close();
+    await field(Purpose.NORMAL);
+    print('OK 3: rotation with the open keyboard, emoji and digits');
+
+    await open();
+    await close();
+    const size = () => [count(Main.layoutManager.uiGroup), Main.layoutManager._trackedActors.length];
+    const [actors, tracked] = size();
+    for (let i = 0; i < 20; i++) {
+        await open();
+        await close();
+    }
+    must(`${size()}` === `${[actors, tracked]}`, `20 openings: ${[actors, tracked]} became ${size()}`);
+    print(`OK 4: 20 openings, ${actors} actors`);
+
+    for (let i = 0; i < 10; i++) {
+        Main.extensionManager.disableExtension(UUID);
+        await until('disable', () => !ext._active);
+        await sleep(300);
+        const state = await stockKeyboard();
+        must(state === before, `cycle ${i}: the stock keyboard was not restored\n${before}\n${state}`);
+        await enable();
+        await open();
+        check(`enabled again ${i + 1}`, 0, 2);
+        await close();
+    }
+    print('OK 5: 10 times off and on, the stock keyboard comes back');
+    Main.extensionManager.disableExtension(UUID);
+    destroyTestWindows();
+}
+
 // An old copy in the home directory hides the packaged extension. The packaged
 // check must say so although the old code is running.
 async function oldCopy() {
@@ -633,7 +887,7 @@ export async function run() {
         return;
     }
     try {
-        await ({transitions, look, oldCopy}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
+        await ({transitions, look, keyboard, oldCopy}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
         print('SPACEWAR_SHELL_FIT_OK');
     } catch (e) {
         print(`FAIL: ${e.message}\n${e.stack}`);

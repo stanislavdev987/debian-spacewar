@@ -95,6 +95,7 @@ failed=0
 check layout || failed=1
 check transitions SPACEWAR_CASE=transitions ANIMATIONS=true || failed=1
 check look SPACEWAR_CASE=look ANIMATIONS=true || failed=1
+check keyboard SPACEWAR_CASE=keyboard ANIMATIONS=true || failed=1
 
 # The case from A063: version 5 in the home directory hides the packaged one.
 cp -r "$ext" "$home/"
