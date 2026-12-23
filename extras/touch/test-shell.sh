@@ -28,7 +28,9 @@ cp -r /tmp/stage/. /
 sed -i 's/^function isSpacewarKernel() {$/&\n    return true;/' "$ext/extension.js"
 sed -i "s/connector.startsWith('DSI-')/connector.startsWith('Meta-')/" "$ext/logic.js"
 grep -q '    return true;' "$ext/extension.js" && grep -q "'Meta-'" "$ext/logic.js"
-cp "$src/desktop/99_spacewar.gschema.override" /usr/share/glib-2.0/schemas/
+# The font of the image.
+apt-get -qq install -y --no-install-recommends fonts-inter-variable >/dev/null
+cp "$src/desktop/99_spacewar.gschema.override" "$src/extras/99_spacewar-workstation.gschema.override" /usr/share/glib-2.0/schemas/
 glib-compile-schemas --strict /usr/share/glib-2.0/schemas
 cp "$src/extras/touch/test-shell.js" /home/tester/
 chown -R tester: /home/tester

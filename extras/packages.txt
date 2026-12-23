@@ -3,6 +3,7 @@ dnsmasq-base
 dosfstools
 ethtool
 exfatprogs
+fonts-inter-variable
 gir1.2-gudev-1.0
 iputils-tracepath
 jq

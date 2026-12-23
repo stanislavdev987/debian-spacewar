@@ -26,7 +26,7 @@ def fields(s):
 
 def index(binary,source):
     locked={s.split()[1]:s.split()[0] for t in (repo/'base/packages.sha256', repo/'extras/packages.sha256') for s in t.read_text().splitlines()}
-    if len(locked)!=879:raise ValueError('Нужны все зафиксированные пакеты')
+    if len(locked)!=880:raise ValueError('Нужны все зафиксированные пакеты')
     sources=defaultdict(set)
     for s in chunks(binary,P):
         m=re.search(r'^Filename: (\S+)$',s,re.M)

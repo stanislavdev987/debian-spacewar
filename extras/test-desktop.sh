@@ -101,6 +101,11 @@ echo 'DESKTOP_FIRST_LOGIN_DISPLAY_INERT_OK'
 
 # A fresh image's built-in policy, not the host or builder's saved users.
 test "$(gsettings get org.gnome.desktop.a11y.applications screen-keyboard-enabled)" = true
+if ((!base)); then
+    assert_package fonts-inter-variable
+    test "$(gsettings get org.gnome.desktop.interface font-name)" = "'Inter Variable 11'"
+    for lang in en ru; do test "$(fc-match -f '%{family[0]}' "Inter Variable:lang=$lang")" = 'Inter Variable'; done
+fi
 test "$(gsettings get org.gnome.desktop.input-sources sources)" = "[('xkb', 'us'), ('xkb', 'ru')]"
 # The stock accessibility switch remains reachable if the OSK was hidden.
 # Memory backend tests defaults, interaction and reset in one disposable process.
