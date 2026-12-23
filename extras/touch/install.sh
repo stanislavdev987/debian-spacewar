@@ -29,12 +29,15 @@ dest="$root/usr/share/gnome-shell/extensions/$uuid"
 for f in metadata.json extension.js logic.js stylesheet.css; do
     install -Dm644 "$uuid/$f" "$dest/$f"
 done
-# Lucide keyboard/lock glyphs are vendored with their ISC/MIT notices.
-install -Dm644 "$uuid/icons/spacewar-keyboard-symbolic.svg" \
-    "$root/usr/share/icons/hicolor/scalable/symbolic/spacewar-keyboard-symbolic.svg"
-install -Dm644 "$uuid/icons/spacewar-lock-keyhole-symbolic.svg" \
-    "$root/usr/share/icons/hicolor/scalable/symbolic/spacewar-lock-keyhole-symbolic.svg"
+# Lucide keyboard/lock glyphs are vendored with their ISC/MIT notices. The
+# extension loads them by path: hicolor has no scalable/symbolic directory.
+for f in spacewar-keyboard-symbolic.svg spacewar-lock-keyhole-symbolic.svg; do
+    install -Dm644 "$uuid/icons/$f" "$dest/icons/$f"
+done
 install -Dm755 spacewar-touch-run "$root/usr/bin/spacewar-touch-run"
+# Runs outside the extension: an old user copy would be loaded instead of it.
+install -Dm755 spacewar-touch-copy "$root/usr/bin/spacewar-touch-copy"
+install -Dm644 spacewar-touch-copy.desktop "$root/etc/xdg/autostart/spacewar-touch-copy.desktop"
 install -Dm644 touch-check.html "$root/usr/share/doc/spacewar-touch/touch-check.html"
 # Keep the installed operator documentation in sync with the extension package.
 install -Dm644 README.md "$root/usr/share/doc/spacewar-touch/README.md"
