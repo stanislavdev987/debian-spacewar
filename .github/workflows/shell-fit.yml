@@ -38,21 +38,3 @@ jobs:
           name: panel-screenshots
           path: ${{ runner.temp }}/shots/
           retention-days: 7
-  # Temporary: the same test must fail on the code this branch replaces.
-  old-code-must-fail:
-    runs-on: ubuntu-24.04-arm
-    timeout-minutes: 15
-    steps:
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
-        with:
-          persist-credentials: false
-          ref: main
-          path: old
-      - run: |
-          if docker run --rm -e SPACEWAR_DISPOSABLE=1 -e SPACEWAR_PATIENCE=2 -e SPACEWAR_ONLY=transitions -e SPACEWAR_EXT_SRC=/src/old \
-            --mount "type=bind,src=$PWD,dst=/src,readonly" \
-            debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
-            bash /src/extras/touch/test-shell.sh; then echo 'The old code passed'; exit 1; fi
