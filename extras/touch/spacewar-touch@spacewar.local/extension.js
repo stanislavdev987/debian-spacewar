@@ -630,7 +630,8 @@ export default class SpacewarTouch extends Extension {
     }
 
     _restoreIfOwned(actor, key, wrapper, orig) {
-        if (actor?.[key] !== wrapper)
+        // Nothing was attached yet.
+        if (!actor || !wrapper || actor[key] !== wrapper)
             return;
         // Methods of the class come back by themselves.
         delete actor[key];
