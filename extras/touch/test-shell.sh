@@ -12,6 +12,8 @@ if ! command -v gnome-shell >/dev/null; then
     apt-get -qq update
     apt-get -qq install -y --no-install-recommends gnome-shell gnome-settings-daemon-common \
         gir1.2-gudev-1.0 python3-dbusmock python3-gi dbus libgl1-mesa-dri libegl1 adwaita-icon-theme fonts-cantarell >/dev/null
+    # dbusmock cannot update a property that is a struct, such as the signal of a modem.
+    sed -i 's/value\.conjugate()/value/' /usr/lib/python3/dist-packages/dbusmock/mockobject.py
 fi
 gnome-shell --version
 id tester >/dev/null 2>&1 || useradd -m tester
@@ -36,8 +38,6 @@ mkdir -p /run/systemd/seats # "systemd is present" for the lock screen
 cat > /tmp/session.sh <<'SESSION'
 set -euo pipefail
 export XDG_RUNTIME_DIR=/run/user/test XDG_CURRENT_DESKTOP=GNOME XDG_SESSION_TYPE=wayland GSETTINGS_BACKEND=keyfile LIBGL_ALWAYS_SOFTWARE=1
-# dbusmock cannot update a property that is a struct, such as the signal of a modem.
-sed -i 's/value\.conjugate()/value/' /usr/lib/python3/dist-packages/dbusmock/mockobject.py
 # A private "system" bus with mock logind and GDM, so that GNOME can really lock.
 eval "$(dbus-daemon --session --fork --print-address=1 | sed 's/^/export DBUS_SYSTEM_BUS_ADDRESS="/;s/$/"/')"
 python3 -m dbusmock --system --template logind >/tmp/logind.log 2>&1 &
