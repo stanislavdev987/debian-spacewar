@@ -9,7 +9,7 @@ on:
       - boot/recovery/**
       - .github/workflows/slot-b-fixture.yml
   push:
-    branches: [main]
+    branches: [main, 'fix/**']
     paths:
       - extras/ci/test-spacewar-qbootctl.py
       - extras/slot-confirm/**
@@ -31,6 +31,19 @@ jobs:
       - run: python3 -B extras/slot-confirm/test-qbootctl-durability.py
       - run: python3 -B packaging/boot/test-ab.py
       - run: python3 -B boot/recovery/test.py
+
+  apt-hook-real-systemd:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: APT Post-Invoke, locks and enable-ab in a booted Debian 13 container
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends systemd-container
+          sudo GITHUB_ACTIONS=true bash packaging/boot/test-apt-hook-nspawn.sh
 
   build-native-arm64-package:
     runs-on: ubuntu-24.04-arm

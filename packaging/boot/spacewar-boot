@@ -18,6 +18,7 @@ import struct
 import subprocess
 import sys
 import tempfile
+import time
 from types import SimpleNamespace
 
 LIMIT = 96 * 1024 * 1024
@@ -525,17 +526,29 @@ def apply(fd, directory, next_state, old, target):
 
 
 @contextlib.contextmanager
-def exclusive():
-    with contextlib.ExitStack() as stack:
-        for path in ('/run/spacewar-confirm-boot.lock', '/var/lib/dpkg/lock-frontend',
-                     '/var/lib/dpkg/lock', '/var/lib/apt/lists/lock'):
-            fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
-            stack.callback(os.close, fd)
-            st = os.fstat(fd)
-            need(stat.S_ISREG(st.st_mode) and st.st_uid == 0, 'Неверный lock')
-            lock = fcntl.flock if path.startswith('/run/') else fcntl.lockf
-            lock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        yield
+def exclusive(wait=0):
+    deadline = time.monotonic() + wait
+    while True:
+        with contextlib.ExitStack() as stack:
+            try:
+                for path in ('/run/spacewar-confirm-boot.lock', '/var/lib/dpkg/lock-frontend',
+                             '/var/lib/dpkg/lock', '/var/lib/apt/lists/lock'):
+                    fd = os.open(path, os.O_RDWR | os.O_CREAT | os.O_CLOEXEC | os.O_NOFOLLOW, 0o600)
+                    stack.callback(os.close, fd)
+                    st = os.fstat(fd)
+                    need(stat.S_ISREG(st.st_mode) and st.st_uid == 0, 'Неверный lock')
+                    lock = fcntl.flock if path.startswith('/run/') else fcntl.lockf
+                    lock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            except BlockingIOError as error:
+                if not wait:
+                    raise
+                if time.monotonic() >= deadline:
+                    raise TimeoutError(f'Истекло ожидание блокировок APT/dpkg ({wait} с): {path}') from error
+            else:
+                yield
+                return
+        # Every lock is released here: never hold one while waiting for the next.
+        time.sleep(1)
 
 
 def live():
@@ -615,12 +628,23 @@ def main():
     p.add_argument('action', nargs='?', default='status',
                    choices=('status', 'verify', 'enable-ab', 'activate', 'accept', 'rollback', 'adopt-repair'))
     p.add_argument('--inhibited', action='store_true', help=argparse.SUPPRESS)
+    p.add_argument('--wait', type=int, default=0, metavar='SECONDS',
+                   help='enable-ab: ждать блокировки APT/dpkg; если A/B уже разрешено, только перезапустить таймер')
     a = p.parse_args()
+    need(a.wait >= 0 and (not a.wait or a.action == 'enable-ab'), '--wait только для enable-ab')
     if a.action == 'enable-ab':
         need(os.geteuid()==0 and os.uname().machine=='aarch64', 'Нужен root на Spacewar ARM64')
+        if a.wait and os.path.lexists('/var/lib/spacewar-r3/enable-ab'):
+            # Already enrolled. ab.py checks the marker again before any transaction.
+            with exclusive(a.wait):
+                pass
+            run('/usr/bin/systemctl','restart','spacewar-r3-stage.timer')
+            print('A/B уже разрешено, таймер перезапущен.')
+            return
         v=runpy.run_path('/usr/sbin/spacewar-confirm-boot')
         try:
-            runpy.run_path('/usr/lib/spacewar/bootkit/ab.py')['enable'](globals(),v)
+            runpy.run_path('/usr/lib/spacewar/bootkit/ab.py')['enable'](
+                dict(globals(),exclusive=lambda: exclusive(a.wait)),v)
         except v['Refused'] as error:
             raise ValueError(str(error)) from error
         run('/usr/bin/systemctl','daemon-reload')

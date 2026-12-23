@@ -134,15 +134,18 @@ class Updates(unittest.TestCase):
                         postinst = Path(tmp) / 'postinst'
                         self.assertTrue(postinst.is_file() and os.access(postinst, os.X_OK))
                         self.assertIn('spacewar-auto-enable-ab', postinst.read_text())
+                        self.assertEqual((Path(tmp)/'conffiles').read_text().splitlines(),
+                                         ['/etc/apt/apt.conf.d/90spacewar-retain-kernels',
+                                          '/etc/apt/apt.conf.d/90spacewar-stage-boot'])
                     self.assertLessEqual({p.name for p in Path(tmp).iterdir()}, allowed)
         self.assertEqual((self.installed/'usr/lib/spacewar-initramfs/candidate').read_text().strip(),abi4)
         self.assertFalse((self.installed/'usr/lib/spacewar/bootkit/trial-r3.py').exists())
-        helper = self.installed/'usr/lib/spacewar/bootkit/spacewar-auto-enable-ab'
-        hook = self.installed/'etc/apt/apt.conf.d/91spacewar-auto-enable-ab'
-        self.assertTrue(helper.is_file() and os.access(helper, os.X_OK))
-        self.assertIn('spacewar-boot enable-ab', helper.read_text())
-        self.assertIn('spacewar-auto-enable-ab', hook.read_text())
-        subprocess.run(['bash', '-n', str(helper)], check=True)
+        unit = self.installed/'usr/lib/systemd/system/spacewar-auto-enable-ab.service'
+        self.assertRegex(unit.read_text(), r'(?m)^ExecStart=/usr/sbin/spacewar-boot enable-ab --wait=[1-9][0-9]*$')
+        for name in ('90spacewar-stage-boot', '91spacewar-auto-enable-ab'):
+            hook = (self.installed/'etc/apt/apt.conf.d'/name).read_text()
+            self.assertRegex(hook, r'(?m)^DPkg::Post-Invoke \{$')
+            self.assertIn('systemctl start --no-block '+unit.name, hook)
         self.a.verify()
         self.b.verify()
         with tempfile.TemporaryDirectory() as tmp:

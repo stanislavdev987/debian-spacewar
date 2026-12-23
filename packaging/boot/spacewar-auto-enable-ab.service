@@ -1,0 +1,17 @@
+[Unit]
+Description=Enroll confirmed Spacewar R3 in A/B updates once APT is done
+ConditionPathExists=/var/lib/spacewar-r3/confirmed
+ConditionPathExists=/var/lib/spacewar-r3/seed.img
+ConditionKernelCommandLine=spacewar.recovery=r3
+# Several APT runs in a row must not trip the start limit.
+StartLimitIntervalSec=0
+[Service]
+Type=oneshot
+# APT still holds its locks when Post-Invoke or postinst starts this unit.
+ExecStart=/usr/sbin/spacewar-boot enable-ab --wait=1800
+TimeoutStartSec=45min
+UMask=0077
+PrivateTmp=yes
+BindReadOnlyPaths=-/tmp/.X11-unix -/run/user
+NoNewPrivileges=yes
+ProtectHome=tmpfs
