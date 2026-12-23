@@ -32,16 +32,24 @@ export function panelInset({side, edge, inset}, rtl) {
     };
 }
 
-// Shares the panel between both sides. The application name gives way first, then
-// the extra indicators from left to right. The name is not cut below APP_MIN.
+// Shares the panel between both sides. The soft indicators, from left to right, make
+// room for a readable application name. A name that still has no place is hidden, and
+// then the indicators go only as far as the panel needs. Returns the width of the name
+// and the number of hidden indicators.
+const APP_READABLE = 90;
 const APP_MIN = 56;
-export function panelFit(width, {fixed, app, right, extras}) {
+export function panelFit(width, {fixed, app, right, soft, hard}) {
+    const free = hidden => Math.floor(width - fixed - right +
+        [...soft, ...hard].slice(0, hidden).reduce((a, b) => a + b, 0));
     let hidden = 0;
-    while (fixed + right > width && hidden < extras.length)
-        right -= extras[hidden++];
-    const room = Math.max(0, Math.floor(width - fixed - right));
-    const fits = !hidden && room >= Math.min(app, APP_MIN);
-    return {app: fits ? Math.min(app, room) : 0, hidden};
+    while (hidden < soft.length && free(hidden) < Math.min(app, APP_READABLE))
+        hidden++;
+    if (free(hidden) >= Math.min(app, APP_MIN))
+        return {app: Math.min(app, free(hidden)), hidden};
+    hidden = 0;
+    while (hidden < soft.length + hard.length && free(hidden) < 0)
+        hidden++;
+    return {app: 0, hidden};
 }
 
 export const MODS = ['Control', 'Alt', 'Shift', 'Super'];

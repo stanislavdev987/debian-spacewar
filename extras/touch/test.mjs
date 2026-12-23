@@ -33,19 +33,22 @@ test('отступ стоит со стороны камеры в LTR и RTL', (
     assert.deepEqual([0, 1, 2, 3].map(r => at(r, true)),
         [{width: 94, box: 'right'}, {width: 68, box: 'left'}, {width: 0, box: 'right'}, {width: 68, box: 'right'}]);
 });
-test('место на панели: сначала уступает имя приложения, потом раскладка', () => {
-    const fit = (width, extras) => panelFit(width, {fixed: 138, app: 166, right: 280 + extras.reduce((a, b) => a + b, 0), extras});
-    assert.deepEqual(fit(1200, [40, 44]), {app: 166, hidden: 0});
-    assert.deepEqual(fit(540, []), {app: 122, hidden: 0});        // имя с многоточием
-    assert.deepEqual(fit(540, [40, 44]), {app: 0, hidden: 0});    // имя скрыто, индикаторы на месте
-    assert.deepEqual(fit(480, [40, 44]), {app: 0, hidden: 1});    // теперь и раскладка
-    assert.deepEqual(fit(430, [40, 44]), {app: 0, hidden: 2});
-    assert.deepEqual(fit(300, [40, 44]), {app: 0, hidden: 2});    // свои кнопки не прячем
+test('место на панели: индикаторы уступают имени, имя сокращается, запись экрана остаётся', () => {
+    const [soft, hard] = [[38, 44], [40]];
+    const sum = list => list.reduce((a, b) => a + b, 0);
+    const right = 300 + sum(soft) + sum(hard);
+    const fit = width => panelFit(width, {fixed: 138, app: 166, right, soft, hard});
+    assert.deepEqual(fit(1200), {app: 166, hidden: 0});
+    assert.deepEqual(fit(650), {app: 90, hidden: 0});             // имя с многоточием
+    assert.deepEqual(fit(640), {app: 118, hidden: 1});            // уступает раскладка
+    assert.deepEqual(fit(540), {app: 62, hidden: 2});             // и специальные возможности
+    assert.deepEqual(fit(530), {app: 0, hidden: 1});              // имени не хватает места
+    assert.deepEqual(fit(470), {app: 0, hidden: 3});
     for (let width = 360; width <= 1300; width++) {
-        const {app, hidden} = fit(width, [40, 44]);
-        const used = 138 + app + 280 + [40, 44].slice(hidden).reduce((a, b) => a + b, 0);
-        assert(width < 418 || used <= width, `${width}: ${used}`);
-        assert(!hidden || !app);
+        const {app, hidden} = fit(width);
+        const used = 138 + app + 300 + sum([...soft, ...hard].slice(hidden));
+        assert(width < 438 || used <= width, `${width}: ${used}`);
+        assert(!app || (app >= 56 && hidden <= soft.length));
     }
 });
 test('оставляем штатную геометрию для внешнего экрана и неподдерживаемых режимов', () => {

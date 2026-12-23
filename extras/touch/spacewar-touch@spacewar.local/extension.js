@@ -22,8 +22,10 @@ const BUTTON = 44;
 // The place of the application name never changes, whatever the name is: 150 px of text
 // and the button padding.
 const APP_SLOT = 166;
-// Indicators that give way first when the panel is too narrow, from left to right.
-const EXTRAS = ['keyboard', 'a11y', 'dwellClick', 'screenSharing', 'screenRecording'];
+// Indicators from left to right. The first group gives way to the application name when
+// the panel is too narrow. The second one can stop a recording and stays longer.
+const SOFT = ['keyboard', 'a11y', 'dwellClick'];
+const HARD = ['screenSharing', 'screenRecording'];
 // Moves an item out of sight and touch without a new layout pass.
 const AWAY = -10000;
 
@@ -198,7 +200,7 @@ export default class SpacewarTouch extends Extension {
 
         this._app = new PanelMenu.Button(0, 'Активное приложение');
         this._app.add_style_class_name('spacewar-app');
-        this._app.set({x_expand: false, x_align: Clutter.ActorAlign.START});
+        this._app.x_align = Clutter.ActorAlign.START;
         this._app.container.set({min_width: 0, natural_width: APP_SLOT});
         this._appName = new St.Label({style_class: 'spacewar-app-name', y_align: Clutter.ActorAlign.CENTER});
         this._appName.clutter_text.ellipsize = Pango.EllipsizeMode.END;
@@ -327,7 +329,7 @@ export default class SpacewarTouch extends Extension {
 
     // Changes values in place: the panel is never reset between two layouts.
     _applyPanel(layout) {
-        const {scale, scales, side, edge, portrait} = layout;
+        const {scale, scales, side, edge} = layout;
         const {width, height} = Main.layoutManager.primaryMonitor;
         const key = JSON.stringify([layout, width, height]);
         if (key === this._layoutKey)
@@ -342,7 +344,7 @@ export default class SpacewarTouch extends Extension {
             height: panel.natural_height_set ? panel.natural_height : -1,
         };
         panel.add_style_class_name('spacewar-phone');
-        clock.time_only = portrait || this._original.timeOnly;
+        clock.time_only = true;
         // Level with the camera when it is above the panel. Items are centered.
         panel.set_height(side === 'top' ? edge : BUTTON);
         panel.queue_relayout();
@@ -421,7 +423,7 @@ export default class SpacewarTouch extends Extension {
                 tail.push(this._inset);
         }
         head.forEach((actor, i) => place(left, actor, i));
-        EXTRAS.map(role => statusArea[role]?.container).filter(c => c?.get_parent() === right)
+        [...SOFT, ...HARD].map(role => statusArea[role]?.container).filter(c => c?.get_parent() === right)
             .forEach((actor, i) => place(right, actor, i));
         const last = tail.filter(actor => actor);
         last.forEach(actor => actor.get_parent() !== right && place(right, actor, right.get_n_children()));
@@ -443,8 +445,7 @@ export default class SpacewarTouch extends Extension {
     _fit(fit) {
         const {statusArea} = Main.panel;
         this._app.container.translation_x = fit && !fit.app ? AWAY : 0;
-        const extras = EXTRAS.map(role => statusArea[role]?.container).filter(c => c?.visible);
-        extras.forEach((actor, i) => {
+        [...SOFT, ...HARD].map(role => statusArea[role]?.container).filter(c => c?.visible).forEach((actor, i) => {
             actor.translation_x = fit && i < fit.hidden ? AWAY : 0;
         });
     }
@@ -457,15 +458,18 @@ export default class SpacewarTouch extends Extension {
         if (this._user)
             this._clockWidth = natural(statusArea.dateMenu.container);
 
+        // The lock screen hides the left side. Count it all the same, so that the
+        // indicators on the right do not come and go.
         const app = natural(this._app.container);
         const fixed = natural(left) - app;
+        const widths = roles => roles.map(role => statusArea[role]?.container).filter(c => c?.visible).map(natural);
         const sizes = {left: 0, center: natural(center), right: natural(right)};
         const fit = panelFit(width, {
-            fixed, app, right: sizes.right,
-            extras: EXTRAS.map(role => statusArea[role]?.container).filter(c => c?.visible).map(natural),
+            fixed: this._user ? fixed : fixed + BUTTON, app: APP_SLOT,
+            right: sizes.right, soft: widths(SOFT), hard: widths(HARD),
         });
         this._fit(fit);
-        sizes.left = fixed + fit.app;
+        sizes.left = fixed + Math.min(app, fit.app);
 
         const rtl = panel.get_text_direction() === Clutter.TextDirection.RTL;
         const put = (actor, x, size) => {

@@ -380,7 +380,7 @@ async function look() {
 
     const named = () => ({
         recent: ext._recent, name: ext._app.visible ? ext._app : null, touch: ext._panel, lock: ext._lock,
-        layout: statusArea.keyboard, a11y: statusArea.a11y, status: statusArea.quickSettings, clock: statusArea.dateMenu,
+        recording: statusArea.screenRecording, layout: statusArea.keyboard, a11y: statusArea.a11y, status: statusArea.quickSettings, clock: statusArea.dateMenu,
     });
     // Visible items from left to right with their edges.
     const shown = () => Object.entries(named()).filter(([, a]) => a?.mapped && (a.container ?? a).translation_x === 0)
@@ -414,6 +414,8 @@ async function look() {
         setName(names[0]);
         await sleep(300);
         fits(what, from, to);
+        const [, name] = shown();
+        must(name[0] === 'name' && name[1] === box(ext._recent)[0] + 44, `${what}: the name is not next to Recents`);
         const still = others();
         for (const name of [...names, names[0]]) {
             setName(name);
@@ -424,18 +426,19 @@ async function look() {
     }
     print('OK 1: every size and both camera sides');
 
-    // Without the extra indicators 200% has room for a shortened name.
     await display(2, 0);
-    const a11y = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y'});
-    a11y.set_boolean('always-show-universal-access-status', false);
-    statusArea.keyboard.container.hide();
     setName(names[1]);
     await sleep(400);
-    fits('540x1200 without extra indicators', CAMERA.right / 2, 540);
-    must(shown().some(([n]) => n === 'name'), 'no name');
+    must(ext._appName.clutter_text.get_layout().is_ellipsized(), 'a long name is not shortened');
     await shot('540x1200-long-name', 1200);
-    a11y.reset('always-show-universal-access-status');
-    statusArea.keyboard.container.show();
+    // A running recording needs its stop button even on the narrow panel.
+    statusArea.screenRecording.container.show();
+    statusArea.screenRecording.show();
+    await sleep(400);
+    fits('540x1200 while recording', CAMERA.right / 2, 540);
+    must(statusArea.screenRecording.container.translation_x === 0, 'the recording indicator is hidden');
+    statusArea.screenRecording.hide();
+    await sleep(400);
 
     await display(1.5, 0);
     setName(names[0]);
