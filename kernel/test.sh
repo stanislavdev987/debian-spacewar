@@ -20,7 +20,7 @@ import copy
 import sys
 from pathlib import Path
 sys.path.insert(0,sys.argv[1])
-from verify import check_adsp_remote_heap, check_dt, parse_fdt
+from verify import CAMERAS, check_adsp_remote_heap, check_cameras, check_dt, parse_fdt
 dt=(Path(sys.argv[2])/'spacewar.dtb').read_bytes()
 for test in (dt[:100],dt.replace(b'nothing,spacewar',b'nothing,xxxxxxxx'),dt.replace(b'ipa_fws.mbn',b'no_file.mbn'),dt.replace(b'nxp,tfa9873',b'nxp,tfa9874')):
     try: check_dt(test)
@@ -42,5 +42,17 @@ for node, prop, value in ((heap, 'no-map', None), (heap, 'reusable', b''),
     try: check_adsp_remote_heap(mutated)
     except ValueError: continue
     raise SystemExit('Принята несовместимая карта ADSP: '+prop)
-print('Проверено отклонение 8 неполных конфигураций, 4 некорректных DTB и 8 изменений карты ADSP')
+for bus, addr, port, _, lens in CAMERAS.values():
+    cam = f'/soc@0/{bus}/camera@{addr:x}'
+    changes = [(cam, 'status', b'disabled\0'), (cam+'/port/endpoint', 'link-frequencies', bytes(8)),
+               (f'/soc@0/isp@acb3000/ports/port@{port}/endpoint', 'remote-endpoint', b'bad!')]
+    if lens:
+        changes.append((cam, 'lens-focus', b'bad!'))
+    for node, prop, value in changes:
+        mutated = copy.deepcopy(dt_nodes)
+        mutated[node][prop] = value
+        try: check_cameras(mutated)
+        except ValueError: continue
+        raise SystemExit('Принят неверный узел камеры: '+node+' '+prop)
+print('Проверено отклонение 8 неполных конфигураций, 4 некорректных DTB 8 изменений карты ADSP и 11 изменений камер')
 PY
