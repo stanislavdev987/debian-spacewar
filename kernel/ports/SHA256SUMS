@@ -60,3 +60,4 @@ ffc58ac24f939f8f98ea0905892bb9ba07836f0f58839a7d4dc1e394d1f07dd5  0006-FROMLIST-
 12519a158cb8c29216ff6cd85742f49d3fe3e022e654744f2a0b236aaaf91484  0045-WIP-media-i2c-add-a-Sony-IMX766-sensor-driver.patch
 925b70e1bc6e17ca521497f9ba311c849e0df37fd3f331e6d667c238f8d3a1c2  0046-WIP-arm64-dts-qcom-sm7325-nothing-spacewar-describe-.patch
 0ffd19e0d03a9ff26b7628572d6a417a2876a1946cb8ab01d835cb7a8293dd26  0048-arm64-dts-qcom-sm7325-nothing-spacewar-describe-the-.patch
+23efdf68d8d2c4082cf55996dd3ce5766bed66731a4a4c82552cd06de210e14b  0068-phy-qcom-snps-femto-v2-spacewar-release-host-lines.patch

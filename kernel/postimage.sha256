@@ -55,3 +55,4 @@ be156cea2564f2c62a549af19cb38d813509e5bf6f25562a0ee8bf011eb48ee8  drivers/media/
 9eaea9778ef14190e31510cae6f2d90655bde6cd8fbdf108ea927b5b2847abe3  drivers/media/i2c/dw9719.c
 9d1e1d6ca8d383872957a9fa0603e7edd13452776ebf1a4f4412937d7db71a7b  drivers/media/i2c/imx766.c
 fad2ebf183c58f70f02bea4f63d65159c5ce84ddc778287a661ee452f2319be3  drivers/media/i2c/s5kjn1.c
+a3670c696778f1fb0bfd9b48e67ef839929b09906136278af6b3017d9a75d73d  drivers/phy/qualcomm/phy-qcom-snps-femto-v2.c
