@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const code = readFileSync(new URL('./spacewar-touch@spacewar.local/logic.js', import.meta.url), 'utf8');
-const {PAD, OWN_LAYOUTS, ROW, keyRows, MODS, MOD_KEYS, batteryIcon, mergedKeys, chord, networkText, wifiLevel, panelFit, menuGap, menuText, ageText, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
+const {PAD, OWN_LAYOUTS, ROW, keyRows, MODS, MOD_KEYS, batteryIcon, cornerGap, mergedKeys, chord, networkText, wifiLevel, panelFit, menuGap, menuText, ageText, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
     await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 
 const spec = ['DSI-1', '', '', ''];
@@ -187,6 +187,16 @@ test('GNOME узнаёт иконки по первым байтам и пере
         assert(!/stroke[=-]|fill="none"/.test(svg), name);
     }
 });
+test('a panel button keeps clear of the screen corner', () => {
+    // Portrait at 200%: the button is 12 px below the top edge.
+    assert.equal(cornerGap(2, 12, 12), 13);
+    // Landscape: the panel is as high as the button.
+    assert.equal(cornerGap(2, 0, 12), 42);
+    assert.equal(cornerGap(1.7391304347826086, 0, 12), 50);
+    // Below the corner there is nothing to avoid.
+    assert.equal(cornerGap(2, 42, 12), 0);
+});
+
 test('меню: отступ от панели, а не от кнопки, и слова на языке сеанса', () => {
     // Portrait at 200%: the panel is 68 high, the button of 44 is centred in it.
     assert.deepEqual([0, 4.9, 5, 59.9, 60, 1439, 1440, 15 * 1440, 60 * 1440, 400 * 1440].map(m => ageText(m, 'ru_RU')),

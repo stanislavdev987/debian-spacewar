@@ -47,6 +47,7 @@ export class DateMenu {
         this._icons(this._list._placeholder._icon, 'spacewar-bell-symbolic');
         this._watch(this._list._messageView);
         this._plainDays();
+        this._cards();
         this._menu.connectObject('open-state-changed', (_menu, open) => {
             if (!open)
                 return;
@@ -121,6 +122,32 @@ export class DateMenu {
                     child.icon_name = stock;
             });
         }
+    }
+
+    // A card under the calendar with nothing to tell is hidden. Shell shows the cards on
+    // its own, so each change is followed, and its _sync() gives them back on destroy().
+    _cards() {
+        const {_eventsItem: events, _clocksItem: clocks, _weatherItem: weather} = this._button;
+        const cards = [events, clocks, weather];
+        const sync = () => {
+            const {_eventSource: source, _eventsList: list} = events;
+            const {_weatherClient: client} = weather;
+            events.visible = !!source?.hasCalendars &&
+                list.get_children().some(c => !c.has_style_class_name('event-placeholder'));
+            clocks.visible = !!clocks._clocksApp && clocks._locations.length > 0;
+            weather.visible = !!(client.available && client.hasLocation);
+        };
+        const sources = [events._eventsList, clocks._grid];
+        for (const card of cards)
+            card.connectObject('notify::visible', sync, this._tracker);
+        for (const actor of sources)
+            actor.connectObject('child-added', sync, 'child-removed', sync, this._tracker);
+        weather._weatherClient.connectObject('changed', sync, this._tracker);
+        sync();
+        this._undo.push(() => {
+            [...cards, ...sources, weather._weatherClient].forEach(o => o.disconnectObject(this._tracker));
+            cards.forEach(card => card._sync());
+        });
     }
 
     // Days are 1, 2, 3 as in the sketch, the stock ones are 01, 02, 03.

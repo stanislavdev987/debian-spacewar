@@ -22,6 +22,19 @@ export function panelLayout([, monitors, logical, config]) {
     };
 }
 
+// Radius of the screen corners in physical pixels: rounded_corner_radius in the phone's
+// screen description, LineageOS android_device_nothing_Spacewar.
+const CORNER = 107;
+
+// Free space between a rounded button and the right edge of the screen that keeps the
+// button clear of the screen corner. 'top' is the space above the button, 'round' is its
+// own corner radius, both in logical pixels.
+export function cornerGap(scale, top, round) {
+    const reach = CORNER / scale - round;
+    const rise = reach - top;
+    return rise > 0 ? Math.ceil(reach - Math.sqrt(reach * reach - rise * rise)) : 0;
+}
+
 // Space the panel keeps free, and the box it belongs to. Children run from right
 // to left in RTL, so the left box holds the right end of the panel there.
 export function panelInset({side, edge, inset}, rtl) {

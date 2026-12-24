@@ -4,10 +4,13 @@
 import Clutter from 'gi://Clutter';
 import GdkPixbuf from 'gi://GdkPixbuf';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
+import GWeather from 'gi://GWeather';
 import Gio from 'gi://Gio';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
+import * as Calendar from 'resource:///org/gnome/shell/ui/calendar.js';
 import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
@@ -19,6 +22,8 @@ const PATH = '/org/gnome/Mutter/DisplayConfig';
 // For a slow machine: longer waits and slower animations, so that enough frames are painted.
 const PATIENCE = Number(GLib.getenv('SPACEWAR_PATIENCE') ?? 1);
 const CAMERA = {right: 187.83, bottom: 135.65, y: 68.5};
+// Radius of the screen corners in physical pixels.
+const CORNER = 107;
 const {_leftBox: left, _centerBox: center, _rightBox: right} = Main.panel;
 
 function must(ok, message) {
@@ -569,12 +574,22 @@ async function look() {
     must(others() === at74, `the panel did not return to its place\n${at74}\n${others()}`);
     print('  status: LTE, 5G, 3G, 2G, none, weak, Wi-Fi, mute, 9, 42, 74, 100% and charging');
 
-    // The widest window on every other size.
-    for (const [scale, rotation] of [[2, 0], [2, 1], [2, 3], [1.5, 1], [1.5, 3]]) {
-        await display(scale, rotation);
+    // The widest window on every other size. The open clock is a rounded button, the
+    // corner of the screen must not cut it.
+    for (const [scale, rotation] of [[2, 0], [2, 1], [2, 3], [1.74, 0], [1.74, 1], [1.74, 3], [1.5, 1], [1.5, 3]]) {
+        const exact = await display(scale, rotation);
         statusArea.dateMenu.menu.open(false);
         await sleep(500);
         const {width, height} = Main.layoutManager.primaryMonitor;
+        const [bx, by, bw] = box(statusArea.dateMenu);
+        const round = statusArea.dateMenu.get_theme_node().get_border_radius(St.Corner.TOPRIGHT);
+        const radius = CORNER / exact;
+        // From the center of the screen corner to the center of the button's corner.
+        const [dx, dy] = [bx + bw - round - (width - radius), radius - by - round];
+        must(round === 12 && (dx <= 0 || dy <= 0 || Math.hypot(dx, dy) <= radius - round + 0.01),
+            `${scale} turned ${rotation}: the screen corner cuts the clock at ${bx},${by} ${bw} wide, ` +
+            `${width - bx - bw} from the edge`);
+        print(`  clock ${scale} turned ${rotation}: ${Math.round(width - bx - bw)} from the edge, ${by} from the top`);
         const [x, y, w, h] = box(statusArea.dateMenu.menu.actor);
         must(x >= 0 && x + w <= width + 0.01 && y + h <= height + 0.01,
             `calendar at ${width}x${height} is cut off: ${x}+${w}, ${y}+${h}`);
@@ -605,6 +620,13 @@ async function look() {
     await display(2, 0);
     Main.extensionManager.disableExtension(UUID);
     await until('disable', () => !ext._active);
+    // GNOME's Dash drops the icon of the quit application when it is shown, or some 20 s
+    // later: show it now, so that the actor count below does not depend on the timing.
+    Main.overview.show();
+    await until('overview', () => Main.overview.visible);
+    await sleep(1000);
+    Main.overview.hide();
+    await until('desktop', () => !Main.overview.visible);
     await sleep(400);
     let size;
     for (let i = 0; i < 10; i++) {
@@ -1620,6 +1642,87 @@ async function dates() {
         await open();
         await close();
         must(window() === stock, `cycle ${i}: the stock window was not restored\n${stock}\n${window()}`);
+    }
+    // The cards under the calendar. This system has no calendars, clocks or weather, so
+    // stand-ins make GNOME show the three cards.
+    const events = new (GObject.registerClass(class extends Calendar.EventSourceBase {
+        get isLoading() {
+            return false;
+        }
+
+        get hasCalendars() {
+            return true;
+        }
+
+        requestRange() {}
+
+        getEvents(begin, end) {
+            return (this.list ?? []).filter(e => e.date >= begin && e.date < end);
+        }
+
+        hasEvents() {
+            return false;
+        }
+    }))();
+    const {_eventsItem, _clocksItem, _weatherItem} = clock;
+    const cards = [_eventsItem, _clocksItem, _weatherItem];
+    const app = {app_info: {has_key: () => false}, activate() {}};
+    _eventsItem.setEventSource(events);
+    _clocksItem._appSystem = _weatherItem._weatherClient._appSystem = {lookup_app: () => app};
+    _clocksItem._sync();
+    _weatherItem._weatherClient._onInstalledChanged();
+    const places = ['org.gnome.shell.world-clocks', 'org.gnome.shell.weather']
+        .map(id => new Gio.Settings({schema_id: id}));
+    const city = GWeather.Location.get_world().find_nearest_city(55.75, 37.62).serialize();
+    // Fills or empties the cards, in the order of the window.
+    const fill = async (...which) => {
+        const now = new Date();
+        events.list = which[0] ? [{summary: 'Встреча', date: now, end: now}] : [];
+        events.emit('changed');
+        places.forEach((settings, i) => settings.set_value('locations', new GLib.Variant('av', which[i + 1] ? [city] : [])));
+        await sleep(600);
+    };
+    const visible = () => cards.map(c => c.visible).join();
+    await fill(false, false, false);
+    must(visible() === 'true,true,true', `GNOME shows the empty cards as ${visible()}`);
+    await enable(true);
+    for (const [scale, rotation] of [[2, 0], [2, 1], [2, 3], [1.74, 0], [1.74, 1], [1.74, 3]]) {
+        const what = `cards, ${scale} turned ${rotation}`;
+        await display(scale, rotation);
+        await open();
+        must(visible() === 'false,false,false', `${what}: empty cards show: ${visible()}`);
+        if (scale === 2 && rotation < 2)
+            await shot(`no-cards-${rotation}`);
+        for (const which of [[true, false, false], [false, true, false], [false, false, true], [true, true, true]]) {
+            await fill(...which);
+            must(visible() === which.join(), `${what}: the cards are ${visible()}, filled ${which}`);
+        }
+        fits(what);
+        readable(what);
+        if (scale === 2 && rotation < 2)
+            await shot(`cards-${rotation}`);
+        // Another day has no events.
+        const tomorrow = new Date();
+        tomorrow.setDate(tomorrow.getDate() + 1);
+        clock._calendar.setDate(tomorrow);
+        await sleep(300);
+        must(visible() === 'false,true,true', `${what}: on another day the cards are ${visible()}`);
+        await fill(false, false, false);
+        must(visible() === 'false,false,false', `${what}: emptied cards show: ${visible()}`);
+        await close();
+        print(`  ${what}: hidden while empty`);
+    }
+    await display(2, 0);
+    await enable(false);
+    must(visible() === 'true,true,true', `disable() did not give the cards back: ${visible()}`);
+    await fill(true, true, true);
+    await fill(false, false, false);
+    must(visible() === 'true,true,true', `the disabled extension still hides cards: ${visible()}`);
+    for (let i = 0; i < 2; i++) {
+        await enable(true);
+        must(visible() === 'false,false,false', `enabled again: empty cards show: ${visible()}`);
+        await enable(false);
+        must(visible() === 'true,true,true', `cycle ${i}: the cards are not given back: ${visible()}`);
     }
     // The next case starts with the settings of this one.
     [...new Set(faults)].forEach(f => print(`  fault: ${f}`));

@@ -48,6 +48,8 @@ export class Status {
         for (const child of [this._vpn, this._muted, this._network, this._battery, this._label])
             this.actor.add_child(child);
 
+        quickSettings.add_style_class_name('spacewar-quick');
+
         // Shell creates its indicators asynchronously.
         quickSettings._indicators.connectObject('child-added', () => this._connect(), this.actor);
         this._connect();
@@ -170,6 +172,7 @@ export class Status {
         // Each place was counted without the ones taken earlier.
         const back = [...this._taken.keys()].reverse();
         this.actor.destroy();
+        this._quick.remove_style_class_name('spacewar-quick');
         back.forEach(actor => this._take(actor, false));
         this._modems = this._power = this._quick = null;
     }
