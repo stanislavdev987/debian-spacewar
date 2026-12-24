@@ -1,0 +1,47 @@
+From b9e43fbe6b2392c41fe810554bdd8ac2bd0be562 Mon Sep 17 00:00:00 2001
+From: Armada <noreply@armada.local>
+Date: Sat, 31 Oct 2026 23:11:07 +0800
+Subject: [PATCH] drm/msm/a6xx: mask the HFI interrupt before booting the GMU
+
+GMU2HOST_INTR_MASK reads 0 after the GMU power domain was off, and
+a6xx_gmu_resume() only programs it after a6xx_hfi_start(). Until then
+every HFI response raises the HFI interrupt line. The interrupt is
+disabled at that point, but lazily, so nearly every resume delivers it
+once and the flow handler masks and drops it.
+
+When the target CPU is in an idle state that is slow to leave, the
+delivery can arrive after enable_irq(). a6xx_hfi_irq() then runs for an
+interrupt whose status was cleared and masked before, right while
+a6xx_gmu_set_initial_freq() and the GPU_SET OOB request are waiting for
+their own bits in the same register.
+
+Mask everything before the GMU boots. The write after a6xx_hfi_start()
+still unmasks the CM3 fault.
+
+Link: https://github.com/armada-os/armada/pull/662
+(cherry picked from commit 2379434f8d3b865bb9e52daafcd0a7b3a0ee270f)
+
+(cherry picked from commit ce9c0ed98aab5418e35bbb49cefb8cddecf782d4)
+
+(cherry picked from commit 813b1de4068ae74bb6afbe31a33a8e47cfedbd57)
+---
+ drivers/gpu/drm/msm/adreno/a6xx_gmu.c | 3 +++
+ 1 file changed, 3 insertions(+)
+
+diff --git a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+index 84b4baf..bc17a8e 100644
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+@@ -1102,6 +1102,9 @@ int a6xx_gmu_resume(struct a6xx_gpu *a6xx_gpu)
+ 	/* Set the bus quota to a reasonable value for boot */
+ 	a6xx_gmu_set_initial_bw(gpu, gmu);
+ 
++	/* The mask resets to 0 with the GMU: keep HFI replies off the irq line */
++	gmu_write(gmu, REG_A6XX_GMU_GMU2HOST_INTR_MASK, ~0);
++
+ 	/* Enable the GMU interrupt */
+ 	gmu_write(gmu, REG_A6XX_GMU_AO_HOST_INTERRUPT_CLR, ~0);
+ 	gmu_write(gmu, REG_A6XX_GMU_AO_HOST_INTERRUPT_MASK, ~A6XX_GMU_IRQ_MASK);
+-- 
+2.43.0
+
