@@ -175,10 +175,6 @@
     font-feature-settings: "tnum";
 }
 
-.spacewar-stacked .message-list {
-    border: 0;
-    margin: 0;
-}
 .spacewar-touch-menu .popup-menu-item {
     min-height: 40px;
     padding: 4px 12px;
@@ -513,24 +509,267 @@
     padding: 4px 12px;
 }
 .spacewar-menu .spacewar-switch .toggle-switch,
-.spacewar-menu .spacewar-switch .toggle-switch:hover {
+.spacewar-menu .spacewar-switch .toggle-switch:hover,
+.spacewar-datemenu .spacewar-switch .toggle-switch,
+.spacewar-datemenu .spacewar-switch .toggle-switch:hover {
     width: 46px;
     height: 28px;
     background-color: #6a5c98;
 }
-.spacewar-menu .spacewar-switch .toggle-switch .handle {
+.spacewar-menu .spacewar-switch .toggle-switch .handle,
+.spacewar-datemenu .spacewar-switch .toggle-switch .handle {
     margin: 4px;
     width: 20px;
     height: 20px;
     background-color: #ffffff;
 }
 .spacewar-menu .spacewar-switch .toggle-switch:checked,
-.spacewar-menu .spacewar-switch .toggle-switch:checked:hover {
+.spacewar-menu .spacewar-switch .toggle-switch:checked:hover,
+.spacewar-datemenu .spacewar-switch .toggle-switch:checked,
+.spacewar-datemenu .spacewar-switch .toggle-switch:checked:hover {
     background-color: #ffffff;
 }
-.spacewar-menu .spacewar-switch .toggle-switch:checked .handle {
+.spacewar-menu .spacewar-switch .toggle-switch:checked .handle,
+.spacewar-datemenu .spacewar-switch .toggle-switch:checked .handle {
     background-color: #2a2144;
 }
 .spacewar-menu .device-subtitle {
     color: #ddd5f6;
+}
+
+/* The window of the clock: date, calendar, notifications. */
+.spacewar-datemenu .datemenu-popover {
+    width: 390px;
+    padding: 14px;
+    border: 1px solid #5d5088;
+    border-radius: 30px;
+    background-color: #352a57;
+    color: #ffffff;
+}
+.spacewar-datemenu-wide .datemenu-popover {
+    width: 730px;
+}
+.spacewar-datemenu #calendarArea {
+    padding: 0;
+    spacing: 12px;
+}
+.spacewar-datemenu-wide #calendarArea {
+    spacing: 14px;
+}
+.spacewar-datemenu .datemenu-calendar-column {
+    width: 390px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+    spacing: 0;
+}
+.spacewar-datemenu-wide .datemenu-calendar-column {
+    width: 372px;
+}
+.spacewar-datemenu .datemenu-today-button,
+.spacewar-datemenu .datemenu-today-button:hover,
+.spacewar-datemenu .datemenu-today-button:focus {
+    margin: 0;
+    padding: 0 6px;
+    background-color: transparent;
+    color: #ffffff;
+}
+.spacewar-datemenu .datemenu-today-button .day-label {
+    font-size: 14px;
+    font-weight: 400;
+    color: #ddd5f6;
+}
+.spacewar-datemenu .datemenu-today-button .date-label {
+    font-size: 22px;
+    font-weight: 700;
+}
+.spacewar-datemenu .calendar,
+.spacewar-datemenu .events-button,
+.spacewar-datemenu .world-clocks-button,
+.spacewar-datemenu .weather-button,
+.spacewar-datemenu .message {
+    margin: 0;
+    border: 0;
+    border-radius: 22px;
+    background-color: #4b4170;
+    color: #ffffff;
+    box-shadow: none;
+}
+.spacewar-datemenu .events-button:active,
+.spacewar-datemenu .world-clocks-button:active,
+.spacewar-datemenu .weather-button:active,
+.spacewar-datemenu .message:active {
+    background-color: #5d5088;
+}
+.spacewar-datemenu .calendar {
+    padding: 14px 13px 10px;
+}
+.spacewar-datemenu-wide .calendar {
+    padding: 14px 14px 10px;
+}
+.spacewar-datemenu .calendar .calendar-month-header {
+    padding: 0;
+    margin: 0;
+}
+.spacewar-datemenu .calendar .pager-button {
+    width: 44px;
+    height: 44px;
+    padding: 0;
+    margin: 0;
+    background-color: transparent;
+    color: #ffffff;
+}
+.spacewar-datemenu .calendar .pager-button:active {
+    background-color: #5d5088;
+}
+.spacewar-datemenu .calendar .pager-button StIcon {
+    icon-size: 18px;
+}
+.spacewar-datemenu .calendar .calendar-month-label {
+    background-color: transparent !important;
+    box-shadow: none;
+    margin: 0;
+    padding: 0;
+    font-size: 17px;
+    font-weight: 700;
+    color: #ffffff;
+}
+.spacewar-datemenu .calendar .calendar-day-heading {
+    width: 42px;
+    height: 26px;
+    margin: 0 5px;
+    padding: 4px 0 0;
+    border: 0;
+    background-color: transparent !important;
+    font-size: 12px;
+    color: #ddd5f6;
+}
+.spacewar-datemenu .calendar .calendar-day {
+    width: 42px;
+    height: 42px;
+    margin: 0 5px;
+    padding: 0;
+    border: 0;
+    border-radius: 21px;
+    font-size: 15px;
+    font-weight: 500;
+    color: #ffffff;
+    background-color: transparent;
+}
+.spacewar-datemenu-wide .calendar .calendar-day-heading,
+.spacewar-datemenu-wide .calendar .calendar-day {
+    margin: 0 3.5px;
+}
+.spacewar-datemenu .calendar .calendar-day:selected,
+.spacewar-datemenu .calendar .calendar-day:active {
+    background-color: #5d5088;
+}
+.spacewar-datemenu .calendar .calendar-day.calendar-other-month {
+    color: #9d91c4;
+}
+.spacewar-datemenu .calendar .calendar-day.calendar-today {
+    background-color: #ffffff;
+    color: #2a2144;
+    font-weight: 700;
+}
+.spacewar-datemenu .message-list {
+    width: 390px;
+    margin: 0;
+    padding: 0;
+    border: 0;
+}
+.spacewar-datemenu-wide .message-list {
+    width: 344px;
+}
+.spacewar-datemenu .message-view {
+    margin: 0;
+    padding: 0;
+    spacing: 12px;
+}
+.spacewar-datemenu .message .message-header {
+    margin: 0;
+    padding: 6px 8px 0 0;
+    spacing: 6px;
+    min-height: 0;
+}
+.spacewar-datemenu .message .message-box {
+    margin: 0 !important;
+    padding: 14px;
+    spacing: 12px;
+}
+.spacewar-datemenu .message .message-box .message-icon {
+    width: 20px !important;
+    height: 20px !important;
+    icon-size: 20px !important;
+    margin: 0;
+    padding: 10px !important;
+    border-radius: 999px !important;
+    min-width: 20px !important;
+    min-height: 20px !important;
+    background-color: #6a5c98;
+    color: #ffffff;
+}
+.spacewar-datemenu .message .message-title {
+    padding-right: 150px;
+    font-size: 15px;
+    font-weight: 600;
+}
+.spacewar-datemenu .message .message-body {
+    font-size: 15px;
+}
+.spacewar-datemenu .message .event-time {
+    font-size: 13px;
+    color: #ddd5f6;
+}
+.spacewar-datemenu .message-list-placeholder {
+    color: #ddd5f6;
+    spacing: 10px;
+}
+.spacewar-datemenu .message-list-controls {
+    margin: 0;
+    padding: 0;
+    spacing: 12px;
+}
+.spacewar-datemenu .message-list-controls .dnd-button,
+.spacewar-datemenu .message-list-controls .message-list-clear-button {
+    height: 48px;
+    margin: 0;
+    padding: 0 18px;
+    border: 0;
+    border-radius: 18px;
+    background-color: #4b4170;
+    color: #ffffff;
+    font-weight: 600;
+}
+.spacewar-datemenu .message-list-controls .dnd-button:active,
+.spacewar-datemenu .message-list-controls .message-list-clear-button:active {
+    background-color: #5d5088;
+}
+.spacewar-datemenu .message-list-controls StBoxLayout {
+    spacing: 12px;
+}
+.spacewar-datemenu .spacewar-clear-slot {
+    width: 142px;
+}
+.spacewar-datemenu-wide .spacewar-clear-slot {
+    width: 124px;
+}
+.spacewar-datemenu .message {
+    margin: 0 0 12px;
+}
+.spacewar-datemenu .datemenu-calendar-column .datemenu-today-button {
+    margin-bottom: 12px;
+}
+/* The empty box of events, clocks and weather takes no room. */
+.spacewar-datemenu .datemenu-displays-section,
+.spacewar-datemenu .datemenu-displays-box {
+    margin: 0;
+    padding: 0;
+    spacing: 0;
+}
+.spacewar-datemenu .events-button,
+.spacewar-datemenu .world-clocks-button,
+.spacewar-datemenu .weather-button {
+    margin-top: 12px;
+    padding: 14px;
 }
