@@ -128,7 +128,7 @@ check() {
 run() {
     case $1 in
         layout) check layout ;;
-        transitions | keyboard | seam) check "$1" SPACEWAR_CASE="$1" ANIMATIONS=true ;;
+        transitions | keyboard | seam | drag) check "$1" SPACEWAR_CASE="$1" ANIMATIONS=true ;;
         look)
             # The seam has no CI job of its own, it runs with the look.
             local rc=0
@@ -163,7 +163,7 @@ run() {
 }
 # Run every case, so that one run shows all problems. CI gives each case its own job.
 failed=0
-for name in ${SPACEWAR_ONLY:-layout transitions look keyboard old-copy}; do
+for name in ${SPACEWAR_ONLY:-layout transitions look keyboard old-copy drag}; do
     run "$name" || failed=1
 done
 ((failed == 0))

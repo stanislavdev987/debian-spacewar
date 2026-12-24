@@ -8,6 +8,7 @@ import Gio from 'gi://Gio';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
+import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {_spawnPerfHelper, createTestWindow, destroyTestWindows, disableHelperAutoExit, sleep, waitTestWindows} from 'resource:///org/gnome/shell/ui/scripting.js';
@@ -1626,6 +1627,121 @@ async function dates() {
     print('OK: the window of the clock');
 }
 
+// A long press starts its drag later, so the window preview can be gone by then. Such a
+// drag must not take the input. A drag of a live preview works as before.
+async function drag() {
+    const native = () => {
+        const probe = new Clutter.Actor();
+        const proto = Object.getPrototypeOf(DND.makeDraggable(probe, {manualMode: true}));
+        probe.destroy();
+        return proto.startDrag;
+    };
+    Main.overview.hide();
+    await until('desktop', () => !Main.overview.visible);
+    // The settings remember the extension from the previous case.
+    Main.extensionManager.disableExtension(UUID);
+    await until('disable', () => !Main.extensionManager.lookup(UUID).stateObj?._active);
+    const stockMethod = native();
+    must(Main.extensionManager.enableExtension(UUID), 'cannot enable the extension');
+    await until('extension', () => Main.extensionManager.lookup(UUID)?.stateObj?._layoutKey);
+    for (let i = 0; i < 3; i++)
+        await createTestWindow({width: 300, height: 300});
+    await waitTestWindows();
+    const windows = () => global.get_window_actors().map(a => a.meta_window)
+        .filter(w => w.get_window_type() === Meta.WindowType.NORMAL);
+    await until('windows', () => windows().length === 3);
+    // A third workspace, so that the overview shows the thumbnails to drop on.
+    windows()[0].change_workspace_by_index(1, true);
+    await until('workspaces', () => global.workspace_manager.n_workspaces === 3);
+    await sleep(500);
+
+    const previews = () => {
+        const found = [];
+        const walk = actor => {
+            if (actor.constructor.name.includes('WindowPreview') && actor.mapped)
+                found.push(actor);
+            else
+                actor.get_children().forEach(walk);
+        };
+        walk(Main.layoutManager.overviewGroup);
+        const active = global.workspace_manager.get_active_workspace();
+        return found.filter(p => p.metaWindow.get_workspace() === active);
+    };
+    const open = async () => {
+        Main.overview.show();
+        await until('overview', () => Main.overview.visible && !Main.overview.animationInProgress &&
+            previews().length > 0);
+        await sleep(800 * PATIENCE);
+    };
+    const close = async () => {
+        Main.overview.hide();
+        await until('desktop', () => !Main.overview.visible);
+        await sleep(300);
+        must(Main.modalCount === 0, `modalCount is ${Main.modalCount} after the overview`);
+        must(!global.stage.get_grab_actor(), `input is still grabbed by ${global.stage.get_grab_actor()}`);
+    };
+
+    // A real touch: a live preview goes to another workspace.
+    const touch = Clutter.get_default_backend().get_default_seat()
+        .create_virtual_device(Clutter.InputDeviceType.TOUCHSCREEN_DEVICE);
+    const now = () => GLib.get_monotonic_time();
+    const middle = actor => {
+        const [x, y] = actor.get_transformed_position();
+        const [w, h] = actor.get_transformed_size();
+        return [x + w / 2, y + h / 2];
+    };
+    const move = async () => {
+        await open();
+        const [preview] = previews();
+        const {metaWindow} = preview;
+        const thumbnail = Main.overview._overview.controls._thumbnailsBox._thumbnails[1];
+        const [fromX, fromY] = middle(preview);
+        const [toX, toY] = middle(thumbnail);
+        const modal = Main.modalCount;
+        touch.notify_touch_down(now(), 0, fromX, fromY);
+        await sleep(50);
+        for (let i = 1; i <= 10; i++) {
+            touch.notify_touch_motion(now(), 0, fromX + (toX - fromX) * i / 10, fromY + (toY - fromY) * i / 10);
+            await sleep(30);
+        }
+        must(preview.inDrag && Main.modalCount === modal + 1, `no drag: ${preview.inDrag}, ${Main.modalCount}`);
+        await sleep(300);
+        touch.notify_touch_up(now(), 0);
+        await until('drop', () => metaWindow.get_workspace().index() === 1 && Main.modalCount === modal,
+            () => `workspace ${metaWindow.get_workspace().index()}, modalCount ${Main.modalCount}`);
+        await close();
+    };
+    await move();
+    print('OK 1: a live window preview is dragged to another workspace');
+
+    await open();
+    const [preview] = previews();
+    const draggable = preview._draggable;
+    const [x, y] = middle(preview);
+    const modal = Main.modalCount;
+    preview.destroy();
+    let error = null;
+    try {
+        draggable.startDrag(x, y, global.get_current_time());
+    } catch (e) {
+        error = e;
+    }
+    const after = Main.modalCount;
+    must(!error && after === modal, `removed preview: ${error}, modalCount ${modal} became ${after}`);
+    await close();
+    print('OK 2: a drag of a removed preview does not take the input');
+
+    // The overview builds the previews again.
+    await move();
+    print('OK 3: the next drag still works');
+
+    Main.extensionManager.disableExtension(UUID);
+    await until('disable', () => !Main.extensionManager.lookup(UUID).stateObj?._active);
+    must(native() === stockMethod, 'disable() did not give startDrag back');
+    await destroyTestWindows();
+    print('OK 4: disable() restores startDrag');
+}
+
 export const METRICS = {};
 
 export function init() {}
@@ -1648,7 +1764,7 @@ export async function run() {
         return;
     }
     try {
-        await ({transitions, look, keyboard, oldCopy, seam, menu, dates}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
+        await ({transitions, look, keyboard, oldCopy, seam, menu, dates, drag}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
         print('SPACEWAR_SHELL_FIT_OK');
     } catch (e) {
         print(`FAIL: ${e.message}\n${e.stack}`);
