@@ -48,3 +48,4 @@ d0bbc5423ec0b7b6a774d8097c43c4709af74bc01c220221fc98eb205791fad8  sound/soc/qcom
 eeab4c51ea0609668886c10e0de23be1aa0947202f6d957d8a7e7938c2139e14  drivers/input/touchscreen/focaltech_touch/focaltech_core.c
 575036087a762a6f94efb794dc2a320d80fa36caec65b106ecae21fc6a79d32d  arch/arm64/boot/dts/qcom/kodiak.dtsi
 a619ed534803ac89342d58923185466a4ab053e661f7b821aa780b1ed766f734  arch/arm64/kernel/cpuinfo.c
+a3670c696778f1fb0bfd9b48e67ef839929b09906136278af6b3017d9a75d73d  drivers/phy/qualcomm/phy-qcom-snps-femto-v2.c
