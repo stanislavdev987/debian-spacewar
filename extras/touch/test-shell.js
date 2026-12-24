@@ -2,6 +2,7 @@
 // Runs inside a headless GNOME Shell 48, see test-shell.sh. The extension under test
 // is the shipped code; only the device check and the connector name are relaxed.
 import Clutter from 'gi://Clutter';
+import GdkPixbuf from 'gi://GdkPixbuf';
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 import Meta from 'gi://Meta';
@@ -934,6 +935,466 @@ async function oldCopy() {
     print('OK: the old copy is reported with its path and kept');
 }
 
+// At 174% the panel ends inside a physical pixel and a maximized window starts at the
+// next one. No pixel of the wallpaper may show at that seam, in portrait and both
+// landscape orientations.
+async function seam() {
+    const background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
+    background.set_string('picture-options', 'none');
+    background.set_string('color-shading-type', 'solid');
+    background.set_string('primary-color', '#00ff00');
+    Main.overview.hide();
+    await until('desktop', () => !Main.overview.visible);
+    must(Main.extensionManager.enableExtension(UUID), 'cannot enable the extension');
+    await until('extension', () => Main.extensionManager.lookup(UUID)?.stateObj?._layoutKey);
+    const faults = [];
+    for (const [what, rotation] of [['portrait', 0], ['camera-right', 1], ['camera-left', 3]]) {
+        const scale = await display(1.74, rotation);
+        if (global.get_window_actors().length === 0) {
+            _spawnPerfHelper();
+            await sleep(1000);
+        }
+        await createTestWindow({width: 300, height: 300, maximized: true});
+        await waitTestWindows();
+        await sleep(1500 * PATIENCE);
+        const file = `${GLib.getenv('SPACEWAR_SHOTS') || '/tmp'}/seam-${what}.png`;
+        const stream = Gio.File.new_for_path(file).replace(null, false, Gio.FileCreateFlags.NONE, null);
+        await new Shell.Screenshot().screenshot_area(0, 0, global.screen_width, global.screen_height, stream);
+        stream.close(null);
+        const image = GdkPixbuf.Pixbuf.new_from_file(file);
+        const [width, height, row, channels] = [image.width, image.height, image.rowstride, image.n_channels];
+        must(width > global.screen_width, `the screenshot is not in physical pixels: ${width}`);
+        const pixels = image.get_pixels();
+        // The wallpaper is pure green. A blend with it at the edge counts too.
+        const wallpaper = (x, y) => {
+            const at = y * row + x * channels;
+            return pixels[at + 1] > 90 && pixels[at + 1] > 1.6 * Math.max(pixels[at], pixels[at + 2]);
+        };
+        const count = (x1, x2, y1, y2) => {
+            let found = 0;
+            for (let y = Math.max(0, y1); y < Math.min(height, y2); y++) {
+                for (let x = Math.max(0, x1); x < Math.min(width, x2); x++)
+                    found += wallpaper(x, y) ? 1 : 0;
+            }
+            return found;
+        };
+        const edge = Math.ceil(CAMERA.bottom / scale);
+        const panel = Math.floor(Main.panel.height * scale);
+        const under = count(0, width, panel - 2, panel + 4);
+        let side = 0;
+        if (rotation) {
+            const x = Math.floor((rotation === 1 ? global.screen_width - edge : edge) * scale);
+            side = count(x - 3, x + 4, panel + 4, height);
+        }
+        print(`  ${what}: ${width}x${height}, wallpaper pixels under the panel ${under}, beside the camera ${side}`);
+        if (under || side)
+            faults.push(`${what}: ${under} under the panel, ${side} beside the camera`);
+        await destroyTestWindows();
+        await sleep(500);
+    }
+    must(faults.length === 0, `the wallpaper shows at the seam: ${faults.join('; ')}`);
+    Main.extensionManager.disableExtension(UUID);
+    await until('disable', () => !Main.extensionManager.lookup(UUID).stateObj?._active);
+    must(!global.window_group.get_children().some(c => c.style_class === 'spacewar-seam'),
+        'the strip stays after disable');
+    print('OK: no wallpaper at the seam in portrait and both landscapes');
+}
+
+// The quick settings menu against the sketch: order, sizes, every orientation and scale,
+// an open list, missing hardware, the lock screen and the way back to the stock menu.
+async function menu() {
+    const russian = GLib.get_language_names()[0].startsWith('ru');
+    const {statusArea} = Main.panel;
+    const quick = statusArea.quickSettings;
+    const qs = quick.menu;
+    await until('indicators', () => quick._system && quick._network?._modemToggle && quick._backgroundApps);
+    global.context.unsafe_mode = false;
+    const background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
+    background.set_string('picture-options', 'none');
+    background.set_string('color-shading-type', 'solid');
+    background.set_string('primary-color', '#2b2145');
+    Main.overview.hide();
+    await until('desktop', () => !Main.overview.visible);
+    const items = {
+        mobile: quick._network._modemToggle, wifi: quick._network._wirelessToggle,
+        bluetooth: quick._bluetooth.quickSettingsItems[0], vpn: quick._network._vpnToggle,
+        rotation: quick._autoRotate.quickSettingsItems[0], mode: quick._powerProfiles.quickSettingsItems[0],
+        airplane: quick._rfkill.quickSettingsItems[0], night: quick._nightLight.quickSettingsItems[0],
+        dark: quick._darkMode.quickSettingsItems[0], system: quick._system.quickSettingsItems[0],
+        brightness: quick._brightness.quickSettingsItems[0], volume: quick._volumeOutput._output,
+    };
+    await until('network', () => items.wifi.visible && items.mobile.visible && items.vpn.visible,
+        () => [items.wifi.visible, items.mobile.visible, items.vpn.visible]);
+    await until('sound', () => items.volume.visible && items.volume.menuEnabled);
+    await until('bluetooth', () => items.bluetooth.visible);
+    // A headless monitor has no sensor and no colour management, and there is no Settings app.
+    const system = items.system.child.get_children();
+    const settingsItem = system.find(c => c.constructor.name === 'SettingsItem');
+    const force = () => {
+        items.rotation.visible = true;
+        items.night.visible = true;
+        settingsItem.visible = true;
+        statusArea.dateMenu._clockDisplay.text = '22:14';
+    };
+    force();
+    new Gio.Settings({schema_id: 'org.gnome.settings-daemon.plugins.color'}).set_boolean('night-light-enabled', true);
+    new Gio.Settings({schema_id: 'org.gnome.desktop.interface'}).set_string('color-scheme', 'prefer-dark');
+    new Gio.Settings({schema_id: 'org.gnome.settings-daemon.peripherals.touchscreen'})
+        .set_boolean('orientation-lock', true);
+
+    const grid = qs._grid;
+    const name = c => c.constructor.name.replace(/^Gjs_[^_]*_[^_]*_[^_]*_/, '');
+    const shot = async what => {
+        const dir = GLib.getenv('SPACEWAR_SHOTS');
+        if (!dir)
+            return;
+        const stream = Gio.File.new_for_path(`${dir}/${what}.png`).replace(null, false, Gio.FileCreateFlags.NONE, null);
+        await new Shell.Screenshot().screenshot_area(0, 0, global.screen_width, global.screen_height, stream);
+        stream.close(null);
+    };
+    const open = async () => {
+        qs.open(false);
+        await sleep(600 * PATIENCE);
+    };
+    const close = async () => {
+        qs.close(false);
+        await sleep(300 * PATIENCE);
+    };
+    // Everything disable() has to give back, with the places in the open stock menu.
+    const state = async () => {
+        await display(2, 0);
+        force();
+        await open();
+        const result = JSON.stringify([
+            qs.box.get_children().map(name), qs.actor.style_class, qs._boxPointer.style_class, qs._boxPointer.style,
+            grid.layout_manager.n_columns, qs._overlay.get_parent() === qs.actor, qs._overlay.get_constraints().length,
+            Object.hasOwn(qs, '_setDimmed'),
+            grid.get_children().map(c => [name(c), c.visible, c.style_class, box(c),
+                c === grid.layout_manager._overlay ? 0 : grid.layout_manager.get_child_meta(grid, c).column_span]),
+            items.volume.child.get_children().map(name), items.wifi._box.get_children().map(name),
+            items.wifi.child === items.wifi._box, items.wifi._menuButton.child.icon_name,
+            items.wifi.menu._headerIcon.icon_name, items.wifi.menu._headerTitle.text,
+            system.find(c => c.constructor.name === 'ShutdownItem').menu.actor.get_constraints()[0].source
+                === system.find(c => c.constructor.name === 'ShutdownItem'),
+        ]);
+        await close();
+        return result;
+    };
+    await state();
+    const before = await state();
+
+    must(Main.extensionManager.enableExtension(UUID), 'cannot enable the extension');
+    await until('extension', () => Main.extensionManager.lookup(UUID)?.stateObj?._layoutKey);
+    const ext = Main.extensionManager.lookup(UUID).stateObj;
+    await sleep(500);
+    const faults = [];
+    const note = (ok, message) => {
+        if (!ok && !faults.includes(message)) {
+            faults.push(message);
+            print(`  fault: ${message}`);
+        }
+    };
+    const ours = () => ext._quickMenu;
+    const six = [items.mobile, items.wifi, items.bluetooth, items.vpn, items.rotation, items.mode];
+    const shown = () => grid.get_children().filter(c => c.visible && c !== grid.layout_manager._overlay);
+    note(shown().slice(0, 6).every((c, i) => c === six[i]), `first tiles: ${shown().slice(0, 6).map(name)}`);
+    for (const hidden of ['airplane', 'night', 'dark', 'system'])
+        note(items[hidden].get_parent() === null, `${hidden} is still in the grid`);
+    note(items.night.visible && items.airplane.visible, 'a hidden toggle lost its visibility');
+
+    const inside = (a, ok) => [...ok(a) ? [a] : [], ...a.get_children().flatMap(c => inside(c, ok))];
+    const labels = () => inside(qs.box, a => a instanceof St.Label && a.mapped &&
+        /title|subtitle|spacewar/.test(`${a.style_class} ${a.get_parent().style_class}`));
+    const check = (what, scale, rotation) => {
+        const {width} = Main.layoutManager.primaryMonitor;
+        const landscape = rotation === 1 || rotation === 3;
+        const edge = Math.ceil(CAMERA.bottom / scale);
+        const near = (a, b) => Math.abs(a - b) <= 1.01;
+        const [x, y, w, h] = box(qs.box);
+        const right = rotation === 1 ? width - edge : width;
+        note(near(w, landscape ? 640 : 420), `${what}: the menu is ${w} wide`);
+        note(near(x + w, right - 12), `${what}: the menu ends at ${x + w}, expected ${right - 12}`);
+        note(near(y, Main.panel.height + (landscape ? 10 : 12)), `${what}: the menu starts at ${y}, panel ${Main.panel.height}`);
+        note(y + h <= Main.layoutManager.primaryMonitor.height - 11, `${what}: the menu ends below the screen: ${y + h}`);
+        const tiles = six.filter(t => t.visible);
+        for (const tile of tiles) {
+            const [, , tw, th] = box(tile);
+            note(near(th, 76) && near(tw, landscape ? 196 : 189), `${what}: a tile is ${tw}x${th}`);
+        }
+        note(new Set(tiles.map(t => box(t)[0])).size === (landscape ? 3 : 2), `${what}: wrong number of columns`);
+        for (const icon of inside(qs.box, a => a.mapped && a.style_class?.split(' ').includes('quick-toggle-icon')))
+            note(near(box(icon)[2], 44) && near(box(icon)[3], 44), `${what}: a circle is ${box(icon).slice(2)}`);
+        const round = inside(qs.box, a => a.style_class?.split(' ').includes('spacewar-round') && a.mapped);
+        note(round.length === 5 && round.every(b => near(box(b)[2], 52) && near(box(b)[3], 52)),
+            `${what}: round buttons ${round.map(b => box(b).slice(2))}`);
+        for (const b of inside(qs.box, a => a.style_class?.includes('spacewar-wide-button')))
+            note(near(box(b)[3], 52), `${what}: a button is ${box(b)[3]} high`);
+        for (const b of inside(qs.box, a => a.style_class?.includes('quick-toggle-menu-button') && a.mapped))
+            note(box(b)[2] >= 40 && near(box(b)[3], 76), `${what}: the arrow is ${box(b).slice(2)}`);
+        const [brightness, volume] = [box(items.brightness), box(items.volume)];
+        note(landscape ? near(brightness[1], volume[1]) && near(brightness[2], volume[2])
+            : volume[1] > brightness[1] && near(brightness[2], volume[2]), `${what}: sliders ${brightness} ${volume}`);
+        for (const l of labels())
+            note(!l.clutter_text.get_layout().is_ellipsized(), `${what}: "${l.text}" is cut off`);
+        print(`  ${what}: menu ${x},${y} ${w}x${h}, tiles ${box(items.mobile).slice(2)}`);
+    };
+    const SIZES = [];
+    for (const [scale, percent] of [[1.5, 150], [1.74, 174], [2, 200]]) {
+        for (const [rotation, side] of [[0, 'portrait'], [1, 'camera-right'], [3, 'camera-left']])
+            SIZES.push([`${percent}-${side}`, scale, rotation]);
+    }
+    for (const [what, scale, rotation] of SIZES) {
+        const exact = await display(scale, rotation);
+        force();
+        ext._appName.text = russian ? 'Файлы' : 'Files';
+        ext._app.visible = true;
+        await sleep(300);
+        const panel = blocks();
+        await open();
+        check(what, exact, rotation);
+        await shot(`control-${what}`);
+        note(blocks() === panel, `${what}: the panel moved when the menu opened`);
+        await close();
+        note(blocks() === panel, `${what}: the panel moved when the menu closed`);
+    }
+    print('OK 1: every scale, portrait and both landscapes');
+
+    // The list of networks, with ten of them: at most eight rows as in stock, all reachable.
+    for (const [what, scale, rotation] of [['200-portrait', 2, 0], ['200-camera-right', 2, 1], ['150-portrait', 1.5, 0]]) {
+        await display(scale, rotation);
+        force();
+        await open();
+        const panel = blocks();
+        items.wifi.menu.open(false);
+        await sleep(900 * PATIENCE);
+        const rows = inside(items.wifi.menu.box, a => a.style_class?.includes('nm-network-item') && a.visible);
+        note(rows.length === 8, `${what}: ${rows.length} networks`);
+        note(rows.every(r => Math.abs(box(r)[3] - 48) <= 1), `${what}: rows are ${rows.map(r => box(r)[3])}`);
+        const file = icon => icon.gicon?.get_file?.()?.get_basename() ?? icon.icon_name;
+        note(rows.every(r => /^spacewar-wifi-\d-symbolic/.test(file(r._signalIcon))),
+            `${what}: signal icons ${rows.map(r => file(r._signalIcon))}`);
+        const [home] = rows;
+        note(home && file(home._secureIcon) === 'spacewar-secure-symbolic.svg' &&
+            box(home._secureIcon)[0] > box(home._label)[0] + 100 &&
+            file(home._selectedIcon) === 'spacewar-check-symbolic.svg', `${what}: the lock and the check are not at the right`);
+        const middle = a => box(a)[1] + box(a)[3] / 2;
+        for (const part of home ? [home._signalIcon, home._label, home._secureIcon, home._selectedIcon] : [])
+            note(Math.abs(middle(part) - middle(home)) <= 1.5, `${what}: a part of a row is off its middle`);
+        const card = box(items.wifi.menu.box);
+        const [, tileY, , tileH] = box(items.wifi);
+        note(Math.abs(card[1] - tileY - tileH - 12) <= 2 && items.wifi.menu.box.opacity === 255,
+            `${what}: the card is at ${card[1]}, the tile ends at ${tileY + tileH}, opacity ${items.wifi.menu.box.opacity}`);
+        note(Math.abs(card[0] - box(items.mobile)[0]) <= 1 && Math.abs(card[2] - box(qs.box)[2] + 30) <= 3,
+            `${what}: the card is at ${card}`);
+        const [, y, , h] = box(qs.box);
+        note(y + h <= Main.layoutManager.primaryMonitor.height - 11, `${what}: the menu ends below the screen: ${y + h}`);
+        const {vadjustment} = ours()._scroll;
+        note(card[1] >= box(ours()._scroll)[1] - 1, `${what}: the card starts above the menu`);
+        print(`  ${what}: card ${card}, scroll ${vadjustment.value} of ${vadjustment.upper - vadjustment.page_size}`);
+        await shot(`control-wifi-${what}`);
+        if (vadjustment.upper > vadjustment.page_size) {
+            const top = box(items.wifi)[1];
+            vadjustment.value = vadjustment.upper - vadjustment.page_size;
+            await sleep(300);
+            note(box(items.wifi.menu.box)[1] < card[1] + 1 && box(items.wifi)[1] <= top, `${what}: the card did not scroll`);
+            await shot(`control-wifi-${what}-scrolled`);
+            vadjustment.value = 0;
+        }
+        note(blocks() === panel, `${what}: the panel moved with the list`);
+        items.wifi.menu.close(false);
+        await sleep(400);
+        await close();
+    }
+    print('OK 2: ten networks in a card under the tiles');
+
+    // Fingers: a swipe scrolls the menu, a drag moves a slider and not the menu, a tap works.
+    await display(2, 1);
+    force();
+    const touch = Clutter.get_default_backend().get_default_seat()
+        .create_virtual_device(Clutter.InputDeviceType.TOUCHSCREEN_DEVICE);
+    // The first events of a new device get lost.
+    await sleep(500);
+    touch.notify_touch_down(GLib.get_monotonic_time(), 0, 1, 500);
+    touch.notify_touch_up(GLib.get_monotonic_time(), 0);
+    await sleep(500);
+    const now = () => GLib.get_monotonic_time();
+    const drag = async (x, y, dx, dy) => {
+        touch.notify_touch_down(now(), 0, x, y);
+        await sleep(60);
+        for (let i = 1; i <= 8; i++) {
+            touch.notify_touch_motion(now(), 0, x + dx * i / 8, y + dy * i / 8);
+            await sleep(30);
+        }
+        touch.notify_touch_up(now(), 0);
+        await sleep(500);
+    };
+    // The open card grabs the input, so the swipe is made on it.
+    await open();
+    items.wifi.menu.open(false);
+    await sleep(900);
+    const {vadjustment: scrolled} = ours()._scroll;
+    const [mx, my, mw, mh] = box(ours()._scroll);
+    await drag(mx + mw / 2, my + mh - 30, 0, -250);
+    note(scrolled.value > 150, `a swipe up scrolled to ${scrolled.value}`);
+    note(items.wifi.menu.isOpen, 'the swipe closed the card');
+    const down = scrolled.value;
+    await drag(mx + mw / 2, my + 100, 0, 250);
+    note(scrolled.value < down - 150, `a swipe down scrolled from ${down} to ${scrolled.value}`);
+    scrolled.value = 0;
+    await sleep(300);
+    const [toggle] = inside(items.wifi.menu.box, a => a.style_class?.includes('spacewar-switch'));
+    const [tx, ty, tw, th] = box(toggle);
+    await drag(tx + tw / 2, ty + th / 2, 0, 0);
+    note(!items.wifi.checked, 'a tap on the switch of the card did nothing');
+    toggle.emit('clicked', 1);
+    await sleep(600);
+    items.wifi.menu.close(false);
+    await sleep(600);
+    const {slider} = items.volume;
+    const [sx, sy, sw, sh] = box(slider);
+    const level = slider.value;
+    await drag(sx + sw * 0.4, sy + sh / 2, sw * 0.4, 6);
+    note(slider.value > level + 0.2, `a drag moved the volume from ${level} to ${slider.value}`);
+    slider.value = level;
+    const [first] = inside(ours()._round, a => a instanceof St.Button);
+    const [ax, ay, aw, ah] = box(first);
+    const flying = items.airplane.checked;
+    await drag(ax + aw / 2, ay + ah / 2, 0, 0);
+    note(items.airplane.checked !== flying, 'a tap on a round button did nothing');
+    first.emit('clicked', 1);
+    await sleep(400);
+    await close();
+    print('OK: swipe, slider drag and tap with a finger');
+
+    await display(2, 0);
+    force();
+    // The sound outputs and the power menu are the stock ones.
+    await open();
+    inside(items.volume, a => a.style_class?.includes('spacewar-device'))[0].emit('clicked', 1);
+    await sleep(900);
+    note(items.volume.menu.isOpen, 'the list of outputs did not open');
+    const outputs = box(items.volume.menu.box);
+    note(Math.abs(outputs[1] - box(items.volume)[1] - 85 - 12) <= 2 && items.volume.menu.box.opacity === 255,
+        `the list of outputs is at ${outputs}, the slider at ${box(items.volume)}`);
+    await shot('control-outputs');
+    items.volume.menu.close(false);
+    await sleep(400);
+    const shutdown = system.find(c => c.constructor.name === 'ShutdownItem');
+    const buttons = inside(ours()._bottom, a => a instanceof St.Button);
+    must(buttons.length === 2, `${buttons.length} buttons at the bottom`);
+    buttons[1].emit('clicked', 1);
+    await sleep(900);
+    note(shutdown.menu.isOpen, 'the power menu did not open');
+    const power = box(shutdown.menu.box);
+    note(power[1] >= box(ours()._bottom)[1] + 51, `the power menu is at ${power}, the row at ${box(ours()._bottom)}`);
+    await shot('control-power');
+    shutdown.menu.close(false);
+    await sleep(400);
+
+    // Each round button has the state and the action of its toggle.
+    const round = inside(ours()._round, a => a instanceof St.Button);
+    const [airplane, dnd, night, dark] = round;
+    const notifications = new Gio.Settings({schema_id: 'org.gnome.desktop.notifications'});
+    for (let i = 0; i < 2; i++) {
+        for (const [button, toggle] of [[airplane, items.airplane], [night, items.night], [dark, items.dark]]) {
+            const was = toggle.checked;
+            button.emit('clicked', 1);
+            await until('a round button', () => toggle.checked !== was && button.checked === toggle.checked);
+        }
+        const was = notifications.get_boolean('show-banners');
+        dnd.emit('clicked', 1);
+        await until('do not disturb', () => notifications.get_boolean('show-banners') !== was && dnd.checked === was);
+        await sleep(300);
+        await shot(`control-toggled-${i + 1}`);
+    }
+    // Every tile off and on.
+    for (const on of [false, true]) {
+        for (const tile of six)
+            tile.checked = on;
+        await sleep(300);
+        force();
+        await sleep(300);
+        for (const l of labels())
+            note(!l.clutter_text.get_layout().is_ellipsized(), `${on}: "${l.text}" is cut off`);
+        await shot(`control-all-${on ? 'on' : 'off'}`);
+    }
+    print('OK 3: outputs, power menu, round buttons and tiles on and off');
+
+    // Without SIM, Wi-Fi or Bluetooth the tile is gone and the next ones move up.
+    const places = () => six.filter(t => t.visible).map(t => box(t).slice(0, 2).join());
+    const full = places();
+    for (const gone of [items.mobile, items.wifi, items.bluetooth]) {
+        gone.visible = false;
+        await sleep(300);
+        note(places().join(' ') === full.slice(0, -1).join(' '), `${name(gone)} leaves a hole: ${six.filter(t => t.visible).map(name)} at ${places()}, before ${full}`);
+        gone.visible = true;
+        await sleep(300);
+    }
+    items.brightness.visible = false;
+    await display(2, 1);
+    force();
+    await sleep(500);
+    note(Math.abs(box(items.volume)[2] - 612) <= 1, `alone the volume is ${box(items.volume)[2]} wide`);
+    items.brightness.visible = true;
+    await display(2, 0);
+    force();
+    await close();
+
+    // A tile of another extension follows the six, in the same look. Nothing is lost.
+    const {QuickToggle, SystemIndicator} = await import('resource:///org/gnome/shell/ui/quickSettings.js');
+    const foreign = new SystemIndicator();
+    const tile = new QuickToggle({title: 'Caffeine', iconName: 'face-smile-symbolic', toggleMode: true});
+    foreign.quickSettingsItems.push(tile);
+    quick.addExternalIndicator(foreign);
+    await open();
+    note(shown().indexOf(tile) >= 6 && shown().indexOf(tile) < shown().indexOf(ours()._round),
+        `the foreign tile is at ${shown().indexOf(tile)}`);
+    note(Math.abs(box(tile)[3] - 76) <= 1 && tile.has_style_class_name('spacewar-tile'), 'the foreign tile looks stock');
+    await shot('control-foreign');
+    await close();
+    print('OK 4: missing hardware and a tile of another extension');
+
+    // The lock screen keeps the stock menu, the user gets ours back.
+    let actors;
+    for (let i = 0; i < 6; i++) {
+        Main.screenShield.lock(false);
+        await until('lock', () => Main.sessionMode.isLocked);
+        await sleep(400);
+        note(!ext._quickMenu && !qs.actor.has_style_class_name('spacewar-menu') &&
+            items.system.get_parent() === grid, `lock ${i + 1}: the menu is not stock`);
+        Main.screenShield.deactivate(false);
+        await until('unlock', () => !Main.sessionMode.isLocked && !Main.screenShield.active);
+        await sleep(600);
+        force();
+        note(ext._quickMenu && items.system.get_parent() === null, `lock ${i + 1}: our menu did not come back`);
+        const now = inside(qs.actor, () => true).length;
+        actors ??= now;
+        note(actors === now, `lock ${i + 1}: ${actors} actors became ${now}`);
+    }
+    print(`OK 5: the lock screen and back, ${actors} actors in the menu`);
+
+    tile.destroy();
+    foreign.destroy();
+    await sleep(400);
+    for (let i = 0; i < 3; i++) {
+        Main.extensionManager.disableExtension(UUID);
+        await until('disable', () => !ext._active);
+        await sleep(400);
+        const after = await state();
+        note(after === before, `cycle ${i + 1}: the stock menu was not restored\n${before}\n${after}`);
+        Main.extensionManager.enableExtension(UUID);
+        await until('enable', () => ext._active && ext._layoutKey);
+        await sleep(400);
+        force();
+        await open();
+        check(`enabled again ${i + 1}`, 2, 0);
+        await close();
+    }
+    Main.extensionManager.disableExtension(UUID);
+    must(faults.length === 0, `${faults.length} faults\n${faults.join('\n')}`);
+    print('OK 6: disabling restores the stock menu');
+}
+
 export const METRICS = {};
 
 export function init() {}
@@ -956,7 +1417,7 @@ export async function run() {
         return;
     }
     try {
-        await ({transitions, look, keyboard, oldCopy}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
+        await ({transitions, look, keyboard, oldCopy, seam, menu}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
         print('SPACEWAR_SHELL_FIT_OK');
     } catch (e) {
         print(`FAIL: ${e.message}\n${e.stack}`);

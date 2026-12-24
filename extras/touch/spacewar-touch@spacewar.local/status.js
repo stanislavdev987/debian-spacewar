@@ -106,6 +106,11 @@ export class Status {
         return best;
     }
 
+    // The network type of the mobile connection, for the tile in the menu.
+    get network() {
+        return this._cellular().text;
+    }
+
     // Takes a stock indicator out of the panel or puts it back to its place.
     _take(actor, take) {
         const parent = this._quick._indicators;

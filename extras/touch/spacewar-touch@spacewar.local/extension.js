@@ -16,6 +16,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {mergedKeys, chord, panelFit, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} from './logic.js';
 import {Status} from './status.js';
+import {Menu} from './menu.js';
 import {Keys} from './keys.js';
 
 const KBSETTING = 'screen-keyboard-enabled';
@@ -26,6 +27,8 @@ const BUTTON = 44;
 const APP_SLOT = 166;
 // Height of the notifications below the calendar in portrait.
 const NOTIFICATIONS = 320;
+// Strip of the panel colour under the windows, at the seam with the panel.
+const SEAM = 2;
 // Free space at the ends of the panel that have no camera.
 const EDGE = {left: 10, right: 4};
 // Indicators from left to right. The first group gives way to the application name when
@@ -181,6 +184,11 @@ export default class SpacewarTouch extends Extension {
             }
             return Clutter.EVENT_PROPAGATE;
         });
+        // The new menu is for the user session only, the lock screen keeps the stock one.
+        this._quickMenu = new Menu(Main.panel.statusArea.quickSettings, name => this._icon(name));
+        this._quickMenu.setNetwork(() => this._status?.network ?? '');
+        if (this._layout)
+            this._quickMenu.setLayout(!this._layout.portrait);
         this._os.set_boolean(KBSETTING, true);
         this._deviceChanged();
         this._attach();
@@ -284,6 +292,8 @@ export default class SpacewarTouch extends Extension {
         this._detach();
         this._gone = null;
         this._removeHandle();
+        this._quickMenu.destroy();
+        this._quickMenu = null;
         this._panel.menu.close();
         this._app.menu.close();
         this._target = null;
@@ -306,6 +316,9 @@ export default class SpacewarTouch extends Extension {
         this._strut?.destroy();
         this._inset?.destroy();
         this._strut = this._inset = null;
+        for (const seam of this._seams ?? [])
+            seam.destroy();
+        this._seams = null;
         this._scale?.hide();
         if (!this._original)
             return;
@@ -384,6 +397,7 @@ export default class SpacewarTouch extends Extension {
             });
         }
         this._syncStrip();
+        this._syncSeams(side === 'top' ? edge : BUTTON);
         // Shell lays the keyboard out before the panel knows the new side of the camera.
         this._keys?.relayout();
 
@@ -399,6 +413,7 @@ export default class SpacewarTouch extends Extension {
                 row.setOrnament(PopupMenu.Ornament.CHECK);
         }
         this._scale.visible = scales.length > 0;
+        this._quickMenu?.setLayout(!layout.portrait);
     }
 
     // The notification dot appears beside the clock and a twin on the other side keeps the
@@ -451,6 +466,35 @@ export default class SpacewarTouch extends Extension {
             this._strut.add_style_class_name('spacewar-camera-strip');
         else
             this._strut.remove_style_class_name('spacewar-camera-strip');
+    }
+
+    // At a fractional scale the panel ends inside a physical pixel and a window starts at
+    // the next whole one, so the wallpaper shows between them. A strip of the panel colour
+    // lies under the windows along the panel and along the camera side.
+    _syncSeams(height) {
+        const {x, y, width, height: screen} = Main.layoutManager.primaryMonitor;
+        const {side, edge} = this._layout;
+        // Centred on the seam: the pixel the panel covers only in part is under it too.
+        const half = SEAM / 2;
+        const camera = {
+            right: [width - edge - half, 0, SEAM, screen],
+            bottom: [0, screen - edge - half, width, SEAM],
+            left: [edge - half, 0, SEAM, screen],
+        }[side];
+        this._seams ??= [0, 1].map(() => {
+            const seam = new St.Widget({style_class: 'spacewar-seam', reactive: false});
+            // Above the wallpaper, below every window.
+            global.window_group.insert_child_above(seam, Main.layoutManager._backgroundGroup);
+            return seam;
+        });
+        [[0, height - half, width, SEAM], camera].forEach((rect, i) => {
+            const seam = this._seams[i];
+            seam.visible = rect !== undefined;
+            if (rect) {
+                seam.set_position(x + rect[0], y + rect[1]);
+                seam.set_size(rect[2], rect[3]);
+            }
+        });
     }
 
     _syncApp() {
