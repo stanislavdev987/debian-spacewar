@@ -16,7 +16,7 @@ if ! command -v gnome-shell >/dev/null; then
     sed -i 's/value\.conjugate()/value/' /usr/lib/python3/dist-packages/dbusmock/mockobject.py
 fi
 # The menu case needs a sound server with two outputs and the Russian language.
-if [[ " ${SPACEWAR_ONLY:-look} " == *" "@(look|menu)" "* ]] && ! command -v pulseaudio >/dev/null; then
+if [[ " ${SPACEWAR_ONLY:-look} " == *" "@(look|menu|dates)" "* ]] && ! command -v pulseaudio >/dev/null; then
     apt-get -qq update
     # The slim image drops translations.
     rm -f /etc/dpkg/dpkg.cfg.d/docker
@@ -135,6 +135,12 @@ run() {
             check look SPACEWAR_CASE=look ANIMATIONS=true || rc=1
             run seam || rc=1
             run menu || rc=1
+            run dates || rc=1
+            return "$rc" ;;
+        dates)
+            local rc=0
+            check 'dates ru' SPACEWAR_CASE=dates ANIMATIONS=true LANG=ru_RU.UTF-8 LC_ALL=ru_RU.UTF-8 || rc=1
+            check 'dates en' SPACEWAR_CASE=dates ANIMATIONS=true SPACEWAR_SHOTS= || rc=1
             return "$rc" ;;
         menu)
             # In Russian, as on the phone, and in English.

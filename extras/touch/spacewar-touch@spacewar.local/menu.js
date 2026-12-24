@@ -37,6 +37,49 @@ function adopt(parent, actor, index) {
     actor.visible = visible;
 }
 
+// The window hangs at one distance below the panel, whatever the height of its button.
+export function fitPointer(menu, button, landscape) {
+    const monitor = Main.layoutManager.primaryMonitor;
+    const [, y] = button.get_transformed_position();
+    const [, height] = button.get_transformed_size();
+    if (!monitor || !height)
+        return false;
+    const {gap, rise} = menuGap(landscape, Main.panel.height, y - monitor.y + height, MARGIN);
+    menu._boxPointer.style = `-boxpointer-gap: ${gap}px; -arrow-rise: ${rise}px;`;
+    return true;
+}
+
+// The stock scroll views do not follow a finger, and a button under it takes the finger for
+// itself. This one reads the events on their way to the button. Only a drag that is more
+// up or down than sideways scrolls, so a tap and a slider work as before.
+export function follow(actor, scroll) {
+    let from = null, last = 0, dragging = false;
+    return actor.connect('captured-event', (_actor, event) => {
+        const type = event.type();
+        if (type === Clutter.EventType.TOUCH_BEGIN) {
+            from = event.get_coords();
+            last = from[1];
+            dragging = false;
+        } else if (type === Clutter.EventType.TOUCH_UPDATE && from) {
+            const [x, y] = event.get_coords();
+            if (!dragging) {
+                const [dx, dy] = [Math.abs(x - from[0]), Math.abs(y - from[1])];
+                if (dy < 10 || dy < dx)
+                    return Clutter.EVENT_PROPAGATE;
+                dragging = true;
+                // A button that was scrolled by is not clicked.
+                for (let a = global.stage.get_event_actor(event); a && a !== actor; a = a.get_parent())
+                    a.fake_release?.();
+            }
+            scroll.vadjustment.value -= y - last;
+            last = y;
+        } else if (type === Clutter.EventType.TOUCH_END || type === Clutter.EventType.TOUCH_CANCEL) {
+            from = null;
+        }
+        return Clutter.EVENT_PROPAGATE;
+    });
+}
+
 export class Menu {
     constructor(quickSettings, icon) {
         this._quick = quickSettings;
@@ -144,25 +187,14 @@ export class Menu {
     // St.ScrollView does not follow a finger by itself. The gesture is watched before the
     // rows and buttons under the finger take the touch.
     _follow(actor) {
-        const pan = new Clutter.PanAction({interpolate: true});
-        pan.connect('pan', action => {
-            const [, , dy] = action.get_motion_delta(0);
-            this._scroll.vadjustment.value -= dy;
-            return false;
-        });
-        actor.add_action_full('spacewar-pan', Clutter.EventPhase.CAPTURE, pan);
-        return pan;
+        return follow(actor, this._scroll);
     }
 
     // Distance from the panel and the height the menu may take.
     _fit() {
         const monitor = Main.layoutManager.primaryMonitor;
-        const [, y] = this._quick.get_transformed_position();
-        const [, height] = this._quick.get_transformed_size();
-        if (!monitor || !height)
+        if (!fitPointer(this._menu, this._quick, this._landscape))
             return;
-        const {gap, rise} = menuGap(this._landscape, Main.panel.height, y - monitor.y + height, MARGIN);
-        this._menu._boxPointer.style = `-boxpointer-gap: ${gap}px; -arrow-rise: ${rise}px;`;
         const area = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
         const node = this._menu.box.get_theme_node();
         const frame = [St.Side.TOP, St.Side.BOTTOM]
@@ -580,7 +612,7 @@ export class Menu {
         }
         // An open card grabs the input, the finger on it never reaches the scroll view.
         const pan = this._follow(menu.actor);
-        this._restore(item, () => menu.actor.remove_action(pan));
+        this._restore(item, () => menu.actor.disconnect(pan));
         // Scrolls a card that opened below the edge into view.
         menu.connectObject('open-state-changed', (_menu, open) => {
             if (open)

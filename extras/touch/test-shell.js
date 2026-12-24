@@ -9,6 +9,7 @@ import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 import {_spawnPerfHelper, createTestWindow, destroyTestWindows, disableHelperAutoExit, sleep, waitTestWindows} from 'resource:///org/gnome/shell/ui/scripting.js';
 
 const UUID = 'spacewar-touch@spacewar.local';
@@ -1395,6 +1396,236 @@ async function menu() {
     print('OK 6: disabling restores the stock menu');
 }
 
+// The window of the clock against the sketch: order, sizes, notifications, restoring.
+async function dates() {
+    const {statusArea} = Main.panel;
+    const clock = statusArea.dateMenu;
+    await until('indicators', () => statusArea.quickSettings._system);
+    global.context.unsafe_mode = false;
+    const background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
+    background.set_string('picture-options', 'none');
+    background.set_string('color-shading-type', 'solid');
+    background.set_string('primary-color', '#2b2145');
+    Main.overview.hide();
+    await until('desktop', () => !Main.overview.visible);
+    const list = clock._messageList, area = list.get_parent();
+    const column = area.get_children().find(c => c !== list);
+    const {_dndButton: dnd, _clearButton: clear, _messageView: view, _scrollView: scroll} = list;
+    // The stock «Clear» follows the list only after its first change.
+    const tree = a => [a.constructor.name, a.style_class ?? '', a === clear || a.visible, a.get_children().map(tree)];
+    const window = () => JSON.stringify([area.orientation, column.x_align, list.x_align, list.natural_height_set,
+        tree(dnd.get_parent()), clock._calendar._backButton.child.icon_name]);
+    const open = async () => {
+        clock._clockDisplay.text = '22:14';
+        clock.menu.open(false);
+        await sleep(600);
+    };
+    const close = async () => {
+        clock.menu.close(false);
+        await sleep(300);
+    };
+    const enable = async on => {
+        Main.extensionManager[on ? 'enableExtension' : 'disableExtension'](UUID);
+        await until(`extension ${on}`, () => !!Main.extensionManager.lookup(UUID).stateObj?._active === on);
+        await sleep(600);
+    };
+    const shot = async name => {
+        const dir = GLib.getenv('SPACEWAR_SHOTS');
+        if (dir)
+            await (async () => {
+                const stream = Gio.File.new_for_path(`${dir}/date-${name}.png`)
+                    .replace(null, false, Gio.FileCreateFlags.NONE, null);
+                await new Shell.Screenshot().screenshot_area(0, 0, global.screen_width, global.screen_height, stream);
+                stream.close(null);
+            })();
+    };
+    const fits = what => {
+        const {width, height} = Main.layoutManager.primaryMonitor;
+        const [mx, my, mw, mh] = box(clock.menu.box);
+        must(mx >= 0 && my >= 0 && mx + mw <= width + 0.01 && my + mh <= height + 0.01,
+            `${what}: the window is cut off: ${mx},${my} ${mw}x${mh} at ${width}x${height}`);
+        for (const [name, actor] of [['date', clock._date], ['calendar', clock._calendar], ['bottom row', dnd]]) {
+            const [x, y, w, h] = box(actor);
+            must(w > 0 && h > 0 && x >= mx - 0.5 && y >= my - 0.5 && x + w <= mx + mw + 0.5 && y + h <= my + mh + 0.5,
+                `${what}: ${name} is outside the window: ${x},${y} ${w}x${h} in ${mx},${my} ${mw}x${mh}`);
+        }
+    };
+
+    // No label is cut short and nothing lies on top of anything else. A collapsed
+    // notification shows one line of its text, that one may end in dots.
+    const faults = [];
+    const readable = what => {
+        const found = [];
+        const walk = (a, inList) => {
+            if (!a.visible || a.opacity === 0)
+                return;
+            const button = a instanceof St.Button && (a === dnd || a === clear ||
+                /message-(close|expand)-button/.test(a.style_class));
+            if (a instanceof St.Label || button || a === list._placeholder._icon) {
+                let [x, y, w, h] = box(a);
+                if (inList) {
+                    const [, sy, , sh] = box(scroll);
+                    [y, h] = [Math.max(y, sy), Math.min(y + h, sy + sh) - Math.max(y, sy)];
+                }
+                if (h > 1)
+                    found.push({a, x, y, w, h, name: a.text ?? a.label ?? a.style_class ?? 'icon'});
+            }
+            if (a instanceof St.Label && !a.style_class?.includes('message-body') &&
+                (a.clutter_text.get_layout().is_ellipsized() ||
+                    a.clutter_text.get_layout().get_pixel_size()[0] / a.clutter_text.get_resource_scale() >
+                    a.clutter_text.width + 1))
+                faults.push(`${what}: «${a.text}» is cut short`);
+            // Nothing is squeezed flat either.
+            if (a instanceof St.Label && a.mapped && a.height + 0.5 < a.get_preferred_height(-1)[1] &&
+                a.clutter_text.get_layout().get_pixel_size()[1] / a.clutter_text.get_resource_scale() >
+                    a.clutter_text.height + 1)
+                faults.push(`${what}: «${a.text}» is cut at the top or bottom`);
+            if (button && a !== dnd && a !== clear && a.height + 0.5 < a.width)
+                faults.push(`${what}: ${a.style_class} is squeezed to ${a.width}x${a.height}`);
+            a.get_children().forEach(c => walk(c, inList || a === scroll));
+        };
+        walk(clock.menu.box, false);
+        for (const [i, p] of found.entries()) {
+            for (const q of found.slice(i + 1)) {
+                if (p.a.contains(q.a) || q.a.contains(p.a))
+                    continue;
+                const dx = Math.min(p.x + p.w, q.x + q.w) - Math.max(p.x, q.x);
+                const dy = Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y);
+                if (dx > 1 && dy > 1)
+                    faults.push(`${what}: «${p.name}» is covered by «${q.name}»`);
+            }
+        }
+        if (scroll.get_children().some(c => c instanceof St.ScrollBar && c.visible && c.width > 0))
+            faults.push(`${what}: the scroll bar shows`);
+    };
+
+    await enable(false);
+    await open();
+    await close();
+    const stock = window();
+    await enable(true);
+
+    await display(2, 0);
+    await open();
+    fits('empty');
+    must(list._placeholder.visible, 'no placeholder in an empty list');
+    const dndPlace = JSON.stringify(box(dnd));
+    must(!clear.visible || clear.opacity === 0, '«Clear» shows with nothing to clear');
+    readable('empty, 2 turned 0');
+    await shot('empty');
+    await close();
+    for (const [scale, rotation] of [[1.74, 0], [1.74, 1], [2, 1]]) {
+        await display(scale, rotation);
+        await open();
+        readable(`empty, ${scale} turned ${rotation}`);
+        if (rotation === 1 && scale === 1.74)
+            await shot('empty-wide');
+        await close();
+    }
+    await display(2, 0);
+
+    const notify = (title, body, iconName) => {
+        const source = new MessageTray.Source({title, iconName});
+        Main.messageTray.add(source);
+        const notification = new MessageTray.Notification({source, title, body});
+        notification.acknowledged = true;
+        source.addNotification(notification);
+    };
+    notify('T2', 'Пакет интернета: осталось 12 ГБ.', 'network-cellular-signal-excellent-symbolic');
+    notify('Обновление', 'Новое ядро готово. Перезагрузите телефон.', 'preferences-system-notifications-symbolic');
+    await sleep(1500);
+    await open();
+    fits('two');
+    must(box(dnd).join() === JSON.parse(dndPlace).join() || box(dnd)[0] === JSON.parse(dndPlace)[0],
+        `«Do Not Disturb» moved: ${box(dnd)} was ${dndPlace}`);
+    must(clear.visible && clear.opacity === 255, '«Clear» is hidden with notifications');
+    const [, ly] = box(list), [, cy, , ch] = box(clock._calendar);
+    must(ly >= cy + ch, `notifications are not below the calendar in portrait: ${ly} < ${cy + ch}`);
+    readable('two notifications');
+    const times = [];
+    const clocks = a => a.style_class === 'event-time' ? times.push(a.text) : a.get_children().forEach(clocks);
+    clocks(view);
+    must(times.length === 2 && times.every(t => t === 'сейчас' || t === 'now'), `the times are ${times}`);
+    await shot('portrait');
+    await close();
+
+    for (let i = 0; i < 13; i++)
+        notify(`Сообщение ${i + 1}`, 'Текст уведомления в две строки, чтобы список стал длинным.', 'mail-unread-symbolic');
+    await sleep(2000);
+    for (const [scale, rotation] of [[1.5, 0], [1.74, 0], [2, 0], [1.5, 1], [1.74, 1], [2, 1], [1.5, 3], [1.74, 3], [2, 3]]) {
+        await display(scale, rotation);
+        const panel = JSON.stringify(box(Main.panel));
+        await open();
+        const what = `${scale} turned ${rotation}`;
+        fits(what);
+        const {upper, page_size: page} = scroll.vadjustment;
+        must(upper > page + 1, `${what}: 15 notifications do not scroll: ${upper} in ${page}`);
+        const width = box(clock.menu.box)[2];
+        must(Math.abs(width - (rotation ? 760 : 420)) < 2, `${what}: the window is ${width} wide`);
+        if (rotation) {
+            const [lx, , lw] = box(list), [kx] = box(clock._calendar);
+            must(lx + lw <= kx, `${what}: notifications are not left of the calendar`);
+        }
+        readable(what);
+        if (scale !== 1.5)
+            await shot(`${scale}-${rotation}`);
+        await close();
+        must(JSON.stringify(box(Main.panel)) === panel, `${what}: the panel moved`);
+        print(`  ${what}: fits`);
+    }
+
+    // A finger scrolls the list, the calendar stays.
+    await display(2, 0);
+    await open();
+    const touch = Clutter.get_default_backend().get_default_seat().create_virtual_device(Clutter.InputDeviceType.TOUCHSCREEN_DEVICE);
+    const [x, y, w, h] = box(scroll);
+    const at = JSON.stringify(box(clock._calendar));
+    // The first event of a new device is lost.
+    const [hx, hy, hw, hh] = box(clock._date);
+    touch.notify_touch_down(GLib.get_monotonic_time(), 0, hx + hw / 2, hy + hh / 2);
+    touch.notify_touch_up(GLib.get_monotonic_time(), 0);
+    await sleep(400);
+    must(clock.menu.isOpen, 'a tap on the date closed the window');
+    scroll.vadjustment.value = 0;
+    touch.notify_touch_down(GLib.get_monotonic_time(), 0, x + w / 2, y + h - 30);
+    for (let i = 1; i <= 8; i++) {
+        await sleep(20);
+        touch.notify_touch_motion(GLib.get_monotonic_time(), 0, x + w / 2, y + h - 30 - i * (h - 60) / 8);
+    }
+    touch.notify_touch_up(GLib.get_monotonic_time(), 0);
+    await sleep(500);
+    must(scroll.vadjustment.value > 20, `a finger does not scroll the list: ${scroll.vadjustment.value}`);
+    must(JSON.stringify(box(clock._calendar)) === at, 'the calendar moved with the list');
+    must(clock.menu.isOpen, 'a swipe over a notification opened it');
+    await close();
+
+    // Off with notifications in the list, then clear and on again.
+    await enable(false);
+    await open();
+    const messages = [];
+    const find = a => a.style_class?.split(' ').includes('message') ? messages.push(a) : a.get_children().forEach(find);
+    find(view);
+    must(messages.length && messages.every(m => m._header.get_parent() === m.child && m._header.get_child_at_index(0).visible),
+        'the notifications are not restored');
+    await close();
+    view.clear();
+    await sleep(2000);
+    await open();
+    await close();
+    must(window() === stock, `the stock window was not restored\n${stock}\n${window()}`);
+    for (let i = 0; i < 3; i++) {
+        await enable(true);
+        await enable(false);
+        await open();
+        await close();
+        must(window() === stock, `cycle ${i}: the stock window was not restored\n${stock}\n${window()}`);
+    }
+    // The next case starts with the settings of this one.
+    [...new Set(faults)].forEach(f => print(`  fault: ${f}`));
+    must(!faults.length, `${new Set(faults).size} labels cut short or covered`);
+    print('OK: the window of the clock');
+}
+
 export const METRICS = {};
 
 export function init() {}
@@ -1417,7 +1648,7 @@ export async function run() {
         return;
     }
     try {
-        await ({transitions, look, keyboard, oldCopy, seam, menu}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
+        await ({transitions, look, keyboard, oldCopy, seam, menu, dates}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
         print('SPACEWAR_SHELL_FIT_OK');
     } catch (e) {
         print(`FAIL: ${e.message}\n${e.stack}`);

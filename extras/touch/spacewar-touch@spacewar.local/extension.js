@@ -16,6 +16,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {mergedKeys, chord, panelFit, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} from './logic.js';
 import {Status} from './status.js';
+import {DateMenu} from './datemenu.js';
 import {Menu} from './menu.js';
 import {Keys} from './keys.js';
 
@@ -25,8 +26,6 @@ const BUTTON = 44;
 // The place of the application name never changes, whatever the name is: 150 px of text
 // and the button padding.
 const APP_SLOT = 166;
-// Height of the notifications below the calendar in portrait.
-const NOTIFICATIONS = 320;
 // Strip of the panel colour under the windows, at the seam with the panel.
 const SEAM = 2;
 // Free space at the ends of the panel that have no camera.
@@ -187,8 +186,11 @@ export default class SpacewarTouch extends Extension {
         // The new menu is for the user session only, the lock screen keeps the stock one.
         this._quickMenu = new Menu(Main.panel.statusArea.quickSettings, name => this._icon(name));
         this._quickMenu.setNetwork(() => this._status?.network ?? '');
-        if (this._layout)
+        this._dateMenu = new DateMenu(Main.panel.statusArea.dateMenu, name => this._icon(name));
+        if (this._layout) {
             this._quickMenu.setLayout(!this._layout.portrait);
+            this._dateMenu.setLayout(!this._layout.portrait);
+        }
         this._os.set_boolean(KBSETTING, true);
         this._deviceChanged();
         this._attach();
@@ -294,6 +296,8 @@ export default class SpacewarTouch extends Extension {
         this._removeHandle();
         this._quickMenu.destroy();
         this._quickMenu = null;
+        this._dateMenu.destroy();
+        this._dateMenu = null;
         this._panel.menu.close();
         this._app.menu.close();
         this._target = null;
@@ -329,7 +333,6 @@ export default class SpacewarTouch extends Extension {
         Main.panel.remove_style_class_name('spacewar-phone');
         clock.time_only = timeOnly;
         this._holdDot(false);
-        this._stackCalendar(false);
         Main.panel.set_height(height);
     }
 
@@ -373,7 +376,7 @@ export default class SpacewarTouch extends Extension {
         panel.add_style_class_name('spacewar-phone');
         clock.time_only = true;
         this._holdDot(true);
-        this._stackCalendar(layout.portrait);
+        this._dateMenu?.setLayout(!layout.portrait);
         // Level with the camera when it is above the panel. Items are centered.
         panel.set_height(side === 'top' ? edge : BUTTON);
         panel.queue_relayout();
@@ -436,26 +439,6 @@ export default class SpacewarTouch extends Extension {
             this._dotTwin.visible = dot.visible;
             this._dotSpace = this._dotTwin = null;
         }
-    }
-
-    // The calendar window is 825 px wide with the notifications beside the calendar. In
-    // portrait they go below it.
-    _stackCalendar(stacked) {
-        const list = Main.panel.statusArea.dateMenu._messageList;
-        const area = list?.get_parent();
-        if (!area)
-            return;
-        const {VERTICAL, HORIZONTAL} = Clutter.Orientation;
-        const {CENTER, FILL} = Clutter.ActorAlign;
-        area.orientation = stacked ? VERTICAL : HORIZONTAL;
-        area.set_child_at_index(list, stacked ? area.get_n_children() - 1 : 0);
-        area.get_child_at_index(stacked ? 0 : 1).x_align = stacked ? CENTER : FILL;
-        // Beside the calendar the list is as high as the calendar.
-        list.set_height(stacked ? NOTIFICATIONS : -1);
-        if (stacked)
-            area.add_style_class_name('spacewar-stacked');
-        else
-            area.remove_style_class_name('spacewar-stacked');
     }
 
     // The camera side has the panel colour. Above the panel it would cover the panel.

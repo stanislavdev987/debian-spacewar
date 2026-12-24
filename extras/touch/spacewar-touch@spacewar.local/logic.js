@@ -214,6 +214,22 @@ export function menuGap(landscape, panelHeight, buttonBottom, margin) {
 }
 
 // Words of the menu, Russian or English with the language of the session.
+// The age of a notification, short enough to stand beside its title.
+export function ageText(minutes, language) {
+    const ru = language.startsWith('ru');
+    const days = minutes / 1440;
+    if (minutes < 5)
+        return ru ? 'сейчас' : 'now';
+    for (const [limit, size, russian, english] of [
+        [60, 1, 'мин', 'min'], [1440, 60, 'ч', 'h'], [15 * 1440, 1440, 'дн', 'd'],
+        [56 * 1440, 7 * 1440, 'нед', 'w'],
+    ]) {
+        if (minutes < limit)
+            return `${Math.floor(minutes / size)} ${ru ? russian : english}`;
+    }
+    return days < 364 ? `${Math.floor(days / 30)} ${ru ? 'мес' : 'mo'}` : `${Math.floor(days / 364)} ${ru ? 'г' : 'y'}`;
+}
+
 export function menuText(language) {
     const ru = language.startsWith('ru');
     const pick = (russian, english) => ru ? russian : english;
