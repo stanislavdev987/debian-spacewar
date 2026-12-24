@@ -1,0 +1,64 @@
+Subject: [PATCH] arm64: dts: qcom: sm7325-nothing-spacewar: raise UFS supply minimums
+
+The RPMh regulator core programs the lower limit when no consumer asks for a
+voltage. On an A063 with UFS 3.1 Linux asks for 2.400 V on L7B (UFS VCC) and
+1.144 V on L6B (UFS PHY PLL, CSI PHY, DSI controller).
+
+Use the values of NothingOSS (devicetree f585316) as the lower limits:
+
+  S1B  1.840 -> 1.872 V  qcom,init-voltage
+  S8B  1.200 -> 1.272 V  qcom,init-voltage
+  L6B  1.140 -> 1.200 V  qcom,init-voltage
+  L7B  2.400 -> 2.504 V  low level of vcc-voltage-level, for UFS 3.x and later
+
+S8B supplies L6B and the core does not raise a parent. Without this change
+L6B at 1.2 V would have no input headroom. S8B also supplies L9B, L14B, L16B,
+the camera digital regulators and the Bluetooth 1.2 V input.
+
+S1B supplies the vdd-l1-l12, vdd-l2-l8 and vdd-l11-l17-l18-l19 groups (L1C,
+L2C, L8C, L12C, L11B, L17B, L18B, L19B) and the Bluetooth 1.7 V input.
+
+The L7B value is meant for UFS 3.x. The vendor gives UFS 2.x parts 2.952 V on
+VCC, which this patch does not do. Upper limits and modes stay the same.
+
+It is NOT shown that any of these voltages makes the root filesystem go
+read-only. Not tested on a phone.
+---
+--- a/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
++++ b/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
+@@ -445,7 +445,7 @@
+ 		vdd19_pmu_rfa_i:
+ 		vreg_s1b_1p856: smps1 {
+ 			regulator-name = "vreg_s1b_1p856";
+-			regulator-min-microvolt = <1840000>;
++			regulator-min-microvolt = <1872000>;
+ 			regulator-max-microvolt = <2040000>;
+ 		};
+ 
+@@ -463,7 +463,7 @@
+ 		vdd13_pmu_rfa_i:
+ 		vreg_s8b_1p256: smps8 {
+ 			regulator-name = "vreg_s8b_1p256";
+-			regulator-min-microvolt = <1200000>;
++			regulator-min-microvolt = <1272000>;
+ 			regulator-max-microvolt = <1500000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_RET>;
+ 		};
+@@ -509,7 +509,7 @@
+ 		vdd_vref_1p2_2:
+ 		vreg_l6b_1p2: ldo6 {
+ 			regulator-name = "vreg_l6b_1p2";
+-			regulator-min-microvolt = <1140000>;
++			regulator-min-microvolt = <1200000>;
+ 			regulator-max-microvolt = <1260000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+ 			regulator-allow-set-load;
+@@ -519,7 +519,7 @@
+ 
+ 		vreg_l7b_2p96: ldo7 {
+ 			regulator-name = "vreg_l7b_2p96";
+-			regulator-min-microvolt = <2400000>;
++			regulator-min-microvolt = <2504000>;
+ 			regulator-max-microvolt = <3544000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_HPM>;
+ 			regulator-allow-set-load;
