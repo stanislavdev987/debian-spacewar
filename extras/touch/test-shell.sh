@@ -15,6 +15,16 @@ if ! command -v gnome-shell >/dev/null; then
     # dbusmock cannot update a property that is a struct, such as the signal of a modem.
     sed -i 's/value\.conjugate()/value/' /usr/lib/python3/dist-packages/dbusmock/mockobject.py
 fi
+# The menu case needs a sound server with two outputs and the Russian language.
+if [[ " ${SPACEWAR_ONLY:-look} " == *" "@(look|menu)" "* ]] && ! command -v pulseaudio >/dev/null; then
+    apt-get -qq update
+    # The slim image drops translations.
+    rm -f /etc/dpkg/dpkg.cfg.d/docker
+    apt-get -qq install -y --no-install-recommends pulseaudio pulseaudio-utils locales >/dev/null
+    apt-get -qq install -y --reinstall --no-install-recommends gnome-shell-common >/dev/null
+fi
+locale -a | grep -qix 'ru_RU.utf8' || ! command -v locale-gen >/dev/null || {
+    echo 'ru_RU.UTF-8 UTF-8' >> /etc/locale.gen; locale-gen >/dev/null; }
 gnome-shell --version
 id tester >/dev/null 2>&1 || useradd -m tester
 uuid=spacewar-touch@spacewar.local
@@ -32,7 +42,7 @@ grep -q '    return true;' "$ext/extension.js" && grep -q "'Meta-'" "$ext/logic.
 apt-get -qq install -y --no-install-recommends fonts-inter-variable >/dev/null
 cp "$src/desktop/99_spacewar.gschema.override" "$src/extras/99_spacewar-workstation.gschema.override" /usr/share/glib-2.0/schemas/
 glib-compile-schemas --strict /usr/share/glib-2.0/schemas
-cp "$src/extras/touch/test-shell.js" /home/tester/
+cp "$src/extras/touch/test-shell.js" "$src/extras/touch/test-menu-mocks.py" /home/tester/
 chown -R tester: /home/tester
 install -d -o tester -m700 /run/user/test
 mkdir -p /run/systemd/seats # "systemd is present" for the lock screen
@@ -60,6 +70,28 @@ gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.ModemMana
     --method org.freedesktop.DBus.Mock.AddObject /org/freedesktop/ModemManager1/Modem/0 org.freedesktop.ModemManager1.Modem \
     "{'Plugin': <'qcom-soc'>, 'State': <int32 11>, 'AccessTechnologies': <uint32 16384>, 'SignalQuality': <(uint32 80, true)>}" "[]" >/dev/null
 export XDG_SESSION_ID=c1
+# The toggles and sliders of the quick settings menu.
+if [[ ${SPACEWAR_CASE:-} == menu ]]; then
+    python3 -m dbusmock --system --template networkmanager >/tmp/nm.log 2>&1 &
+    python3 -m dbusmock --system --template bluez5 >/tmp/bluez.log 2>&1 &
+    python3 -m dbusmock --system --template upower_power_profiles_daemon >/tmp/power.log 2>&1 &
+    python3 -m dbusmock --session --template gsd_rfkill >/tmp/rfkill.log 2>&1 &
+    python3 -m dbusmock --session org.gnome.SettingsDaemon.Power /org/gnome/SettingsDaemon/Power \
+        org.gnome.SettingsDaemon.Power.Screen >/tmp/brightness.log 2>&1 &
+    for name in org.freedesktop.NetworkManager org.bluez; do
+        gdbus wait --address "$DBUS_SYSTEM_BUS_ADDRESS" --timeout 60 "$name"
+    done
+    gdbus wait --session --timeout 60 org.gnome.SettingsDaemon.Power
+    gdbus call --session --dest org.gnome.SettingsDaemon.Power --object-path /org/gnome/SettingsDaemon/Power \
+        --method org.freedesktop.DBus.Mock.AddProperty org.gnome.SettingsDaemon.Power.Screen Brightness '<int32 65>' >/dev/null
+    python3 /home/tester/test-menu-mocks.py
+    printf '%s\n' 'load-module module-null-sink sink_name=speaker sink_properties=device.description=Динамик' \
+        'load-module module-null-sink sink_name=usb sink_properties=device.description=USB-наушники' \
+        'load-module module-native-protocol-unix' 'set-default-sink speaker' 'set-sink-volume speaker 26214' >/tmp/pa.pa
+    pulseaudio -n -F /tmp/pa.pa --exit-idle-time=-1 >/tmp/pulse.log 2>&1 &
+    for i in {1..50}; do pactl info >/dev/null 2>&1 && break; sleep 0.2; done
+    pactl info >/dev/null
+fi
 gsettings set org.gnome.shell welcome-dialog-last-shown-version 99
 gsettings set org.gnome.desktop.interface enable-animations "${ANIMATIONS:-false}"
 timeout $((240 * ${SPACEWAR_PATIENCE:-1})) gnome-shell --wayland --no-x11 --headless --unsafe-mode --force-animations --virtual-monitor 1080x2400@120 --automation-script /home/tester/test-shell.js
@@ -102,6 +134,13 @@ run() {
             local rc=0
             check look SPACEWAR_CASE=look ANIMATIONS=true || rc=1
             run seam || rc=1
+            run menu || rc=1
+            return "$rc" ;;
+        menu)
+            # In Russian, as on the phone, and in English.
+            local rc=0
+            check 'menu ru' SPACEWAR_CASE=menu ANIMATIONS=true LANG=ru_RU.UTF-8 LC_ALL=ru_RU.UTF-8 || rc=1
+            check 'menu en' SPACEWAR_CASE=menu ANIMATIONS=true SPACEWAR_SHOTS= || rc=1
             return "$rc" ;;
         old-copy)
             # The case from A063: version 5 in the home directory hides the packaged one.

@@ -206,6 +206,35 @@ export function chord(mods, key, emit) {
     }
 }
 
+// The menu hangs below the panel, not below its button: the button is 44 high and the
+// panel is higher in portrait. The arrow rise of the box keeps it off the screen edge.
+export function menuGap(landscape, panelHeight, buttonBottom, margin) {
+    const below = landscape ? 10 : 12;
+    return {gap: Math.round(panelHeight + below - buttonBottom - margin), rise: margin};
+}
+
+// Words of the menu, Russian or English with the language of the session.
+export function menuText(language) {
+    const ru = language.startsWith('ru');
+    const pick = (russian, english) => ru ? russian : english;
+    return {
+        mobile: pick('Мобильная', 'Mobile'), wifi: 'Wi-Fi', bluetooth: 'Bluetooth', vpn: 'VPN',
+        rotation: pick('Поворот', 'Rotation'), mode: pick('Режим', 'Mode'),
+        on: pick('Включён', 'On'), off: pick('Выключен', 'Off'), offFeminine: pick('Выключена', 'Off'),
+        auto: pick('Авто', 'Auto'), locked: pick('Закреплён', 'Locked'),
+        profiles: {
+            'power-saver': pick('Экономный', 'Saver'), balanced: pick('Обычный', 'Balanced'),
+            performance: pick('Мощный', 'Performance'),
+        },
+        brightness: pick('Яркость', 'Brightness'), volume: pick('Громкость', 'Volume'),
+        microphone: pick('Микрофон', 'Microphone'),
+        settings: pick('Настройки', 'Settings'), powerOff: pick('Выключение', 'Power Off'),
+        airplane: pick('В самолёте', 'Airplane Mode'), dnd: pick('Не беспокоить', 'Do Not Disturb'),
+        night: pick('Ночной свет', 'Night Light'), dark: pick('Тёмный стиль', 'Dark Style'),
+        screenshot: pick('Снимок экрана', 'Take Screenshot'),
+    };
+}
+
 export function physicalKeyboard(info) {
     if (!info || info.keyboard !== '1' ||
         !/^\/dev\/input\/event[0-9]+$/.test(info.node ?? '') ||

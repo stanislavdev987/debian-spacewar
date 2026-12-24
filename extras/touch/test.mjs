@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const code = readFileSync(new URL('./spacewar-touch@spacewar.local/logic.js', import.meta.url), 'utf8');
-const {PAD, OWN_LAYOUTS, ROW, keyRows, MODS, MOD_KEYS, batteryIcon, mergedKeys, chord, networkText, wifiLevel, panelFit, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
+const {PAD, OWN_LAYOUTS, ROW, keyRows, MODS, MOD_KEYS, batteryIcon, mergedKeys, chord, networkText, wifiLevel, panelFit, menuGap, menuText, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
     await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 
 const spec = ['DSI-1', '', '', ''];
@@ -186,4 +186,12 @@ test('GNOME узнаёт иконки по первым байтам и пере
         assert(svg.startsWith('<svg '), name);
         assert(!/stroke[=-]|fill="none"/.test(svg), name);
     }
+});
+test('меню: отступ от панели, а не от кнопки, и слова на языке сеанса', () => {
+    // Portrait at 200%: the panel is 68 high, the button of 44 is centred in it.
+    assert.deepEqual(menuGap(false, 68, 56, 12), {gap: 12, rise: 12});
+    assert.deepEqual(menuGap(true, 44, 44, 12), {gap: -2, rise: 12});
+    assert.equal(menuText('ru_RU.UTF-8').mobile, 'Мобильная');
+    assert.equal(menuText('C').mobile, 'Mobile');
+    assert.deepEqual(Object.keys(menuText('ru')), Object.keys(menuText('en')));
 });

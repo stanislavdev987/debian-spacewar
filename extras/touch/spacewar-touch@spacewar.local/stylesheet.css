@@ -4,6 +4,13 @@
  *   #ffffff  text and icons
  *   #a79fc6  weak or missing mobile network
  *   #ffb4ab  battery up to 15%
+ * of the quick settings menu:
+ *   #352a57  background of the menu, #5d5088 its border and a pressed tile
+ *   #4b4170  tile, card and button
+ *   #6a5c98  circle that is off, separator
+ *   #ffffff  text, circle that is on and the slider fill, #2a2144 on them
+ *   #ddd5f6  second line
+ *   #2a2144  track of a slider
  * and of the keyboard:
  *   #1a1430  background
  *   #4a4163  letters, space
@@ -263,4 +270,267 @@
     box-shadow: none;
     font-size: 22px;
     font-weight: 500;
+}
+
+/* Quick settings menu. Every rule stays inside the class of this menu. */
+.spacewar-menu .quick-settings {
+    width: 390px;
+    padding: 14px;
+    border: 1px solid #5d5088;
+    border-radius: 30px;
+    background-color: #352a57;
+    color: #ffffff;
+}
+/* Three tiles of 196 px. */
+.spacewar-menu-wide .quick-settings {
+    width: 612px;
+    padding: 14px 13px;
+}
+.spacewar-menu .quick-settings-grid {
+    spacing-rows: 12px;
+    spacing-columns: 12px;
+}
+
+/* Tiles. */
+.spacewar-menu .spacewar-tile {
+    height: 76px;
+    min-width: 0;
+    max-width: 640px;
+    border-radius: 22px;
+    background-color: #4b4170;
+}
+.spacewar-menu .quick-toggle,
+.spacewar-menu .quick-toggle:checked,
+.spacewar-menu .quick-toggle:hover,
+.spacewar-menu .quick-toggle:focus {
+    min-width: 0;
+    max-width: 640px;
+    color: #ffffff !important;
+    background-color: #4b4170 !important;
+}
+.spacewar-menu .quick-toggle {
+    border-radius: 22px;
+}
+.spacewar-menu .quick-toggle:active {
+    background-color: #5d5088 !important;
+}
+.spacewar-menu .quick-toggle > StBoxLayout {
+    spacing: 10px;
+    padding: 0 12px;
+}
+.spacewar-menu .quick-toggle-has-menu .quick-toggle {
+    border-radius: 22px;
+}
+.spacewar-menu .quick-toggle-has-menu .quick-toggle > StBoxLayout {
+    padding: 0 24px 0 12px;
+}
+.spacewar-menu .quick-toggle .quick-toggle-icon {
+    icon-size: 22px;
+    padding: 11px;
+    border-radius: 22px;
+    color: #ffffff;
+    background-color: #6a5c98;
+}
+.spacewar-menu .quick-toggle:checked .quick-toggle-icon,
+.spacewar-menu .spacewar-invert.quick-toggle .quick-toggle-icon {
+    color: #2a2144;
+    background-color: #ffffff;
+}
+.spacewar-menu .spacewar-invert.quick-toggle:checked .quick-toggle-icon {
+    color: #ffffff;
+    background-color: #6a5c98;
+}
+.spacewar-menu .quick-toggle .quick-toggle-title {
+    font-size: 16px;
+    font-weight: 600;
+}
+.spacewar-menu .quick-toggle .quick-toggle-subtitle {
+    font-size: 14px;
+    font-weight: 400;
+    color: #ddd5f6;
+}
+.spacewar-menu .quick-toggle-has-menu .quick-toggle-separator {
+    width: 0;
+    background-color: transparent;
+}
+.spacewar-menu .quick-toggle-has-menu .quick-toggle-menu-button,
+.spacewar-menu .quick-toggle-has-menu .quick-toggle-menu-button:checked,
+.spacewar-menu .quick-toggle-has-menu .quick-toggle-menu-button:hover,
+.spacewar-menu .quick-toggle-has-menu .quick-toggle-menu-button:focus {
+    width: 16px;
+    padding: 0 7px 0 17px;
+    border-radius: 0 22px 22px 0;
+    color: #ddd5f6 !important;
+    background-color: transparent !important;
+}
+.spacewar-menu .quick-toggle-has-menu .quick-toggle-menu-button:active {
+    background-color: #5d5088 !important;
+}
+.spacewar-menu .quick-toggle-menu-button StIcon {
+    icon-size: 16px;
+}
+
+/* Round buttons. */
+.spacewar-menu .spacewar-round-row {
+    padding: 0 4px;
+}
+.spacewar-menu .spacewar-round {
+    width: 52px;
+    height: 52px;
+    border-radius: 26px;
+    color: #ffffff;
+    background-color: #4b4170;
+}
+.spacewar-menu .spacewar-round StIcon {
+    icon-size: 24px;
+}
+.spacewar-menu .spacewar-round:active {
+    background-color: #5d5088;
+}
+.spacewar-menu .spacewar-round:checked {
+    color: #2a2144;
+    background-color: #ffffff;
+}
+
+/* Sliders. */
+.spacewar-menu .spacewar-slider {
+    border-radius: 22px;
+    background-color: #4b4170;
+}
+.spacewar-menu .spacewar-card {
+    height: 85px;
+}
+.spacewar-menu .spacewar-card-title {
+    margin: 14px 18px 0;
+    font-size: 15px;
+    font-weight: 600;
+}
+.spacewar-menu .spacewar-slider-row {
+    margin: 0 18px 8px;
+}
+.spacewar-menu .spacewar-slider .slider-bin,
+.spacewar-menu .spacewar-slider .slider-bin:focus {
+    padding: 0;
+    box-shadow: none;
+    background-color: transparent;
+}
+.spacewar-menu .quick-slider .slider {
+    height: 44px;
+    color: #ffffff;
+    -barlevel-height: 8px;
+    -barlevel-background-color: #2a2144;
+    -barlevel-active-background-color: #ffffff;
+    -slider-handle-radius: 11px;
+}
+.spacewar-menu .spacewar-device {
+    height: 32px;
+    margin: 8px 12px 0 0;
+    padding: 0 6px;
+    border-radius: 12px;
+    font-size: 14px;
+    color: #ddd5f6;
+}
+.spacewar-menu .spacewar-device > StBoxLayout {
+    spacing: 4px;
+}
+.spacewar-menu .spacewar-device StLabel {
+    max-width: 180px;
+}
+.spacewar-menu .spacewar-device StIcon {
+    icon-size: 14px;
+}
+.spacewar-menu .spacewar-device:active {
+    background-color: #5d5088;
+}
+
+/* Settings and power. */
+.spacewar-menu .spacewar-bottom-row {
+    spacing: 12px;
+}
+.spacewar-menu .spacewar-wide-button {
+    height: 52px;
+    border-radius: 18px;
+    font-size: 16px;
+    font-weight: 600;
+    color: #ffffff;
+    background-color: #4b4170;
+}
+.spacewar-menu .spacewar-wide-button:active {
+    background-color: #5d5088;
+}
+
+/* The card of an open list. */
+.spacewar-menu .quick-toggle-menu {
+    margin: 12px 0 0;
+    padding: 12px;
+    border: 0;
+    border-radius: 22px;
+    color: #ffffff;
+    background-color: #4b4170;
+}
+.spacewar-menu .quick-toggle-menu .header {
+    padding-bottom: 6px;
+}
+.spacewar-menu .quick-toggle-menu .header .icon,
+.spacewar-menu .quick-toggle-menu .header .icon.active {
+    icon-size: 22px;
+    padding: 11px;
+    border-radius: 22px;
+    color: #ffffff;
+    background-color: #6a5c98;
+}
+.spacewar-menu .quick-toggle-menu .header .icon.active {
+    color: #2a2144;
+    background-color: #ffffff;
+}
+.spacewar-menu .quick-toggle-menu .header .title {
+    font-size: 18px;
+    font-weight: 700;
+}
+.spacewar-menu .quick-toggle-menu .popup-menu-item {
+    min-height: 30px;
+    padding: 9px 12px;
+    spacing: 12px;
+    border-radius: 14px;
+    font-size: 16px;
+    color: #ffffff;
+}
+.spacewar-menu .quick-toggle-menu .popup-menu-item:active {
+    background-color: #5d5088 !important;
+}
+.spacewar-menu .quick-toggle-menu .popup-menu-item StIcon {
+    icon-size: 18px;
+}
+.spacewar-menu .quick-toggle-menu .popup-menu-item.popup-inactive-menu-item {
+    color: #ddd5f6;
+}
+.spacewar-menu .quick-toggle-menu .popup-separator-menu-item .popup-separator-menu-item-separator {
+    height: 1px;
+    background-color: #6a5c98;
+}
+.spacewar-menu .quick-toggle-menu .popup-separator-menu-item {
+    min-height: 0;
+    padding: 4px 12px;
+}
+.spacewar-menu .spacewar-switch .toggle-switch,
+.spacewar-menu .spacewar-switch .toggle-switch:hover {
+    width: 46px;
+    height: 28px;
+    background-color: #6a5c98;
+}
+.spacewar-menu .spacewar-switch .toggle-switch .handle {
+    margin: 4px;
+    width: 20px;
+    height: 20px;
+    background-color: #ffffff;
+}
+.spacewar-menu .spacewar-switch .toggle-switch:checked,
+.spacewar-menu .spacewar-switch .toggle-switch:checked:hover {
+    background-color: #ffffff;
+}
+.spacewar-menu .spacewar-switch .toggle-switch:checked .handle {
+    background-color: #2a2144;
+}
+.spacewar-menu .device-subtitle {
+    color: #ddd5f6;
 }

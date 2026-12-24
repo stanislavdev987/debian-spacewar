@@ -16,6 +16,7 @@ import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
 import {mergedKeys, chord, panelFit, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} from './logic.js';
 import {Status} from './status.js';
+import {Menu} from './menu.js';
 import {Keys} from './keys.js';
 
 const KBSETTING = 'screen-keyboard-enabled';
@@ -183,6 +184,11 @@ export default class SpacewarTouch extends Extension {
             }
             return Clutter.EVENT_PROPAGATE;
         });
+        // The new menu is for the user session only, the lock screen keeps the stock one.
+        this._quickMenu = new Menu(Main.panel.statusArea.quickSettings, name => this._icon(name));
+        this._quickMenu.setNetwork(() => this._status?.network ?? '');
+        if (this._layout)
+            this._quickMenu.setLayout(!this._layout.portrait);
         this._os.set_boolean(KBSETTING, true);
         this._deviceChanged();
         this._attach();
@@ -286,6 +292,8 @@ export default class SpacewarTouch extends Extension {
         this._detach();
         this._gone = null;
         this._removeHandle();
+        this._quickMenu.destroy();
+        this._quickMenu = null;
         this._panel.menu.close();
         this._app.menu.close();
         this._target = null;
@@ -405,6 +413,7 @@ export default class SpacewarTouch extends Extension {
                 row.setOrnament(PopupMenu.Ornament.CHECK);
         }
         this._scale.visible = scales.length > 0;
+        this._quickMenu?.setLayout(!layout.portrait);
     }
 
     // The notification dot appears beside the clock and a twin on the other side keeps the
