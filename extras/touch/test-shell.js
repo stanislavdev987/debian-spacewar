@@ -1451,6 +1451,54 @@ async function dates() {
         }
     };
 
+    // No label is cut short and nothing lies on top of anything else. A collapsed
+    // notification shows one line of its text, that one may end in dots.
+    const faults = [];
+    const readable = what => {
+        const found = [];
+        const walk = (a, inList) => {
+            if (!a.visible || a.opacity === 0)
+                return;
+            const button = a instanceof St.Button && (a === dnd || a === clear ||
+                /message-(close|expand)-button/.test(a.style_class));
+            if (a instanceof St.Label || button || a === list._placeholder._icon) {
+                let [x, y, w, h] = box(a);
+                if (inList) {
+                    const [, sy, , sh] = box(scroll);
+                    [y, h] = [Math.max(y, sy), Math.min(y + h, sy + sh) - Math.max(y, sy)];
+                }
+                if (h > 1)
+                    found.push({a, x, y, w, h, name: a.text ?? a.label ?? a.style_class ?? 'icon'});
+            }
+            if (a instanceof St.Label && !a.style_class?.includes('message-body') &&
+                (a.clutter_text.get_layout().is_ellipsized() ||
+                    a.clutter_text.get_layout().get_pixel_size()[0] / a.clutter_text.get_resource_scale() >
+                    a.clutter_text.width + 1))
+                faults.push(`${what}: «${a.text}» is cut short`);
+            // Nothing is squeezed flat either.
+            if (a instanceof St.Label && a.mapped && a.height + 0.5 < a.get_preferred_height(-1)[1] &&
+                a.clutter_text.get_layout().get_pixel_size()[1] / a.clutter_text.get_resource_scale() >
+                    a.clutter_text.height + 1)
+                faults.push(`${what}: «${a.text}» is cut at the top or bottom`);
+            if (button && a !== dnd && a !== clear && a.height + 0.5 < a.width)
+                faults.push(`${what}: ${a.style_class} is squeezed to ${a.width}x${a.height}`);
+            a.get_children().forEach(c => walk(c, inList || a === scroll));
+        };
+        walk(clock.menu.box, false);
+        for (const [i, p] of found.entries()) {
+            for (const q of found.slice(i + 1)) {
+                if (p.a.contains(q.a) || q.a.contains(p.a))
+                    continue;
+                const dx = Math.min(p.x + p.w, q.x + q.w) - Math.max(p.x, q.x);
+                const dy = Math.min(p.y + p.h, q.y + q.h) - Math.max(p.y, q.y);
+                if (dx > 1 && dy > 1)
+                    faults.push(`${what}: «${p.name}» is covered by «${q.name}»`);
+            }
+        }
+        if (scroll.get_children().some(c => c instanceof St.ScrollBar && c.visible && c.width > 0))
+            faults.push(`${what}: the scroll bar shows`);
+    };
+
     await enable(false);
     await open();
     await close();
@@ -1463,8 +1511,18 @@ async function dates() {
     must(list._placeholder.visible, 'no placeholder in an empty list');
     const dndPlace = JSON.stringify(box(dnd));
     must(!clear.visible || clear.opacity === 0, '«Clear» shows with nothing to clear');
+    readable('empty, 2 turned 0');
     await shot('empty');
     await close();
+    for (const [scale, rotation] of [[1.74, 0], [1.74, 1], [2, 1]]) {
+        await display(scale, rotation);
+        await open();
+        readable(`empty, ${scale} turned ${rotation}`);
+        if (rotation === 1 && scale === 1.74)
+            await shot('empty-wide');
+        await close();
+    }
+    await display(2, 0);
 
     const notify = (title, body, iconName) => {
         const source = new MessageTray.Source({title, iconName});
@@ -1483,6 +1541,11 @@ async function dates() {
     must(clear.visible && clear.opacity === 255, '«Clear» is hidden with notifications');
     const [, ly] = box(list), [, cy, , ch] = box(clock._calendar);
     must(ly >= cy + ch, `notifications are not below the calendar in portrait: ${ly} < ${cy + ch}`);
+    readable('two notifications');
+    const times = [];
+    const clocks = a => a.style_class === 'event-time' ? times.push(a.text) : a.get_children().forEach(clocks);
+    clocks(view);
+    must(times.length === 2 && times.every(t => t === 'сейчас' || t === 'now'), `the times are ${times}`);
     await shot('portrait');
     await close();
 
@@ -1503,6 +1566,7 @@ async function dates() {
             const [lx, , lw] = box(list), [kx] = box(clock._calendar);
             must(lx + lw <= kx, `${what}: notifications are not left of the calendar`);
         }
+        readable(what);
         if (scale !== 1.5)
             await shot(`${scale}-${rotation}`);
         await close();
@@ -1557,6 +1621,8 @@ async function dates() {
         must(window() === stock, `cycle ${i}: the stock window was not restored\n${stock}\n${window()}`);
     }
     // The next case starts with the settings of this one.
+    [...new Set(faults)].forEach(f => print(`  fault: ${f}`));
+    must(!faults.length, `${new Set(faults).size} labels cut short or covered`);
     print('OK: the window of the clock');
 }
 

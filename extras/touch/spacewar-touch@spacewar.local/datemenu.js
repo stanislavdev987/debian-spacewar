@@ -1,7 +1,9 @@
 import Clutter from 'gi://Clutter';
+import GLib from 'gi://GLib';
 import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
+import {ageText} from './logic.js';
 import {fitPointer, follow} from './menu.js';
 
 const {VERTICAL, HORIZONTAL} = Clutter.Orientation;
@@ -38,6 +40,10 @@ export class DateMenu {
         const scroll = this._list._scrollView;
         const pan = follow(scroll, scroll);
         this._undo.push(() => scroll.disconnect(pan));
+        // The list scrolls under a finger, a bar beside the cards only sticks out.
+        const {vscrollbar_policy: bar} = scroll;
+        scroll.vscrollbar_policy = St.PolicyType.EXTERNAL;
+        this._undo.push(() => (scroll.vscrollbar_policy = bar));
         this._icons(this._list._placeholder._icon, 'spacewar-bell-symbolic');
         this._watch(this._list._messageView);
         this._plainDays();
@@ -156,13 +162,17 @@ export class DateMenu {
         controls.replace_child(clear, slot);
         slot.child = clear;
         clear.set({x_expand: true, x_align: FILL});
-        const sync = () => (clear.opacity = clear.reactive ? 255 : 0);
-        clear.connectObject('notify::reactive', sync, this._tracker);
+        const sync = () => {
+            clear.visible = true;
+            clear.opacity = clear.reactive ? 255 : 0;
+        };
+        clear.connectObject('notify::reactive', sync, 'notify::visible', sync, this._tracker);
         sync();
 
         this._undo.push(() => {
             clear.disconnectObject(this._tracker);
             clear.opacity = 255;
+            clear.visible = !this._list._placeholder.visible;
             slot.child = null;
             controls.replace_child(slot, clear);
             slot.destroy();
@@ -194,25 +204,29 @@ export class DateMenu {
         actor.get_children().forEach(c => this._unwatch(c));
     }
 
-    // As in the sketch: the icon in a circle, the time in the corner, no line with the
+    // As in the sketch: the icon in a circle, the time beside the title, no line with the
     // name of the application. The player keeps the stock line.
     _styleMessage(message) {
-        const {_header: header, _icon: picture, child: column} = message;
+        const {_header: header, _icon: picture, titleLabel: title, child: column} = message;
         if (this._styled.has(message) || message.has_style_class_name('media-message') ||
             !header || header.get_parent() !== column)
             return;
         const [source, content] = header.get_children();
-        const [title] = content.get_children();
+        const [sourceTitle] = content.get_children();
+        const time = header.timeLabel;
 
-        const stack = new St.Widget({layout_manager: new Clutter.BinLayout(), x_expand: true});
-        message.child = stack;
-        stack.add_child(column);
+        // The time and the buttons take their own room in the line of the title.
+        const text = title.get_parent();
+        const line = new St.BoxLayout({style_class: 'spacewar-title-line'});
+        const place = {x_expand: header.x_expand, y_align: header.y_align};
+        const titlePlace = {x_expand: title.x_expand, y_align: title.y_align};
         column.remove_child(header);
-        stack.add_child(header);
-        const place = {x_align: header.x_align, y_align: header.y_align,
-            x_expand: header.x_expand, y_expand: header.y_expand};
-        header.set({x_align: END, y_align: START, x_expand: true, y_expand: true});
-        source.visible = title.visible = false;
+        text.replace_child(title, line);
+        line.add_child(title);
+        line.add_child(header);
+        title.set({x_expand: true, y_align: Clutter.ActorAlign.CENTER});
+        header.set({x_expand: false, y_align: Clutter.ActorAlign.CENTER});
+        source.visible = sourceTitle.visible = false;
 
         const buttons = [[header.closeButton, 'close'], [header.expandButton, 'chevron-down']].map(([button, name]) => {
             const {child} = button;
@@ -220,6 +234,16 @@ export class DateMenu {
             child.gicon = this._icon(`spacewar-${name}-symbolic`);
             return () => (child.icon_name = stock);
         });
+        const shorten = () => {
+            if (!time.datetime)
+                return;
+            const minutes = GLib.DateTime.new_now_local().difference(time.datetime) / GLib.TIME_SPAN_MINUTE;
+            const short = ageText(minutes, GLib.get_language_names()[0] ?? '');
+            if (time.text !== short)
+                time.text = short;
+        };
+        time.connectObject('notify::text', shorten, this._tracker);
+        shorten();
         // A notification without a picture of its own shows the one of its application.
         const fill = () => {
             if (!picture.gicon && !picture.icon_name)
@@ -231,16 +255,19 @@ export class DateMenu {
         fill();
 
         this._styled.set(message, () => {
+            time.disconnectObject(this._tracker);
+            time._updateText();
             picture.disconnectObject(this._tracker);
             picture.visible = stockVisible;
             buttons.forEach(undo => undo());
-            source.visible = title.visible = true;
-            stack.remove_child(header);
-            stack.remove_child(column);
+            source.visible = sourceTitle.visible = true;
+            line.remove_child(title);
+            line.remove_child(header);
+            text.replace_child(line, title);
+            line.destroy();
+            title.set(titlePlace);
             header.set(place);
             column.insert_child_at_index(header, 0);
-            message.child = column;
-            stack.destroy();
         });
         message.connectObject('destroy', () => this._styled.delete(message), this._tracker);
     }

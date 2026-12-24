@@ -688,7 +688,7 @@
 }
 .spacewar-datemenu .message .message-header {
     margin: 0;
-    padding: 6px 8px 0 0;
+    padding: 0;
     spacing: 6px;
     min-height: 0;
 }
@@ -710,7 +710,6 @@
     color: #ffffff;
 }
 .spacewar-datemenu .message .message-title {
-    padding-right: 150px;
     font-size: 15px;
     font-weight: 600;
 }
@@ -722,6 +721,8 @@
     color: #ddd5f6;
 }
 .spacewar-datemenu .message-list-placeholder {
+    margin: 0 0 60px;
+    padding: 12px 0;
     color: #ddd5f6;
     spacing: 10px;
 }
@@ -748,11 +749,16 @@
 .spacewar-datemenu .message-list-controls StBoxLayout {
     spacing: 12px;
 }
-.spacewar-datemenu .spacewar-clear-slot {
-    width: 142px;
+/* «Do Not Disturb» takes what the word «Clear» leaves. */
+.spacewar-datemenu .message-list-controls .dnd-button {
+    padding: 0 12px;
 }
-.spacewar-datemenu-wide .spacewar-clear-slot {
-    width: 124px;
+.spacewar-datemenu .message-list-controls .message-list-clear-button {
+    min-width: 72px;
+    padding: 0 16px;
+}
+.spacewar-datemenu .spacewar-title-line {
+    spacing: 8px;
 }
 .spacewar-datemenu .message {
     margin: 0 0 12px;
@@ -772,4 +778,23 @@
 .spacewar-datemenu .weather-button {
     margin-top: 12px;
     padding: 14px;
+}
+/* The theme makes the stock header its own line, here it shares the line of the title. */
+.spacewar-datemenu .message .message-header .message-header-content {
+    min-height: 0;
+    padding: 0;
+}
+.spacewar-datemenu .message .message-header .message-expand-button,
+.spacewar-datemenu .message .message-header .message-close-button {
+    width: 24px;
+    height: 24px;
+    margin: 0;
+    padding: 0;
+}
+.spacewar-datemenu .message .message-header .message-expand-button StIcon,
+.spacewar-datemenu .message .message-header .message-close-button StIcon {
+    icon-size: 14px;
+}
+.spacewar-datemenu .spacewar-title-line {
+    min-height: 24px;
 }

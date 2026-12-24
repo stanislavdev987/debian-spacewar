@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const code = readFileSync(new URL('./spacewar-touch@spacewar.local/logic.js', import.meta.url), 'utf8');
-const {PAD, OWN_LAYOUTS, ROW, keyRows, MODS, MOD_KEYS, batteryIcon, mergedKeys, chord, networkText, wifiLevel, panelFit, menuGap, menuText, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
+const {PAD, OWN_LAYOUTS, ROW, keyRows, MODS, MOD_KEYS, batteryIcon, mergedKeys, chord, networkText, wifiLevel, panelFit, menuGap, menuText, ageText, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
     await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 
 const spec = ['DSI-1', '', '', ''];
@@ -189,6 +189,9 @@ test('GNOME узнаёт иконки по первым байтам и пере
 });
 test('меню: отступ от панели, а не от кнопки, и слова на языке сеанса', () => {
     // Portrait at 200%: the panel is 68 high, the button of 44 is centred in it.
+    assert.deepEqual([0, 4.9, 5, 59.9, 60, 1439, 1440, 15 * 1440, 60 * 1440, 400 * 1440].map(m => ageText(m, 'ru_RU')),
+        ['сейчас', 'сейчас', '5 мин', '59 мин', '1 ч', '23 ч', '1 дн', '2 нед', '2 мес', '1 г']);
+    assert.equal(ageText(120, 'C'), '2 h');
     assert.deepEqual(menuGap(false, 68, 56, 12), {gap: 12, rise: 12});
     assert.deepEqual(menuGap(true, 44, 44, 12), {gap: -2, rise: 12});
     assert.equal(menuText('ru_RU.UTF-8').mobile, 'Мобильная');
