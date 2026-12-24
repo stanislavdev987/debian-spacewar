@@ -160,6 +160,27 @@
   grep -H . /sys/fs/ext4/*/errors_count /sys/fs/ext4/*/first_error_errcode /sys/fs/ext4/*/first_error_func
   ```
 
+## Телефон намертво виснет, GMU не отвечает
+
+- **Симптом:** экран зависает, SSH не отвечает, помогает только перезагрузка.
+- **Замер** (A063, `7.2.9-spacewar51511872036`, 24.12, по журналу от владельца):
+  - 10:15:43 UTC: за секунду семь строк `a6xx_gmu_set_oob: Timeout waiting for GMU OOB set GPU_SET: 0x0`, затем `gpu fault ring 0 ... rb 0000/0244` и один раз `GMU firmware initialization timed out`.
+  - Дальше каждые 2 с по кругу: `hangcheck` → `recover` → `cx gdsc didn't collapse` → снова таймаут GMU. Из круга система не вышла.
+  - Рядом таймауты ath11k (`wmi command 90113 timeout`) и DSI (`cmd dma tx failed, ret=-110`). Причина это или следствие, не выяснено.
+  - OOM и ошибок UFS/ext4 в журнале нет.
+- **Вероятная причина:** `a6xx_hfi_irq()` сбрасывает все биты `GMU2HOST_INTR_INFO`, а обрабатывает только `CM3_FAULT`. Остальные биты в это время опрашивают `a6xx_gmu_set_oob()` и HFI. Если обработчик попал в это окно, ответ GMU потерян. Окно открывается при подъёме GMU: маска HFI после выключения равна 0, и ответы успевают поставить прерывание в очередь. Гонка видна в коде нашего ядра.
+- **Не доказано:** что это она повесила телефон. Авторы исправления описывают такой же таймаут, неинициализированный GPU и зависший экран на Adreno 740, у нас GPU `0x06030500`.
+- **Изменение:** `kernel/ports/0071` маскирует HFI до запуска GMU, `kernel/ports/0072` оставляет обработчику только бит `CM3_FAULT`. Оба из [linux-sm8450-liuqin](https://github.com/yzddmr6/linux-sm8450-liuqin) (`b9e43fbe6b23`, `cb8be68ec106`), обсуждение в [armada#662](https://github.com/armada-os/armada/pull/662). В mainline и в stable 7.2.15 на 24.12 их нет. Тест `tests/test-gpu-gmu-irq.py` гоняет обработчик и подъём GMU на заглушках вместо регистров.
+- **Не меняется:** само восстановление после зависания. Если GMU замолчит по другой причине, круг `hangcheck` → `recover` может повториться.
+- **Статус:** открыто, на телефоне не проверено. После установки ядра с 0071 и 0072 пользоваться как обычно и смотреть, нет ли таймаутов:
+
+  ```bash
+  sudo journalctl -k -b --no-pager | grep -Ei 'gmu|hangcheck|gdsc|hfi'
+  grep -i hfi /proc/interrupts
+  ```
+
+  Вторая команда показывает, сколько раз сработало прерывание HFI. Без ошибок прошивки GMU ожидается, что счётчик почти не растёт.
+
 ## SIM после загрузки в detected, ModemManager пишет sim-missing
 
 - **Симптом:** SIM во 2-м лотке, 1-й пустой. После загрузки Primary GW есть, но `Application state: 'detected'`, ModemManager пишет `sim-missing`. В 1-м лотке карта встала без вмешательства.

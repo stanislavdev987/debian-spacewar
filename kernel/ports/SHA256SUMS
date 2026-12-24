@@ -63,3 +63,5 @@ ffc58ac24f939f8f98ea0905892bb9ba07836f0f58839a7d4dc1e394d1f07dd5  0006-FROMLIST-
 23efdf68d8d2c4082cf55996dd3ce5766bed66731a4a4c82552cd06de210e14b  0068-phy-qcom-snps-femto-v2-spacewar-release-host-lines.patch
 e77f2a8470c818f58341eed60b3cff3dc1699ca2adbff7eeba7487350de1fda3  0069-arm64-dts-qcom-spacewar-ufs-supplies.patch
 3b8b83aaafeff577c8e2232ba56a02cea65468528bae622a749abea33f7f6e9b  0070-arm64-dts-qcom-spacewar-bob-minimum.patch
+91e6a61b10623de6c8a4a52ecf42f0b4618e43b0e5b25c0b643f97ff4440f833  0071-drm-msm-a6xx-mask-the-HFI-interrupt-before-booting.patch
+f022bf39b1c3dcc79390e40970d0fd95f11466a06b19c96aeff3dfaeb8242dc6  0072-drm-msm-a6xx-the-HFI-IRQ-clears-only-the-CM3-fault-bit.patch
