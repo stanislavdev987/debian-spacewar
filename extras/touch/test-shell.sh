@@ -123,7 +123,9 @@ check() {
         echo "gnome-shell: $rc"
         return 1
     fi
-    ! grep -E -B6 -A6 "JS ERROR.*$uuid|Spacewar Touch:" /tmp/shell.log
+    # The keyboard case makes faults on purpose, their warnings are expected.
+    ! grep -E -A6 "JS ERROR.*$uuid|Spacewar Touch:" /tmp/shell.log | grep -v SPACEWAR_INJECTED |
+        grep -E -A6 "JS ERROR.*$uuid|Spacewar Touch:"
 }
 run() {
     case $1 in

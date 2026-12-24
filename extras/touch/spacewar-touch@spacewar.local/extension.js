@@ -79,6 +79,7 @@ export default class SpacewarTouch extends Extension {
         this._active = true;
         this._sessionSignals = [];
         this._signals = [];
+        this._keyboardSignals = [];
         this._layoutKey = null;
         this._user = null;
         this._stockItems = new Map();
@@ -107,6 +108,7 @@ export default class SpacewarTouch extends Extension {
         this._watchSession(Main.overview, 'showing', () => this._syncOverview(true));
         this._watchSession(Main.overview, 'hiding', () => this._syncOverview(false));
         this._syncOverview(Main.overview.visible);
+        this._enableKeyboard();
         this._syncMode();
         this._updatePanel();
     }
@@ -136,8 +138,8 @@ export default class SpacewarTouch extends Extension {
             this._recent.remove_style_pseudo_class('checked');
     }
 
-    // The lock screen keeps the inset, the height and the item sizes. The buttons
-    // and the input hooks are user-only.
+    // The lock screen keeps the inset, the height, the item sizes and our keyboard. The
+    // buttons and every other input hook are user-only.
     _syncMode() {
         const user = !Main.sessionMode.isLocked;
         // The workspace dots change the width of Activities, and with it the position
@@ -153,14 +155,14 @@ export default class SpacewarTouch extends Extension {
         else if (!user && this._user)
             this._disableUser();
         this._user = user;
+        this._syncKeyboard();
         this._syncStrip();
         this._arrange();
     }
 
-    _enableUser() {
-        this._user = true;
-        this._os = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.applications'});
-        this._restore = this._os.get_user_value(KBSETTING);
+    // Our keyboard serves the session and the lock screen alike, so does the rule about
+    // physical keyboards. Nothing here touches the password or the way it is checked.
+    _enableKeyboard() {
         this._seat = global.stage.context.get_backend().get_default_seat();
         this._udev = new GUdev.Client({subsystems: ['input']});
         this._mods = new Set();
@@ -168,6 +170,72 @@ export default class SpacewarTouch extends Extension {
         this._synthetic = false;
         this._overrideHardware = false;
         this._physicalNodes = new Set();
+        // Patch only the instance in the user's Shell, never shell resources or GDM.
+        this._watchKeyboard(Main.layoutManager.keyboardBox, 'child-added', () => this._queueAttach());
+        this._watchKeyboard(Main.layoutManager.keyboardBox, 'child-removed', () => this._queueAttach());
+        this._watchKeyboard(this._seat, 'device-added', () => this._once(() => this._deviceChanged()));
+        this._watchKeyboard(this._seat, 'device-removed', () => this._once(() => this._deviceChanged()));
+        // Track the last physical input without consuming an event.
+        this._watchKeyboard(global.stage, 'captured-event', (_stage, event) => {
+            try {
+                const type = event.type();
+                if (type === Clutter.EventType.KEY_PRESS && !this._synthetic &&
+                    this._physicalNodes.has(event.get_source_device()?.get_device_node())) {
+                    this._manual = false;
+                    this._clear();
+                    Main.keyboard.close();
+                }
+            } catch (e) {
+                this._failKeyboard(e);
+            }
+            return Clutter.EVENT_PROPAGATE;
+        });
+    }
+
+    _disableKeyboard() {
+        for (const [obj, id] of this._keyboardSignals)
+            obj.disconnect(id);
+        this._keyboardSignals = [];
+        this._dropIdle();
+        this._detach();
+        this._gone = this._broken = null;
+        this._physicalNodes.clear();
+        this._udev = this._seat = null;
+    }
+
+    // After a change between the session and the lock screen.
+    _syncKeyboard() {
+        if (!this._user)
+            this._manual = false;
+        this._clear();
+        this._deviceChanged();
+        this._attach();
+        if (!this._actor)
+            return;
+        if (this._user)
+            this._wrapController();
+        else
+            this._unwrapController();
+        this._keys?.refresh();
+    }
+
+    // Any fault of ours in the keyboard: everything of ours goes and GNOME's own keyboard
+    // works, on the lock screen too. That keyboard stays stock until Shell makes a new one.
+    _failKeyboard(error) {
+        console.warn(`Spacewar Touch: the keyboard stays stock: ${error.message}\n${error.stack}`);
+        const actor = this._actor;
+        this._broken = actor;
+        this._detach();
+        // It was open with our height.
+        if (actor && Main.keyboard.visible && !actor.get_transition('translation-y'))
+            actor.translation_y = -actor.height;
+    }
+
+    _enableUser() {
+        this._user = true;
+        this._os = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.applications'});
+        this._restore = this._os.get_user_value(KBSETTING);
+        this._overrideHardware = false;
         this._recent.show();
         this._app.container.show();
         this._panel.container.show();
@@ -182,26 +250,10 @@ export default class SpacewarTouch extends Extension {
         this._watch(actions, 'notify::can-lock-screen', updateLock);
         updateLock();
 
-        // Patch only the instance in the user session, never shell resources or GDM.
-        this._watch(Main.layoutManager.keyboardBox, 'child-added', () => this._queueAttach());
-        this._watch(Main.layoutManager.keyboardBox, 'child-removed', () => this._queueAttach());
-        this._watch(this._seat, 'device-added', () => this._once(() => this._deviceChanged()));
-        this._watch(this._seat, 'device-removed', () => this._once(() => this._deviceChanged()));
         this._watch(global.display, 'notify::focus-window', () => {
             this._manual = false;
             this._clear();
             this._removeHandle();
-        });
-        // Track the last physical input without consuming an event.
-        this._watch(global.stage, 'captured-event', (_stage, event) => {
-            const type = event.type();
-            if (type === Clutter.EventType.KEY_PRESS && !this._synthetic &&
-                this._physicalNodes.has(event.get_source_device()?.get_device_node())) {
-                this._manual = false;
-                this._clear();
-                Main.keyboard.close();
-            }
-            return Clutter.EVENT_PROPAGATE;
         });
         // The new menu is for the user session only, the lock screen keeps the stock one.
         this._quickMenu = new Menu(Main.panel.statusArea.quickSettings, name => this._icon(name));
@@ -212,8 +264,6 @@ export default class SpacewarTouch extends Extension {
             this._dateMenu.setLayout(!this._layout.portrait);
         }
         this._os.set_boolean(KBSETTING, true);
-        this._deviceChanged();
-        this._attach();
     }
 
     _icon(name) {
@@ -304,15 +354,10 @@ export default class SpacewarTouch extends Extension {
 
     _disableUser() {
         this._user = false;
-        for (const id of this._idle ?? [])
-            GLib.source_remove(id);
-        this._idle?.clear();
-        this._queued = false;
+        this._dropIdle();
         for (const [obj, id] of this._signals)
             obj.disconnect(id);
         this._signals = [];
-        this._detach();
-        this._gone = null;
         this._removeHandle();
         this._quickMenu.destroy();
         this._quickMenu = null;
@@ -331,8 +376,15 @@ export default class SpacewarTouch extends Extension {
             else
                 this._os.reset(KBSETTING);
         }
-        this._physicalNodes.clear();
-        this._restore = this._os = this._udev = this._seat = null;
+        this._restore = this._os = null;
+    }
+
+    // Work that has not run yet, a queued attach of the keyboard among it.
+    _dropIdle() {
+        for (const id of this._idle ?? [])
+            GLib.source_remove(id);
+        this._idle?.clear();
+        this._queued = false;
     }
 
     _resetPanel() {
@@ -633,6 +685,10 @@ export default class SpacewarTouch extends Extension {
         this._signals.push([obj, obj.connect(signal, fn)]);
     }
 
+    _watchKeyboard(obj, signal, fn) {
+        this._keyboardSignals.push([obj, obj.connect(signal, fn)]);
+    }
+
     _once(run) {
         if (!this._idle)
             this._idle = new Set();
@@ -670,13 +726,19 @@ export default class SpacewarTouch extends Extension {
     }
 
     _deviceChanged() {
-        // Query GUdev on hotplug, not synchronously for every key event.
-        this._physicalNodes = new Set(this._seat.list_devices()
-            .filter(d => this._isKeyboard(d)).map(d => d.get_device_node()));
-        this._hardware = this._physicalNodes.size > 0;
-        if (this._hardware && !this._overrideHardware && !this._manual) {
-            this._clear();
-            Main.keyboard.close();
+        try {
+            // Query GUdev on hotplug, not synchronously for every key event.
+            this._physicalNodes = new Set(this._seat.list_devices()
+                .filter(d => this._isKeyboard(d)).map(d => d.get_device_node()));
+            this._hardware = this._physicalNodes.size > 0;
+            if (this._hardware && !this._overrideHardware && !this._manual) {
+                this._clear();
+                Main.keyboard.close();
+            }
+        } catch (e) {
+            // Unknown hardware must not keep the keyboard away from the lock screen.
+            this._hardware = false;
+            this._failKeyboard(e);
         }
     }
 
@@ -710,11 +772,14 @@ export default class SpacewarTouch extends Extension {
         }
         this._restoreIfOwned(old, 'open', this._openWrapper, this._openOrig);
         this._restoreIfOwned(old, 'gestureActivate', this._activateWrapper, this._activateOrig);
-        this._restoreIfOwned(controller, 'commit', this._commitWrapper, this._commitOrig);
-        this._restoreIfOwned(controller, 'keyvalPress', this._pressWrapper, this._pressOrig);
-        this._restoreIfOwned(controller, 'keyvalRelease', this._releaseWrapper, this._releaseOrig);
-        this._keys?.destroy();
+        this._unwrapController(controller);
+        const keys = this._keys;
         this._actor = this._controller = this._keys = null;
+        try {
+            keys?.destroy();
+        } catch (e) {
+            console.warn(`Spacewar Touch: the keyboard was not fully restored: ${e.message}`);
+        }
         this._clear();
     }
 
@@ -724,7 +789,7 @@ export default class SpacewarTouch extends Extension {
         if (actor === this._actor || (actor && actor === this._gone))
             return;
         this._detach();
-        if (!actor)
+        if (!actor || actor === this._broken)
             return;
         const controller = actor._keyboardController;
         if (['open', 'close'].some(name => typeof actor[name] !== 'function') ||
@@ -734,6 +799,14 @@ export default class SpacewarTouch extends Extension {
         }
         this._actor = actor;
         this._controller = controller;
+        try {
+            this._hook(actor);
+        } catch (e) {
+            this._failKeyboard(e);
+        }
+    }
+
+    _hook(actor) {
         this._destroyId = actor.connect('destroy', () => {
             this._gone = actor;
             this._releasedEarly = undefined;
@@ -765,6 +838,29 @@ export default class SpacewarTouch extends Extension {
         if (typeof activate === 'function')
             actor.gestureActivate = this._activateWrapper;
 
+        if (this._user)
+            this._wrapController();
+        this._keys = new Keys(actor, {
+            icon: name => this._icon(name),
+            screen: () => this._layout,
+            press: name => this._pressKey(name),
+            modifier: (name, on) => on ? this._mods.add(name) : this._mods.delete(name),
+            latched: name => this._mods.has(name),
+            clear: () => this._clear(),
+            locked: () => Main.sessionMode.isLocked,
+            fail: error => {
+                if (actor === this._actor)
+                    this._failKeyboard(error);
+            },
+        });
+    }
+
+    // Latched modifiers of the keys around the letters. The lock screen has no such keys,
+    // and what is typed there passes through GNOME's own methods only.
+    _wrapController() {
+        const controller = this._controller;
+        if (!controller || this._commitWrapper)
+            return;
         const commit = this._commitOrig = controller.commit;
         const press = this._pressOrig = controller.keyvalPress;
         const release = this._releaseOrig = controller.keyvalRelease;
@@ -793,18 +889,14 @@ export default class SpacewarTouch extends Extension {
         controller.commit = this._commitWrapper;
         controller.keyvalPress = this._pressWrapper;
         controller.keyvalRelease = this._releaseWrapper;
-        try {
-            this._keys = new Keys(actor, {
-                icon: name => this._icon(name),
-                screen: () => this._layout,
-                press: name => this._pressKey(name),
-                modifier: (name, on) => on ? this._mods.add(name) : this._mods.delete(name),
-                latched: name => this._mods.has(name),
-                clear: () => this._clear(),
-            });
-        } catch (e) {
-            console.warn('Spacewar Touch: the keyboard stays stock:', e.message);
-        }
+    }
+
+    _unwrapController(controller = this._controller) {
+        this._restoreIfOwned(controller, 'commit', this._commitWrapper, this._commitOrig);
+        this._restoreIfOwned(controller, 'keyvalPress', this._pressWrapper, this._pressOrig);
+        this._restoreIfOwned(controller, 'keyvalRelease', this._releaseWrapper, this._releaseOrig);
+        this._commitWrapper = this._pressWrapper = this._releaseWrapper = null;
+        this._releasedEarly = undefined;
     }
 
     _button(parent, label, name, fn, toggle = false) {
@@ -918,6 +1010,7 @@ export default class SpacewarTouch extends Extension {
         for (const [obj, id] of this._sessionSignals)
             obj.disconnect(id);
         this._sessionSignals = [];
+        this._disableKeyboard();
         if (this._user)
             this._disableUser();
         this._query?.cancel();

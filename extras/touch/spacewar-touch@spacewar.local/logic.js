@@ -126,7 +126,7 @@ const DIGITS = '1234567890';
 
 // Rows of the letter pages in the format of GNOME's keyboard models, plus 'kind', 'hint'
 // and the row's 'gap' and 'weight' for our own layout manager.
-export function keyRows(group, {shift = false, terminal = false, landscape = false} = {}) {
+export function keyRows(group, {shift = false, terminal = false, landscape = false, lock = false} = {}) {
     const {name, rows, more} = LETTERS[group];
     const upper = c => shift ? c.toUpperCase() : c;
     const unit = !landscape && group === 'us' ? 6 : 5;
@@ -158,12 +158,16 @@ export function keyRows(group, {shift = false, terminal = false, landscape = fal
     const emoji = width => ({action: 'emoji', iconName: 'osk-emoji-picker-symbolic', width, kind: 'service'});
     const space = width => ({strings: [' '], label: name, width, kind: 'space'});
     const enter = width => ({keyval: '0xff0d', iconName: 'osk-enter-symbolic', width, kind: 'on'});
+    const hide = width => ({action: 'hide', iconName: 'osk-hide-symbolic', width, kind: 'service'});
     let last;
     if (landscape) {
-        last = [more123(7.5), emoji(5), language(5), symbol(',;', 5), space(23.5), symbol('.?!:', 5), enter(9)];
+        // The lock screen has no emoji and no side block with the key that hides.
+        last = [more123(7.5), lock ? hide(5) : emoji(5), language(5), symbol(',;', 5), space(23.5),
+            symbol('.?!:', 5), enter(9)];
+    } else if (lock) {
+        last = [more123(8.5), language(6), symbol(',;', 5.5), space(24), symbol('.?!:', 5.5), enter(10.5)];
     } else if (terminal) {
-        last = [more123(8.5), language(6), symbol('/\\|~', 6), symbol('-_+=', 6), space(14),
-            {action: 'hide', iconName: 'osk-hide-symbolic', width: 7, kind: 'service'}, enter(12.5)];
+        last = [more123(8.5), language(6), symbol('/\\|~', 6), symbol('-_+=', 6), space(14), hide(7), enter(12.5)];
     } else {
         last = [more123(8.5), emoji(5.5), language(5.5), symbol(',;', 5), space(20.5), symbol('.?!:', 5), enter(10)];
     }

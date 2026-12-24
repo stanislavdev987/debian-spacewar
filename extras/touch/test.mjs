@@ -78,7 +78,8 @@ test('оставляем штатную геометрию для внешнег
 test('ряды клавиш по эскизу: ширина ряда одинаковая, буквы и цифры на месте', () => {
     const text = keys => keys.filter(k => k.kind === 'letter' || k.kind === 'digit').map(k => k.strings[0]).join('');
     for (const group of OWN_LAYOUTS) {
-        for (const options of [0, 1, 2, 3, 4, 5, 6, 7].map(n => ({shift: !!(n & 1), terminal: !!(n & 2), landscape: !!(n & 4)}))) {
+        for (const options of Array.from({length: 16}, (_, n) =>
+            ({shift: !!(n & 1), terminal: !!(n & 2), landscape: !!(n & 4), lock: !!(n & 8)}))) {
             const rows = keyRows(group, options);
             assert.equal(rows.length, options.landscape ? 4 : 5);
             for (const {keys} of rows) {
@@ -91,6 +92,17 @@ test('ряды клавиш по эскизу: ширина ряда одина�
     assert.deepEqual(keyRows('ru').map(r => text(r.keys)), ['1234567890', 'йцукенгшщзхъ', 'фывапролджэ', 'ячсмитьбю', ',.']);
     assert.deepEqual(keyRows('us', {terminal: true}).map(r => text(r.keys)), ['1234567890', 'qwertyuiop', 'asdfghjkl', 'zxcvbnm', '/-']);
     assert.equal(text(keyRows('ru', {shift: true})[1].keys), 'ЙЦУКЕНГШЩЗХЪ');
+});
+test('на блокировке нет эмодзи, в альбомной на их месте «скрыть»', () => {
+    for (const group of OWN_LAYOUTS) {
+        for (const landscape of [false, true]) {
+            const keys = keyRows(group, {lock: true, landscape}).flatMap(r => r.keys);
+            const actions = keys.map(k => k.action);
+            assert(!actions.includes('emoji'));
+            assert.equal(actions.filter(a => a === 'hide').length, landscape ? 1 : 0);
+            assert(actions.includes('languageMenu') && keys.some(k => k.label === '?123'));
+        }
+    }
 });
 test('ё и ъ долгим нажатием, цифры в альбомной на верхнем ряду', () => {
     const find = (rows, c) => rows.flatMap(r => r.keys).find(k => k.strings?.[0] === c);
