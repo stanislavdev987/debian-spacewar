@@ -15,7 +15,7 @@ import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
-import {mergedKeys, chord, panelFit, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} from './logic.js';
+import {cornerGap, mergedKeys, chord, panelFit, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} from './logic.js';
 import {Status} from './status.js';
 import {DateMenu} from './datemenu.js';
 import {Menu} from './menu.js';
@@ -24,6 +24,8 @@ import {Keys} from './keys.js';
 const KBSETTING = 'screen-keyboard-enabled';
 const KEYBOARD = Clutter.InputDeviceType.KEYBOARD_DEVICE;
 const BUTTON = 44;
+// Corner radius of a panel button, as in stylesheet.css.
+const ROUND = 12;
 // The place of the application name never changes, whatever the name is: 150 px of text
 // and the button padding.
 const APP_SLOT = 166;
@@ -349,6 +351,7 @@ export default class SpacewarTouch extends Extension {
         this._layout = null;
         this._fit(null);
         Main.panel.remove_style_class_name('spacewar-phone');
+        this._edges[1].width = EDGE.right;
         clock.time_only = timeOnly;
         this._holdDot(false);
         Main.panel.set_height(height);
@@ -518,9 +521,16 @@ export default class SpacewarTouch extends Extension {
         const tail = [this._panel.container, this._lock, this._buttonsGap,
             statusArea.quickSettings?.container, statusArea.dateMenu?.container, this._clockGap, this._edges[1]];
         let camera = false;
+        let end = EDGE.right;
         if (this._inset && this._layout) {
             // A transparent actor keeps the items clear of the camera.
             const {width, box} = panelInset(this._layout, rtl);
+            // Without the camera the clock ends at the screen corner, which would cut it.
+            if (box === 'left' || width === 0) {
+                const {scale, side, edge} = this._layout;
+                const top = Math.floor(((side === 'top' ? edge : BUTTON) - BUTTON) / 2);
+                end = Math.max(end, cornerGap(scale, top, ROUND));
+            }
             this._inset.set_size(width, 1);
             this._inset.visible = width > 0;
             if (box === 'left') {
@@ -530,6 +540,7 @@ export default class SpacewarTouch extends Extension {
                 tail.push(this._inset);
             }
         }
+        this._edges[1].width = end;
         // Next to the camera its inset is enough.
         head.unshift(this._edges[0]);
         this._edges[0].visible = !camera;

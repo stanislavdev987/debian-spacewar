@@ -122,6 +122,12 @@
     -minimum-hpadding: 9px;
     -natural-hpadding: 9px;
 }
+/* The clock stands clear of the screen corner. The status gives up part of its padding,
+ * so that the application name keeps its room. */
+#panel.spacewar-phone .panel-button.spacewar-quick {
+    -minimum-hpadding: 6px;
+    -natural-hpadding: 6px;
+}
 #panel.spacewar-phone .panel-button.spacewar-app {
     -minimum-hpadding: 6px;
     -natural-hpadding: 6px;
