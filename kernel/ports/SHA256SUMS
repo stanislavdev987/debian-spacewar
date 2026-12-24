@@ -52,3 +52,4 @@ ffb548410f412780bb1c209d050524b173293a205847ffbde403195f45fded11  0066-arm64-dts
 e2916aece5b345414950b49ebe4a99774a95ece9d83c45031caa64465d7b88da  0054-arm64-cpuinfo-expose-kryo670-core-type.patch
 5c68168c907d7bbc3516e3a6bd5bca9b0b0e6c7753f626cfd3c24ea028d2f6fb  0067-arm64-dts-qcom-spacewar-usb2-phy-supplies.patch
 23efdf68d8d2c4082cf55996dd3ce5766bed66731a4a4c82552cd06de210e14b  0068-phy-qcom-snps-femto-v2-spacewar-release-host-lines.patch
+e77f2a8470c818f58341eed60b3cff3dc1699ca2adbff7eeba7487350de1fda3  0069-arm64-dts-qcom-spacewar-ufs-supplies.patch
