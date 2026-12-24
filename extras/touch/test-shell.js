@@ -190,7 +190,7 @@ async function test() {
         must(!ext._recent.visible && !ext._app.container.visible && !ext._panel.container.visible && !ext._lock.visible && !ext._panel.menu.isOpen,
             'buttons on the lock screen');
         must(!activities.visible, 'Activities on the lock screen');
-        must(ext._signals.length === 0 && !ext._actor && !ext._handle, 'user hooks on the lock screen');
+        must(ext._signals.length === 0 && !ext._commitWrapper && !ext._handle, 'user hooks on the lock screen');
         checkPortrait(ext, 2);
         locked ??= blocks();
         must(blocks() === locked, `lock ${i + 1}: lock screen panel moved\n${locked}\n${blocks()}`);
@@ -663,7 +663,7 @@ async function keyboard() {
         const source = Object.values(manager.inputSources).find(i => i.xkbId === id);
         must(source, `no input source ${id}`);
         source.activate(false);
-        await until(`language ${id}`, () => controller.getCurrentGroup() === id);
+        await until(`language ${id}`, () => manager.currentSource.xkbId === id);
         await sleep(200);
     };
     const field = async purpose => {
@@ -921,25 +921,286 @@ async function keyboard() {
     }
     print('OK 5: 10 times off and on, the stock keyboard comes back');
 
-    // The lock screen has the stock keyboard, the user gets ours back.
+    // Our keyboard stays on the lock screen: the same object there and back, without the
+    // keys of the session, and nothing of ours in the way of what is typed.
     await enable();
     const styled = () => Main.keyboard.keyboardActor?.has_style_class_name('spacewar-keyboard') ?? false;
-    for (let i = 0; i < 6; i++) {
-        Main.screenShield.lock(i % 2 === 0);
+    const wrapped = () => ['commit', 'keyvalPress', 'keyvalRelease']
+        .filter(name => Object.hasOwn(Main.keyboard.keyboardActor._keyboardController, name));
+    const lock = async () => {
+        Main.screenShield.lock(false);
         await until('lock', () => Main.sessionMode.isLocked);
         await sleep(500);
-        note(!ext._keys && !styled(), `lock ${i + 1}: our keyboard on the lock screen`);
-        Main.screenShield.deactivate(i % 2 === 0);
+    };
+    const unlock = async () => {
+        Main.screenShield.deactivate(false);
         await until('unlock', () => !Main.sessionMode.isLocked && !Main.screenShield.active);
         await sleep(500);
-        note(ext._keys && ext._actor === Main.keyboard.keyboardActor && styled(), `unlock ${i + 1}: the keyboard is stock`);
+    };
+    let locks;
+    for (let i = 0; i < 20; i++) {
+        await lock();
+        note(ext._keys && ext._actor === Main.keyboard.keyboardActor && styled(), `lock ${i + 1}: the keyboard is stock`);
+        note(wrapped().length === 0, `lock ${i + 1}: our ${wrapped()} on the lock screen`);
+        await unlock();
+        note(ext._keys && styled() && wrapped().length === 3, `unlock ${i + 1}: ${wrapped()}`);
+        // GNOME's unlock dialog leaves a menu behind at each lock, with and without us.
+        const now = `${[count(Main.layoutManager.keyboardBox), count(Main.panel),
+            Main.layoutManager.uiGroup.get_children().filter(c => !c.style_class?.includes('popup-menu')).length,
+            Main.layoutManager._trackedActors.length]}`;
+        if (i === 1)
+            locks = now;
+        else if (i > 1)
+            note(now === locks, `lock ${i + 1}: ${locks} actors became ${now}`);
     }
-    Main.keyboard.open(Main.layoutManager.focusIndex);
-    await until('open after unlocking', () => Main.keyboard.visible);
+    await open();
     await sleep(500);
     note(ext._keys?._plan && Main.keyboard.keyboardActor._currentPage.spacewarRows?.length === 5, 'other rows after unlocking');
-    Main.keyboard.close();
-    print('OK 6: 6 locks, stock keyboard on the lock screen, ours after it');
+    note(find('Ctrl, Esc, стрелки') && buttons().length > 0, 'no row of the session after unlocking');
+    await close();
+    print('OK 6: 20 locks, our keyboard there and back, the same actors');
+
+    // The password field of GNOME's unlock dialog. The mock checks no password: what
+    // arrives in the field and that Enter activates it is all that can be seen here.
+    const prompt = async () => {
+        const dialog = Main.screenShield._dialog;
+        // GNOME blanks a fresh lock screen until it is touched, the shots need it awake.
+        Main.screenShield._wakeUpScreen();
+        dialog._showPrompt();
+        await until('password field', () => dialog._authPrompt?._entry?.mapped);
+        // The mock GDM verifies nobody, so the prompt fails and resets itself over and over,
+        // which takes the focus and closes the keyboard. The field is held still instead: it
+        // is the keyboard that is tested here, not the check of the password.
+        const prompted = dialog._authPrompt;
+        prompted.updateSensitivity(true);
+        for (const name of ['reset', 'clear', 'updateSensitivity'])
+            prompted[name] = () => {};
+        await sleep(1000 * PATIENCE);
+        const entry = prompted._entry;
+        // Focus anew, so that the input method follows.
+        global.stage.set_key_focus(null);
+        await sleep(200);
+        entry.grab_key_focus();
+        await until('focus', () => global.stage.key_focus === entry.clutter_text);
+        await sleep(300);
+        return entry;
+    };
+    // The keyboard of this moment: the faults below make new ones.
+    const show = async () => {
+        const a = Main.keyboard.keyboardActor;
+        Main.keyboard.open(Main.layoutManager.focusIndex);
+        await until('open on the lock screen', () => Main.keyboard.visible && a.translation_y === -a.height &&
+            !a.get_transition('translation-y'), () => `${Main.keyboard.visible} ${a.translation_y} ${a.height}`);
+        await sleep(300);
+    };
+    const types = async (what, entry, expected, ...actions) => {
+        entry.text = '';
+        for (const action of actions)
+            await action();
+        await sleep(400);
+        note(entry.text === expected, `${what}: ${entry.text.length} characters "${entry.text}", expected "${expected}"`);
+    };
+    // A locked screen's field takes text only once with the mock GDM, with GNOME's own
+    // keyboard too. So each check gets a new lock.
+    const fresh = async () => {
+        await unlock();
+        await lock();
+        return prompt();
+    };
+    // Every key of the lock screen is inside the screen, large enough, and none is of the session.
+    const lockView = async (what, rotation, scale) => {
+        const {width, height} = Main.layoutManager.primaryMonitor;
+        check(what, rotation, scale);
+        const all = under(actor, () => true);
+        const names = buttons().map(b => b.accessible_name ?? texts(b)[0]);
+        for (const name of ['Ctrl, Esc, стрелки', 'Control', 'Escape', 'Left', 'page:function'])
+            note(!names.includes(name), `${what}: ${name} on the lock screen`);
+        note(!all.some(a => a instanceof St.Icon && /emoji/.test(a.gicon?.get_file?.()?.get_basename() ?? a.icon_name ?? '')),
+            `${what}: emoji on the lock screen`);
+        special('hide');
+        special('globe');
+        note(names.includes('?123') !== names.includes('ABC'), `${what}: no key to the symbols or back`);
+        const entry = Main.screenShield._dialog._authPrompt._entry;
+        const [ex, ey, ew, eh] = box(entry);
+        const [, ky] = box(actor);
+        print(`  ${what}: password field ${Math.round(ey)}-${Math.round(ey + eh)}, keyboard from ${Math.round(ky)}`);
+        // Sideways GNOME's own unlock dialog puts the field under any keyboard, the stock one
+        // too. The dialog is rebuilt separately.
+        note(ex >= 0 && ex + ew <= width && ey >= 0 && (rotation !== 0 || ey + eh <= ky),
+            `${what}: the password field is covered`);
+        await shot(`lock-keyboard-${what}`, height);
+    };
+    await display(2, 0);
+    await language('us');
+    await lock();
+    let entry = await prompt();
+    await show();
+    await lockView('540x1200', 0, 2);
+    await types('letters', entry, 'qa1', () => press(find('q')), () => press(find('a')), () => press(find('1')));
+    await types('capital', entry, 'Zz', () => press(special('shift')), () => press(find('Z')), () => press(find('z')));
+    // No preview of a letter: while a finger is on it, nothing grows and nothing appears.
+    const chrome = () => Main.layoutManager.uiGroup.get_children().filter(c => c.visible).length;
+    const q = find('q');
+    const resting = [chrome(), `${box(q)}`];
+    const [qx, qy, qw, qh] = box(q);
+    touch.notify_touch_down(now(), 0, qx + qw / 2, qy + qh / 2);
+    await sleep(150);
+    note(`${[chrome(), `${box(q)}`]}` === `${resting}`, `a pressed letter pops up: ${resting} became ${[chrome(), `${box(q)}`]}`);
+    touch.notify_touch_up(now(), 0);
+    await sleep(200);
+    await types('long press', entry, 'è', hold('e', 'è'));
+    // The variants stay after the finger is up, another key closes them and types.
+    await types('variants left', entry, 's', async () => {
+        const key = find('e').get_parent();
+        await press(key.keyButton, 700);
+        await sleep(400);
+        note(key._boxPointer?.visible, 'the variants closed with the finger up');
+        await press(find('s'));
+        await sleep(300);
+        note(!key._boxPointer?.visible, 'another key left the variants open');
+    });
+    let activated = 0;
+    const id = entry.clutter_text.connect('activate', () => activated++);
+    await press(find('q'));
+    await press(special('enter'));
+    await sleep(300);
+    note(activated === 1, `Enter activated the field ${activated} times`);
+    entry.clutter_text.disconnect(id);
+    print('OK 7: letters, digits, Shift, long press and Enter reach the password field');
+
+    entry = await fresh();
+    await show();
+    await press(special('hide'));
+    await until('hide key on the lock screen', () => !Main.keyboard.visible);
+    await show();
+    await press(find('?123'));
+    await types('symbols', entry, '@', () => press(find('@')));
+    await lockView('540x1200-symbols', 0, 2);
+    await press(find('ABC'));
+    // The globe key and its list work under the grab of the lock screen.
+    await press(special('globe'));
+    await sleep(500);
+    const items = under(Main.layoutManager.uiGroup, a => a.constructor.name === 'PopupMenuItem' && a.mapped)
+        .filter(a => under(a, l => l instanceof St.Label && /Russian|Русск/.test(l.text)).length);
+    note(items.length === 1, `${items.length} rows for Russian in the list of languages`);
+    if (items.length) {
+        await press(items[0]);
+        await until('Russian on the lock screen', () => controller.getCurrentGroup() === 'ru');
+        await sleep(300);
+        await types('Russian', entry, 'йё', () => press(find('й')), hold('е', 'ё'));
+    }
+    await language('us');
+    for (const [what, scale, rotation] of SIZES) {
+        const exact = await display(scale, rotation);
+        entry = await fresh();
+        await show();
+        await lockView(what, rotation, exact);
+        await types(what, entry, 'p', () => press(find('p')));
+    }
+    await display(2, 1);
+    entry = await fresh();
+    await show();
+    await press(special('hide'));
+    await until('hide key in landscape', () => !Main.keyboard.visible);
+    await display(2, 0);
+    print('OK 8: every size on the lock screen, the hide key, symbols and the other language');
+
+    // A physical keyboard hides ours, as in the session.
+    const isKeyboard = ext._isKeyboard;
+    entry = await fresh();
+    await show();
+    ext._isKeyboard = () => true;
+    ext._deviceChanged();
+    await until('physical keyboard', () => !Main.keyboard.visible);
+    Main.keyboard.open(Main.layoutManager.focusIndex);
+    await sleep(600);
+    note(!Main.keyboard.visible, 'the keyboard opened beside a physical one');
+    ext._isKeyboard = isKeyboard;
+    ext._deviceChanged();
+    await show();
+    print('OK 9: a physical keyboard hides ours on the lock screen');
+
+    // A fault in making, laying out or showing our keyboard: the stock one takes over at
+    // once and types the password.
+    const settings = new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.applications'});
+    const renew = async () => {
+        const old = Main.keyboard.keyboardActor;
+        settings.set_boolean('screen-keyboard-enabled', false);
+        // The touches of this test would keep a keyboard for a touch screen.
+        Main.keyboard._lastDevice = null;
+        Main.keyboard._syncEnabled();
+        await until('no keyboard', () => !Main.keyboard.keyboardActor);
+        await sleep(300);
+        settings.set_boolean('screen-keyboard-enabled', true);
+        await until('a new keyboard', () => Main.keyboard.keyboardActor && Main.keyboard.keyboardActor !== old);
+        await sleep(500);
+    };
+    const proto = Object.getPrototypeOf(ext._keys);
+    const stock = () => {
+        const a = Main.keyboard.keyboardActor;
+        const c = a._keyboardController;
+        return !a.has_style_class_name('spacewar-keyboard') && !ext._keys && !ext._actor &&
+            ['_addRowKeys', '_updateLayout', '_relayout', 'open', 'gestureActivate']
+                .every(name => !Object.hasOwn(a, name)) &&
+            !Object.hasOwn(a._aspectContainer, 'setRatio') &&
+            ['commit', 'keyvalPress', 'keyvalRelease'].every(name => !Object.hasOwn(c, name));
+    };
+    // The stock keys of the keyboard that is there now.
+    const stockKey = label => {
+        const found = under(Main.keyboard.keyboardActor,
+            a => a instanceof St.Button && a.has_style_class_name('keyboard-key') && a.label === label);
+        must(found.length, `no stock key ${label}`);
+        return found[0];
+    };
+    const faultIn = async (what, method, trigger) => {
+        await unlock();
+        await lock();
+        await renew();
+        note(ext._keys, `${what}: our keyboard did not come back`);
+        const usual = proto[method];
+        let thrown = 0;
+        proto[method] = () => {
+            thrown++;
+            throw new Error(`SPACEWAR_INJECTED ${what}`);
+        };
+        try {
+            await trigger();
+            await sleep(500);
+        } finally {
+            proto[method] = usual;
+        }
+        note(thrown > 0, `${what}: the fault was not reached`);
+        const field = await prompt();
+        await show();
+        note(stock(), `${what}: the keyboard is not stock`);
+        const [, y, , h] = box(Main.keyboard.keyboardActor);
+        note(y + h === Main.layoutManager.primaryMonitor.height, `${what}: the keyboard is at ${y}, ${h} high`);
+        await shot(`lock-fallback-${what}`, Main.layoutManager.primaryMonitor.height);
+        await types(what, field, 'qz', () => press(stockKey('q')), () => press(stockKey('z')));
+        must(Main.extensionManager.lookup(UUID).stateObj === ext && ext._active, `${what}: the extension stopped`);
+    };
+    await faultIn('creation', '_build', renew);
+    await faultIn('layout', '_addRowKeys', () => language('ru').then(() => language('us')));
+    await faultIn('show', '_resize', async () => {
+        await close();
+        await show();
+    });
+    await renew();
+    note(ext._keys && styled(), 'our keyboard did not come back after the faults');
+    print('OK 10: faults in making, layout and showing leave the stock keyboard, which types');
+
+    // Disabled and enabled on the locked screen.
+    const before2 = settings.get_boolean('screen-keyboard-enabled');
+    Main.extensionManager.disableExtension(UUID);
+    await until('disable', () => !ext._active);
+    await sleep(300);
+    note(!styled() && wrapped().length === 0, 'something of ours stays on the lock screen after disable()');
+    note(settings.get_boolean('screen-keyboard-enabled') === before2, 'disable() on the lock screen changed the setting');
+    await enable();
+    note(styled() && wrapped().length === 0, 'no keyboard of ours after enable() on the lock screen');
+    await unlock();
+    note(styled() && wrapped().length === 3, `after unlocking: ${wrapped()}`);
+    print('OK 11: disable and enable on the lock screen');
     must(faults.length === 0, `${faults.length} faults`);
     Main.extensionManager.disableExtension(UUID);
     destroyTestWindows();
