@@ -96,7 +96,13 @@ check() {
 run() {
     case $1 in
         layout) check layout ;;
-        transitions | look | keyboard) check "$1" SPACEWAR_CASE="$1" ANIMATIONS=true ;;
+        transitions | keyboard | seam) check "$1" SPACEWAR_CASE="$1" ANIMATIONS=true ;;
+        look)
+            # The seam has no CI job of its own, it runs with the look.
+            local rc=0
+            check look SPACEWAR_CASE=look ANIMATIONS=true || rc=1
+            run seam || rc=1
+            return "$rc" ;;
         old-copy)
             # The case from A063: version 5 in the home directory hides the packaged one.
             local rc=0

@@ -2,6 +2,7 @@
 // Runs inside a headless GNOME Shell 48, see test-shell.sh. The extension under test
 // is the shipped code; only the device check and the connector name are relaxed.
 import Clutter from 'gi://Clutter';
+import GdkPixbuf from 'gi://GdkPixbuf';
 import GLib from 'gi://GLib';
 import Gio from 'gi://Gio';
 import Meta from 'gi://Meta';
@@ -934,6 +935,71 @@ async function oldCopy() {
     print('OK: the old copy is reported with its path and kept');
 }
 
+// At 174% the panel ends inside a physical pixel and a maximized window starts at the
+// next one. No pixel of the wallpaper may show at that seam, in portrait and both
+// landscape orientations.
+async function seam() {
+    const background = new Gio.Settings({schema_id: 'org.gnome.desktop.background'});
+    background.set_string('picture-options', 'none');
+    background.set_string('color-shading-type', 'solid');
+    background.set_string('primary-color', '#00ff00');
+    Main.overview.hide();
+    await until('desktop', () => !Main.overview.visible);
+    must(Main.extensionManager.enableExtension(UUID), 'cannot enable the extension');
+    await until('extension', () => Main.extensionManager.lookup(UUID)?.stateObj?._layoutKey);
+    const faults = [];
+    for (const [what, rotation] of [['portrait', 0], ['camera-right', 1], ['camera-left', 3]]) {
+        const scale = await display(1.74, rotation);
+        if (global.get_window_actors().length === 0) {
+            _spawnPerfHelper();
+            await sleep(1000);
+        }
+        await createTestWindow({width: 300, height: 300, maximized: true});
+        await waitTestWindows();
+        await sleep(1500 * PATIENCE);
+        const file = `${GLib.getenv('SPACEWAR_SHOTS') || '/tmp'}/seam-${what}.png`;
+        const stream = Gio.File.new_for_path(file).replace(null, false, Gio.FileCreateFlags.NONE, null);
+        await new Shell.Screenshot().screenshot_area(0, 0, global.screen_width, global.screen_height, stream);
+        stream.close(null);
+        const image = GdkPixbuf.Pixbuf.new_from_file(file);
+        const [width, height, row, channels] = [image.width, image.height, image.rowstride, image.n_channels];
+        must(width > global.screen_width, `the screenshot is not in physical pixels: ${width}`);
+        const pixels = image.get_pixels();
+        // The wallpaper is pure green. A blend with it at the edge counts too.
+        const wallpaper = (x, y) => {
+            const at = y * row + x * channels;
+            return pixels[at + 1] > 90 && pixels[at + 1] > 1.6 * Math.max(pixels[at], pixels[at + 2]);
+        };
+        const count = (x1, x2, y1, y2) => {
+            let found = 0;
+            for (let y = Math.max(0, y1); y < Math.min(height, y2); y++) {
+                for (let x = Math.max(0, x1); x < Math.min(width, x2); x++)
+                    found += wallpaper(x, y) ? 1 : 0;
+            }
+            return found;
+        };
+        const edge = Math.ceil(CAMERA.bottom / scale);
+        const panel = Math.floor(Main.panel.height * scale);
+        const under = count(0, width, panel - 2, panel + 4);
+        let side = 0;
+        if (rotation) {
+            const x = Math.floor((rotation === 1 ? global.screen_width - edge : edge) * scale);
+            side = count(x - 3, x + 4, panel + 4, height);
+        }
+        print(`  ${what}: ${width}x${height}, wallpaper pixels under the panel ${under}, beside the camera ${side}`);
+        if (under || side)
+            faults.push(`${what}: ${under} under the panel, ${side} beside the camera`);
+        await destroyTestWindows();
+        await sleep(500);
+    }
+    must(faults.length === 0, `the wallpaper shows at the seam: ${faults.join('; ')}`);
+    Main.extensionManager.disableExtension(UUID);
+    await until('disable', () => !Main.extensionManager.lookup(UUID).stateObj?._active);
+    must(!global.window_group.get_children().some(c => c.style_class === 'spacewar-seam'),
+        'the strip stays after disable');
+    print('OK: no wallpaper at the seam in portrait and both landscapes');
+}
+
 export const METRICS = {};
 
 export function init() {}
@@ -956,7 +1022,7 @@ export async function run() {
         return;
     }
     try {
-        await ({transitions, look, keyboard, oldCopy}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
+        await ({transitions, look, keyboard, oldCopy, seam}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
         print('SPACEWAR_SHELL_FIT_OK');
     } catch (e) {
         print(`FAIL: ${e.message}\n${e.stack}`);

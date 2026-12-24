@@ -10,7 +10,7 @@
  *   #2f2747  service keys and digits
  *   #d9d1ff  pressed or latched key, Enter, long press window, with #2a2144 on it
  *   #cfc6ec  digit in the corner */
-#panel.spacewar-phone, .spacewar-camera-strip {
+#panel.spacewar-phone, .spacewar-camera-strip, .spacewar-seam {
     background-color: #1d1631;
 }
 #panel.spacewar-phone .panel-button {
