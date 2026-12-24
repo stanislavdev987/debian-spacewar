@@ -1206,6 +1206,385 @@ async function keyboard() {
     destroyTestWindows();
 }
 
+// The lock screen against the sketch: at rest and with the password, three orientations,
+// 174 and 200 per cent. The mock GDM checks no password, so that is not verified here.
+const PLAYER = `<node><interface name="org.mpris.MediaPlayer2">
+  <method name="Raise"/><property name="CanRaise" type="b" access="read"/>
+  <property name="Identity" type="s" access="read"/><property name="DesktopEntry" type="s" access="read"/>
+</interface></node>`;
+const PLAYBACK = `<node><interface name="org.mpris.MediaPlayer2.Player">
+  <method name="PlayPause"/><property name="CanPlay" type="b" access="read"/>
+  <property name="PlaybackStatus" type="s" access="read"/><property name="Metadata" type="a{sv}" access="read"/>
+</interface></node>`;
+
+function fakePlayer() {
+    const player = {
+        status: 'Paused', presses: 0,
+        CanRaise: false, Identity: 'Cider', DesktopEntry: 'org.gnome.Settings', CanPlay: true,
+        get PlaybackStatus() { return this.status; },
+        get Metadata() { return {'xesam:title': new GLib.Variant('s', 'Secret song')}; },
+        Raise() {},
+        PlayPause() {
+            this.presses++;
+            this.status = this.status === 'Paused' ? 'Playing' : 'Paused';
+            playback.emit_property_changed('PlaybackStatus', new GLib.Variant('s', this.status));
+        },
+    };
+    const root = Gio.DBusExportedObject.wrapJSObject(PLAYER, player);
+    const playback = Gio.DBusExportedObject.wrapJSObject(PLAYBACK, player);
+    const bus = Gio.DBus.session;
+    root.export(bus, '/org/mpris/MediaPlayer2');
+    playback.export(bus, '/org/mpris/MediaPlayer2');
+    const name = Gio.bus_own_name_on_connection(bus, 'org.mpris.MediaPlayer2.spacewar', Gio.BusNameOwnerFlags.NONE, null, null);
+    player.stop = () => {
+        Gio.bus_unown_name(name);
+        root.unexport();
+        playback.unexport();
+    };
+    return player;
+}
+
+async function lockLook() {
+    Main.overview.hide();
+    await until('desktop', () => !Main.overview.visible);
+    const sources = new Gio.Settings({schema_id: 'org.gnome.desktop.input-sources'});
+    sources.set_value('sources', new GLib.Variant('a(ss)', [['xkb', 'ru'], ['xkb', 'us']]));
+    new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.applications'}).set_boolean('screen-keyboard-enabled', true);
+    await until('keyboard', () => Main.keyboard.keyboardActor);
+    await display(2, 0);
+    Main.extensionManager.enableExtension(UUID);
+    await until('extension', () => Main.extensionManager.lookup(UUID)?.stateObj?._layoutKey);
+    const ext = Main.extensionManager.lookup(UUID).stateObj;
+    const faults = [];
+    const note = (ok, message) => {
+        if (!ok) {
+            faults.push(message);
+            print(`  fault: ${message}`);
+        }
+    };
+    const touch = Clutter.get_default_backend().get_default_seat().create_virtual_device(Clutter.InputDeviceType.TOUCHSCREEN_DEVICE);
+    const now = () => GLib.get_monotonic_time();
+    const tapAt = async (x, y) => {
+        touch.notify_touch_down(now(), 0, x, y);
+        await sleep(60);
+        touch.notify_touch_up(now(), 0);
+        await sleep(800 * PATIENCE);
+    };
+    const tap = async actor => {
+        const [x, y, w, h] = box(actor);
+        await tapAt(x + w / 2, y + h / 2);
+    };
+    const under = (a, ok) => [...a.visible && ok(a) ? [a] : [], ...a.visible ? a.get_children().flatMap(c => under(c, ok)) : []];
+    const styled = name => under(Main.screenShield._dialog, a => a.has_style_class_name?.(name));
+    const lock = async () => {
+        Main.screenShield.lock(false);
+        await until('lock', () => Main.sessionMode.isLocked);
+        Main.screenShield._wakeUpScreen();
+        await sleep(800 * PATIENCE);
+    };
+    const unlock = async () => {
+        Main.screenShield.deactivate(false);
+        await until('unlock', () => !Main.sessionMode.isLocked && !Main.screenShield.active);
+        await sleep(800 * PATIENCE);
+    };
+    // The mock GDM verifies nobody and its prompt resets itself over and over: it is held
+    // still, the layout is what is tested here.
+    const held = () => {
+        const auth = Main.screenShield._dialog._authPrompt;
+        auth.updateSensitivity(true);
+        for (const name of ['reset', 'clear', 'updateSensitivity'])
+            auth[name] = () => {};
+        return auth;
+    };
+    // The mock has no account to load: the name arrives after the prompt, as it may.
+    const named = () => {
+        const user = Main.screenShield._dialog._user;
+        Object.defineProperty(user, 'is_loaded', {get: () => true, configurable: true});
+        user.get_real_name = () => 'Spacewar';
+        user.emit('changed');
+    };
+    const password = async () => {
+        const dialog = Main.screenShield._dialog;
+        dialog._showPrompt();
+        await until('prompt', () => dialog._authPrompt?._entry?.mapped);
+        const auth = held();
+        named();
+        await sleep(1000 * PATIENCE);
+        const entry = auth._entry;
+        entry.reactive = true;
+        entry.clutter_text.editable = true;
+        global.stage.set_key_focus(null);
+        await sleep(200);
+        entry.grab_key_focus();
+        Main.keyboard.open(Main.layoutManager.focusIndex);
+        await until('keyboard on the lock screen', () => Main.keyboard.visible &&
+            !Main.keyboard.keyboardActor.get_transition('translation-y'));
+        await sleep(600 * PATIENCE);
+        return auth;
+    };
+
+    // Three applications: with details, without them, and one more.
+    const notify = (app, title, body, details) => {
+        const policy = new MessageTray.NotificationApplicationPolicy(app);
+        policy._settings.set_boolean('details-in-lock-screen', details);
+        const source = new MessageTray.Source({title: app, iconName: 'software-update-available-symbolic', policy});
+        Main.messageTray.add(source);
+        source.addNotification(new MessageTray.Notification({source, title, body}));
+        return source;
+    };
+
+    const inside = (what, parts, bottom) => {
+        const {width} = Main.layoutManager.primaryMonitor;
+        const landscape = width > Main.layoutManager.primaryMonitor.height;
+        const scale = ext._layout.scale;
+        const edge = landscape ? Math.ceil(CAMERA.bottom / scale) : 0;
+        const [from, to] = [ext._layout.side === 'left' ? edge : 0, ext._layout.side === 'right' ? width - edge : width];
+        const boxes = parts.map(([name, actor]) => {
+            note(actor?.mapped, `${what}: no ${name}`);
+            return [name, ...actor ? box(actor) : [0, 0, 0, 0]];
+        });
+        boxes.forEach(([name, x, y, w, h], i) => {
+            note(x >= from && x + w <= to + 0.5 && y >= Main.panel.height - 0.5 && y + h <= bottom + 0.5,
+                `${what}: ${name} at ${[x, y, w, h]} leaves ${from}-${to}, ${Main.panel.height}-${bottom}`);
+            for (const [other, ox, oy, ow, oh] of boxes.slice(i + 1)) {
+                note(x + w <= ox + 0.5 || ox + ow <= x + 0.5 || y + h <= oy + 0.5 || oy + oh <= y + 0.5,
+                    `${what}: ${name} overlaps ${other}`);
+            }
+        });
+    };
+    const resting = what => {
+        const dialog = Main.screenShield._dialog;
+        const {_clock: clock} = dialog;
+        note(dialog.has_style_class_name('spacewar-lock'), `${what}: the dialog is stock`);
+        note(clock.visible && clock.opacity === 255 && !clock._hint.visible, `${what}: clock ${clock.visible} ${clock.opacity}`);
+        note(box(clock._date)[1] < box(clock._time)[1], `${what}: the date is below the time`);
+        const [hint] = styled('spacewar-lock-hint');
+        const cards = styled('unlock-dialog-notification-source');
+        inside(what, [['date', clock._date], ['time', clock._time], ['hint', hint],
+            ...cards.slice(0, 1).map(c => ['card', c])], Main.layoutManager.primaryMonitor.height);
+    };
+    const typing = what => {
+        const dialog = Main.screenShield._dialog;
+        const auth = dialog._authPrompt;
+        const {_clock: clock} = dialog;
+        const top = box(Main.keyboard.keyboardActor)[1];
+        note(clock.visible && clock.opacity === 255, `${what}: the clock went away`);
+        note(dialog._notificationsBox.opacity === 0, `${what}: notifications behind the prompt`);
+        const [go] = styled('spacewar-go'), [cancel] = styled('spacewar-cancel');
+        const user = auth._userWell.get_child();
+        note(user?._avatar.child?.text === 'S', `${what}: no initial on the avatar`);
+        note(user?._avatar.child?.mapped && box(user._avatar.child)[2] > 0, `${what}: the avatar is empty`);
+        inside(what, [['date', clock._date], ['time', clock._time], ['avatar', user?._avatar], ['name', user?._label],
+            ['field', auth._entry], ['arrow', go], ['cancel', cancel],
+            ...auth._message.opacity > 0 ? [['message', auth._message]] : []], top);
+        const capsule = box(auth._mainBox);
+        const field = box(auth._entry);
+        note(field[2] >= 200 && field[0] >= capsule[0] && field[0] + field[2] <= capsule[0] + capsule[2],
+            `${what}: field ${field} in capsule ${capsule}`);
+        print(`  ${what}: capsule ${capsule.map(Math.round)}, keyboard from ${Math.round(top)}, time ${box(clock._time).map(Math.round)}`);
+    };
+
+    const notifications = [
+        notify('org.gnome.Software', 'Обновление системы', 'Новое ядро готово к установке', true),
+    ];
+    const SIZES = [['200-portrait', 2, 0], ['200-camera-right', 2, 1], ['200-camera-left', 2, 3],
+        ['174-portrait', 1.74, 0], ['174-camera-right', 1.74, 1], ['174-camera-left', 1.74, 3]];
+    const sweep = async (name, shots) => {
+        for (const [what, scale, rotation] of SIZES) {
+            await display(scale, rotation);
+            const {height} = Main.layoutManager.primaryMonitor;
+            await lock();
+            resting(`${name} ${what} rest`);
+            if (shots)
+                await shot(`lock-${name}-rest-${what}`, height);
+            const auth = await password();
+            auth._entry.text = 'secret';
+            await sleep(300);
+            typing(`${name} ${what} password`);
+            if (shots)
+                await shot(`lock-${name}-password-${what}`, height);
+            auth.setMessage('Извините, это не сработало. Повторите попытку.', 3);
+            await sleep(600);
+            typing(`${name} ${what} error`);
+            if (shots)
+                await shot(`lock-${name}-error-${what}`, height);
+            await unlock();
+        }
+    };
+    // A banner in the session would count as read.
+    const unread = () => notifications.forEach(source => source.notifications.forEach(n => (n.acknowledged = false)));
+    await sweep('one', true);
+    print('OK 1: at rest, with the password and with an error, 174 and 200 %, three orientations');
+
+    notifications.push(notify('org.gnome.Settings', 'Заряд', 'Осталось 20 %', false),
+        notify('org.gnome.Nautilus', 'Копирование', 'Файлы скопированы', true));
+    const player = fakePlayer();
+    await sleep(1000);
+    await display(2, 0);
+    await lock();
+    // The banner that was open at the lock counts as read, so after it.
+    unread();
+    notifications.forEach(source => source.notify('count'));
+    await sleep(600);
+    const card = () => styled('spacewar-player')[0];
+    const texts = a => under(a, l => l instanceof St.Label).map(l => l.text);
+    await until('player card', () => card());
+    note(texts(card()).join('|') === 'Settings|Музыка на паузе' || /\|(Музыка на паузе|Paused)$/.test(texts(card()).join('|')),
+        `player card: ${texts(card())}`);
+    note(!texts(Main.screenShield._dialog).includes('Secret song'), 'the track is named although details are hidden');
+    note(styled('unlock-dialog-notification-source').length === 4, `${styled('unlock-dialog-notification-source').length} cards`);
+    note(!texts(Main.screenShield._dialog).some(t => t.includes('Осталось')), 'hidden details are shown');
+    note(styled('unlock-dialog-notification-count-text').some(l => l.visible && l.text === '1'),
+        'no number on a card without details');
+    note(styled('spacewar-card-time').length === 2, `${styled('spacewar-card-time').length} times on two detailed cards`);
+    await shot('lock-three-rest-200-portrait', 1200);
+    await tap(styled('spacewar-play')[0]);
+    note(player.presses === 1 && player.status === 'Playing', `play: ${player.presses} presses`);
+    note(/(Музыка играет|Playing)$/.test(texts(card()).join('|')), `playing card: ${texts(card())}`);
+    note(Main.screenShield._dialog._activePage === Main.screenShield._dialog._clock, 'the play button opened the prompt');
+    await unlock();
+    await sweep('three', false);
+    player.stop();
+    await lock();
+    await sleep(1000);
+    note(!card() || !card().visible, 'a card without a player');
+    print('OK 2: three notifications and music, hidden details, play, the player leaves');
+
+    // A tap and a swipe open the prompt, «Отмена» goes back, the arrow is Enter.
+    const dialog = () => Main.screenShield._dialog;
+    await display(2, 0);
+    await sleep(800);
+    await tapAt(270, 250);
+    await until('tap opens the prompt', () => dialog()._activePage === dialog()._promptBox && dialog()._authPrompt);
+    let auth = held();
+    await sleep(1000 * PATIENCE);
+    await tap(styled('spacewar-cancel')[0]);
+    await until('cancel', () => dialog()._activePage === dialog()._clock && !dialog()._authPrompt);
+    await sleep(600);
+    resting('after Отмена');
+    note(!Main.keyboard.visible, 'the keyboard stays after Отмена');
+    note(!dialog().has_style_class_name('spacewar-compact'), 'the clock stays small after Отмена');
+    // Below the cards: a finger on the list scrolls it, as in GNOME.
+    touch.notify_touch_down(now(), 0, 270, 940);
+    for (let y = 900; y >= 200; y -= 40) {
+        await sleep(16);
+        touch.notify_touch_motion(now(), 0, 270, y);
+    }
+    touch.notify_touch_up(now(), 0);
+    await until('swipe opens the prompt', () => dialog()._activePage === dialog()._promptBox && dialog()._authPrompt);
+    auth = await password();
+    let activated = 0;
+    auth._entry.clutter_text.connect('activate', () => activated++);
+    auth._entry.text = 'abc';
+    await tap(styled('spacewar-go')[0]);
+    note(activated === 1, `the arrow activated the field ${activated} times`);
+    // Nobody answers the mock, so the spinner would turn until the unlock. GNOME 48
+    // itself can crash when its dialog goes with a turning spinner, also without us.
+    auth.stopSpinning();
+    await sleep(600);
+    print('OK 3: tap, swipe, «Отмена» and the arrow');
+
+    // Turning while typing keeps what is typed.
+    auth._entry.text = 'typed';
+    for (const [scale, rotation] of [[2, 1], [2, 0], [2, 3], [2, 0]]) {
+        await display(scale, rotation);
+        await sleep(600 * PATIENCE);
+        note(dialog()._authPrompt === auth && auth._entry.text === 'typed', `turned to ${rotation}: the field lost its text`);
+        if (!Main.keyboard.visible) {
+            Main.keyboard.open(Main.layoutManager.focusIndex);
+            await sleep(900 * PATIENCE);
+        }
+        typing(`turned to ${rotation}`);
+    }
+    await unlock();
+    note(!ext._lockScreen, 'the look of the lock screen outlives the dialog');
+    print('OK 4: rotation during input');
+
+    // 20 locks with the prompt. GNOME's dialog leaves a menu behind each time, with us too.
+    const size = () => `${[count(Main.panel), Main.layoutManager.uiGroup.get_children()
+        .filter(c => !c.style_class?.includes('popup-menu')).length, Main.layoutManager._trackedActors.length]}`;
+    let first;
+    for (let i = 0; i < 20; i++) {
+        await lock();
+        dialog()._showPrompt();
+        await sleep(500);
+        note(dialog().has_style_class_name('spacewar-lock'), `lock ${i + 1}: stock dialog`);
+        await unlock();
+        note(!dialog() && !ext._lockScreen, `lock ${i + 1}: the dialog stays`);
+        if (i === 1)
+            first = size();
+        else if (i > 1)
+            note(size() === first, `lock ${i + 1}: ${first} actors became ${size()}`);
+    }
+    Main.panel.statusArea.quickSettings.menu.open();
+    await sleep(800);
+    await lock();
+    note(!Main.panel.statusArea.quickSettings.menu.isOpen || Main.sessionMode.isLocked, 'locking with the menu open');
+    Main.panel.statusArea.quickSettings.menu.close();
+    await sleep(500);
+    resting('locked with the menu open');
+    await unlock();
+    print('OK 5: 20 locks and a lock with the menu open');
+
+    // Disabled on the locked screen the dialog is GNOME's again; a fault does the same.
+    const tree = a => [a.constructor.name, a.style_class, a.visible,
+        a instanceof St.Icon ? [] : a.get_children().map(tree)];
+    const shape = () => JSON.stringify([tree(dialog()), dialog()._clock.get_parent() === dialog()._stack,
+        dialog()._stack.get_parent().layout_manager.constructor.name]);
+    Main.extensionManager.disableExtension(UUID);
+    await sleep(800);
+    await lock();
+    const prompted = async () => {
+        dialog()._showPrompt();
+        await until('prompt', () => dialog()._authPrompt?._entry?.mapped);
+        held();
+        named();
+    };
+    await prompted();
+    await sleep(1500);
+    const stock = shape();
+    Main.extensionManager.enableExtension(UUID);
+    await until('extension', () => Main.extensionManager.lookup(UUID)?.stateObj?._lockScreen);
+    await sleep(1500);
+    note(shape() !== stock, 'enabled on the lock screen: nothing changed');
+    Main.extensionManager.disableExtension(UUID);
+    await sleep(1500);
+    note(shape() === stock, `disable() on the lock screen left\n${shape()}\ninstead of\n${stock}`);
+    Main.extensionManager.enableExtension(UUID);
+    await until('extension', () => Main.extensionManager.lookup(UUID)?.stateObj?._lockScreen);
+    const current = Main.extensionManager.lookup(UUID).stateObj;
+    const proto = Object.getPrototypeOf(current._lockScreen);
+    await unlock();
+    for (const method of ['_cards', '_player', 'allocate', '_decorate']) {
+        const usual = proto[method];
+        let thrown = 0;
+        proto[method] = () => {
+            thrown++;
+            throw new Error(`SPACEWAR_INJECTED ${method}`);
+        };
+        try {
+            await lock();
+            dialog()._showPrompt();
+            await sleep(1500);
+        } finally {
+            proto[method] = usual;
+        }
+        note(thrown > 0, `${method}: the fault was not reached`);
+        note(!current._lockScreen && !dialog().has_style_class_name('spacewar-lock') &&
+            dialog()._clock.get_parent() === dialog()._stack &&
+            dialog()._stack.get_parent().layout_manager.constructor.name.includes('UnlockDialog'),
+        `${method}: the dialog is not stock`);
+        note(dialog()._authPrompt?._entry?.mapped, `${method}: no password field`);
+        note(current._active && current._keys, `${method}: our keyboard is gone`);
+        await unlock();
+    }
+    await lock();
+    note(dialog().has_style_class_name('spacewar-lock'), 'the look did not come back after the faults');
+    await unlock();
+    print('OK 6: disable() and faults leave GNOME\'s dialog');
+    must(faults.length === 0, `${faults.length} faults`);
+}
+
 // An old copy in the home directory hides the packaged extension. The packaged
 // check must say so although the old code is running.
 async function oldCopy() {
@@ -2128,7 +2507,7 @@ export async function run() {
         return;
     }
     try {
-        await ({transitions, look, keyboard, oldCopy, seam, menu, dates, drag}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
+        await ({transitions, look, keyboard, oldCopy, seam, menu, dates, drag, lock: lockLook}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
         print('SPACEWAR_SHELL_FIT_OK');
     } catch (e) {
         print(`FAIL: ${e.message}\n${e.stack}`);
