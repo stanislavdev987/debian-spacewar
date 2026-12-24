@@ -1,6 +1,9 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: MIT
-"""Ровно одна попытка активации устойчиво обнаруженного USIM. Без PIN/сброса."""
+"""Довести USIM до ready: одна активация, при зависшем detected одна смена питания лотка.
+
+Без PIN и сброса модема.
+"""
 import os
 import re
 import socket
@@ -14,6 +17,11 @@ STATUS = '--uim-get-card-status'
 SLOTS = '--uim-get-slot-status'
 NO_ATR = 'error: no-atr-received (3)'
 GET_DDS, SWITCH_DDS = 0x004f, 0x004e
+LOCKED = ('pin1-or-upin-pin-required', 'puk1-or-upin-puk-required', 'pin1-blocked')
+PIN_LOCKED = ('enabled-not-verified', 'blocked', 'permanently-blocked')
+STUCK = 10          # секунд в detected до перезапуска питания лотка
+POWER_PAUSE = 8     # лоток обесточен
+READY_WAIT = 30     # ожидание ready после включения
 
 
 def primary(text):
@@ -36,6 +44,35 @@ def single_card(text):
         return None
     if sorted(state for _, state, _ in rows) == ['absent','present']:
         return next(n for _, state, n in rows if state == 'present')
+
+
+def app_state(text):
+    """Состояние приложения, на которое назначена Primary GW."""
+    m = re.search(r"(?m)^[ \t]*Primary GW:[ \t]+slot '([12])', application '(\d+)'", text)
+    if not m:
+        return None
+    section = re.search(r'(?ms)^Slot \['+m[1]+r'\]:(.*?)(?=^Slot \[|\Z)', text)
+    if not section:
+        return None
+    parts = re.split(r'Application \[(\d+)\]:', section[1])
+    app = dict(zip(parts[1::2], parts[2::2])).get(m[2], '')
+    state = re.search(r"(?m)^\s*Application state:\s+'([^']+)'", app)
+    return state[1] if state else None
+
+
+def detected(text, preferred='auto'):
+    """Лотки, где USIM застряла в detected и не ждёт PIN или PUK."""
+    found = set()
+    for no, section in re.findall(r'(?ms)^Slot \[([12])\]:(.*?)(?=^Slot \[|\Z)', text):
+        if preferred not in ('auto', no):
+            continue
+        pins = re.findall(r"(?:PIN1|UPIN) state:\s+'([^']+)'", section)
+        apps = [app for app in re.split(r'Application \[\d+\]:', section)[1:]
+                if re.search(r"Application type:\s+'usim \(2\)'", app)]
+        if (len(apps) == 1 and not set(pins) & set(PIN_LOCKED) and
+                re.search(r"(?m)^\s*Application state:\s+'detected'", apps[0])):
+            found.add(no)
+    return found
 
 
 def choose(text, preferred='auto', physical=''):
@@ -104,16 +141,17 @@ def dsd(port, msg):
 
 def align_data(slot, request=call, query=dsd):
     status = request(STATUS, 2) or ''
-    if (slot not in ('auto','2') or primary(status) != '2' or
+    tray = primary(status)
+    if (tray not in ('1','2') or slot not in ('auto',tray) or
             re.findall(r'(?m)^[ \t]*Secondary GW:[ \t]*(.*)$',status) != ["session doesn't exist"] or
-            single_card(request(SLOTS, 2) or '') != '2'):
+            single_card(request(SLOTS, 2) or '') != tray):
         return
     rows = subprocess.check_output(['/usr/bin/qrtr-lookup'], text=True, timeout=2).splitlines()
     port, = [int(r[4]) for line in rows if len(r:=line.split())>=5 and r[:4]==['42','1','0','0']]
     if not 0 < port < 65536 or query(port,GET_DDS) != 2:
         return
     # Do not change DDS on a hot swap, dual SIM or uncertain UIM status.
-    if request(STATUS,2) != status or single_card(request(SLOTS,2) or '') != '2':
+    if request(STATUS,2) != status or single_card(request(SLOTS,2) or '') != tray:
         return
     query(port,SWITCH_DDS)
     time.sleep(2)
@@ -122,35 +160,87 @@ def align_data(slot, request=call, query=dsd):
     print('Данные привязаны к единственной USIM в Primary GW.')
 
 
-def select(slot, request=call, clock=time.monotonic, wait=time.sleep):
+def manager_stopped():
+    """Пока ModemManager работает, питание SIM не трогаем: у него может идти звонок."""
+    try:
+        return subprocess.run(['/usr/bin/systemctl','is-active','--quiet','ModemManager.service'],
+                              timeout=5).returncode != 0
+    except (OSError,subprocess.TimeoutExpired):
+        return False
+
+
+def power_cycle(slot, request, wait):
+    print('USIM: detected дольше', STUCK, 'с, перезапуск питания лотка', slot, flush=True)
+    try:
+        request('--uim-sim-power-off='+slot, 5)
+        wait(POWER_PAUSE)
+    finally:
+        # Включить обязательно: иначе лоток останется обесточенным.
+        for _ in range(3):
+            if request('--uim-sim-power-on='+slot, 5) is not None:
+                break
+            wait(2)
+
+
+def select(slot, request=call, clock=time.monotonic, wait=time.sleep, idle=manager_stopped):
     # Reserve time for the separate DDS check before ModemManager starts.
     deadline = clock() + 38
-    previous = None
+    previous = since = None
     valid = 0
+    activated = cycled = False
+    stuck = set()
+    not_before = 0  # после подачи питания даём модему самому назначить Primary GW
     while clock() + 3 <= deadline:
         status = request(STATUS, 3)
-        if status and primary(status):
+        current = status and primary(status)
+        if not current:
+            previous = since = None
+        else:
             valid += 1
-            if primary(status) != 'absent':
-                return 'Сессия уже существует. Без изменений.'
-            selected = choose(status,slot)
-            if not selected and slot == 'auto' and NO_ATR in status and clock() + 3 <= deadline:
-                selected = choose(status, slot, request(SLOTS, 3) or '')
-            if selected and selected == previous and clock() + 9 <= deadline:
+            if current != 'absent':
+                state = app_state(status)
+                if state == 'ready':
+                    return 'USIM: ready в слоте '+current
+                if state in LOCKED:
+                    return 'SIM ждёт PIN или PUK. Без изменений.'
+            now_stuck = detected(status, slot)
+            if now_stuck != stuck or not now_stuck:
+                stuck, since = now_stuck, clock() if now_stuck else None
+            if stuck and not cycled and clock() - since >= STUCK:
+                card = single_card(request(SLOTS, 3) or '')
+                if card in stuck and idle():
+                    power_cycle(card, request, wait)
+                    # Новый сеанс карты: модем обычно сам назначает Primary GW.
+                    cycled, activated, previous = True, False, None
+                    not_before = clock() + 5
+                    deadline = clock() + READY_WAIT
+                    continue
+                if card is None and len(stuck) > 1:
+                    return 'Две SIM в detected. Без изменений.'
+            selected = None
+            if current == 'absent' and not activated:
+                selected = choose(status,slot)
+                if not selected and slot == 'auto' and NO_ATR in status and clock() + 3 <= deadline:
+                    selected = choose(status, slot, request(SLOTS, 3) or '')
+                if not selected and valid >= 6 and not stuck and not cycled:
+                    return 'Нет однозначного выбора SIM. Без изменений.'
+            if selected and selected == previous and clock() >= not_before and clock() + 9 <= deadline:
                 no,aid = selected
                 change = '--uim-change-provisioning-session=activate=yes,session-type=primary-gw-provisioning,slot='+no+',aid='+aid
                 # Даже после таймаута модем мог принять команду. Никогда не повторять.
+                activated = True
                 request(change,5)
-                current = request(STATUS,3)
-                if current and primary(current) == no:
-                    return 'USIM: подтверждена сессия в слоте '+no
-                raise RuntimeError('Состояние USIM не подтверждено; активация не повторялась.')
-            if not selected and valid >= 6:
-                return 'Нет однозначного выбора SIM. Без изменений.'
+                after = request(STATUS,3)
+                if not after or (primary(after) != no and not detected(after, slot)):
+                    raise RuntimeError('Состояние USIM не подтверждено; активация не повторялась.')
+                previous = None
+                continue
             previous = selected
-        else:
-            previous = None
         wait(1)
+    if cycled:
+        raise RuntimeError('USIM не стала ready после перезапуска питания лотка.')
+    if valid:
+        raise RuntimeError('USIM не стала ready. Без повторных попыток.')
     raise RuntimeError('Нет устойчивого ответа UIM. Проверьте QMI, локальный комплект firmware и rmtfs.')
 
 

@@ -15,6 +15,54 @@ CARD="""Slot [{n}]:
   Personalization state: 'ready'
 """
 EMPTY="Primary GW:   session doesn't exist\n"
+def held(tray, state='ready'):
+    """Primary GW на лотке tray, приложение в состоянии state."""
+    return (f"Primary GW:   slot '{tray}', application '1'\n"
+            "Secondary GW: session doesn't exist\n" +
+            CARD.format(n=tray).replace("Application state: 'ready'", f"Application state: '{state}'"))
+
+class Modem:
+    """Имитация qmicli: одна карта или две, detected до смены питания лотка."""
+    def __init__(self, tray=2, state='detected', revived='ready', assigns=True, two=False, extra=''):
+        self.tray, self.state, self.revived = tray, state, revived
+        self.assigns, self.two, self.extra = assigns, two, extra
+        self.primary = True
+        self.sec = 0
+        self.log = []
+        self.fail = {}
+    def clock(self):
+        return self.sec
+    def wait(self, t):
+        self.sec += t
+    def slots(self):
+        return ''.join(f'  Physical slot {n}:\n     Card status: {"present" if self.two or n==self.tray else "absent"}\n'
+                       f'     Slot status: active\n    Logical slot: {n}\n' for n in (1,2))
+    def status(self):
+        text = held(self.tray, self.state) + self.extra
+        if not self.primary:
+            text = text.replace(f"slot '{self.tray}', application '1'", "session doesn't exist", 1)
+            text = text.replace("Primary GW:   session doesn't exist", "Primary GW:   session doesn't exist", 1)
+        return text
+    def __call__(self, op, timeout):
+        if op == UIM['STATUS']:
+            return self.status()
+        if op == UIM['SLOTS']:
+            return self.slots()
+        self.log.append((self.sec, op))
+        if self.fail.get(op.split('=')[0]):
+            self.fail[op.split('=')[0]] -= 1
+            return None
+        if 'power-off' in op:
+            self.state = 'unknown'
+        elif 'power-on' in op:
+            self.state, self.primary = self.revived, self.assigns
+        elif 'activate=yes' in op:
+            self.primary = True
+        return ''
+    def select(self, slot='auto', idle=lambda: True):
+        return UIM['select'](slot, self, self.clock, self.wait, idle)
+    def ops(self):
+        return [op.split(',')[0] for _, op in self.log]
 
 class Hardware(unittest.TestCase):
     def test_select(self):
@@ -123,21 +171,21 @@ class Runtime(unittest.TestCase):
         slots=''.join(f'  Physical slot {n}:\n     Card status: {state}\n'
                       f'     Slot status: active\n    Logical slot: {n}\n'
                       for n,state in [(1,'absent'),(2,'present')])
-        ok="\tPrimary GW:   slot '2', application '1'\n"
+        ok=held(2)
         self.assertIsNone(CHOOSE(c))
-        self.assertEqual(len(self.qmi([c,slots,c,slots,None,ok])),1)
+        self.assertEqual(len(self.qmi([c,slots,c,slots,None,ok,ok])),1)
         for bad in (None,slots*2,slots.replace('absent','present'),slots.replace('active','inactive'),
                     slots.replace('Logical slot: 2','Logical slot: 1'),slots.replace('present','absent')):
             self.assertEqual(self.qmi([c,slots,c,bad]*3),[])
         self.assertIsNone(CHOOSE(c.replace('no-atr-received','power-down'),physical=slots))
     def test_confirm_usim(self):
         c=EMPTY+CARD.format(n=2)
-        ok="\tPrimary GW:   slot '2', application '1'\n"
-        changes=self.qmi([c,c,None,ok])
+        ok=held(2)
+        changes=self.qmi([c,c,None,ok,ok])
         self.assertEqual(len(changes),1)
         self.assertTrue(changes[0].endswith('slot=2,aid=A0000000871002'))
         self.assertEqual(self.qmi([ok]),[])
-    def test_dds_only_for_single_primary_in_second_tray(self):
+    def test_dds_only_for_single_primary(self):
         from unittest.mock import Mock, patch
         status="Primary GW: slot '2', application '1'\nSecondary GW: session doesn't exist\n"
         slots=''.join(f'  Physical slot {n}:\n     Card status: {state}\n'
@@ -154,6 +202,16 @@ class Runtime(unittest.TestCase):
                 query=Mock(side_effect=dds)
                 UIM['align_data']('auto',Mock(side_effect=readings),query)
                 self.assertEqual([args.args for args in query.call_args_list],[(75,m) for m in commands])
+            # Карта в первом лотке: данные тоже на подписку Primary GW.
+            first="Primary GW: slot '1', application '1'\nSecondary GW: session doesn't exist\n"
+            tray1=slots.replace('absent','x').replace('present','absent').replace('x','present')
+            for preferred,expected in [('auto',[get,change,get]),('1',[get,change,get]),('2',[])]:
+                query=Mock(side_effect=[2,None,1])
+                UIM['align_data'](preferred,Mock(side_effect=[first,tray1]*2),query)
+                self.assertEqual([args.args[1] for args in query.call_args_list],expected)
+            query=Mock()
+            UIM['align_data']('auto',Mock(side_effect=[first,slots]),query)
+            query.assert_not_called()                  # Primary GW не на том лотке, где карта
             query=Mock(side_effect=[2,None,2])
             with self.assertRaises(RuntimeError):
                 UIM['align_data']('auto',Mock(side_effect=[status,slots]*2),query)
@@ -243,7 +301,8 @@ class Runtime(unittest.TestCase):
             return self.qmi_text[op]
         def action():
             self.attempts+=1
-        return SWAP['Watch'](UIM,lambda:self.modem,kw.pop('action',action),request=request,**kw)
+        state=lambda: self.modem if len(self.modem)==3 else (*self.modem,False)
+        return SWAP['Watch'](UIM,state,kw.pop('action',action),request=request,**kw)
     @staticmethod
     def slots(*states):
         return ''.join(f'  Physical slot {n}:\n     Card status: {s}\n'
@@ -320,35 +379,43 @@ class Runtime(unittest.TestCase):
     def test_hotswap_snapshot(self):
         from unittest.mock import Mock
         value=lambda v: None if v is None else Mock(unpack=lambda:v)
-        def manager(modems,calls):
+        def manager(modems):
             objects=[]
             for props in modems:
                 iface=Mock(get_cached_property=lambda k,p=props: value(p.get(k)))
                 objects.append(Mock(get_interface=lambda _,i=iface:i))
-            return Mock(get_objects=lambda:objects,
-                        get_interface=lambda path,_: Mock(get_cached_property=lambda k: value(calls[path])))
+            # Как в настоящем ObjectManager: объектов звонков в нём нет.
+            return Mock(get_objects=lambda:objects,get_interface=lambda *_: None)
         own={'Plugin':'qcom-soc','State':-1}
         usb={'Plugin':'other','State':8,'Calls':['c']}
-        snap=SWAP['snapshot']
-        self.assertEqual(snap(manager([own],{})),(-1,False))
-        self.assertEqual(snap(manager([],{})),(None,False))
-        self.assertEqual(snap(manager([own,own],{})),(None,False))
+        snap=lambda modems,calls={}: SWAP['snapshot'](manager(modems),calls.get)
+        self.assertEqual(snap([own]),(-1,False,False))
+        self.assertEqual(snap([dict(own,StateFailedReason=2)]),(-1,False,True))
+        self.assertEqual(snap([dict(own,StateFailedReason=3)]),(-1,False,False))
+        self.assertEqual(snap([]),(None,False,False))
+        self.assertEqual(snap([own,own]),(None,False,False))
         for state in (None,0,1,2,3,4,5,6):
-            self.assertEqual(snap(manager([own,usb],{'c':state})),(-1,True))
-        self.assertEqual(snap(manager([own,usb],{'c':7})),(-1,False))
+            self.assertEqual(snap([own,usb],{'c':state}),(-1,True,False))
+        # Завершённый звонок остаётся в списке ModemManager и не должен мешать.
+        self.assertEqual(snap([own,usb],{'c':7}),(-1,False,False))
     def test_hotswap_recover(self):
         sequence=[['stop','ModemManager.service'],['restart','spacewar-uim.service'],
                   ['--job-mode=ignore-requirements','start','ModemManager.service']]
         for broken in (None,'stop','restart'):
             calls=[]
+            pauses=[]
             def run(cmd,check):
                 calls.append(cmd[1:])
                 if cmd[1]==broken:
                     raise subprocess.CalledProcessError(1,cmd)
-            w=self.hotswap(action=lambda: SWAP['recover'](run)); self.polls(w,1)
+            def pause(t):
+                pauses.append((t,len(calls)))
+            w=self.hotswap(action=lambda: SWAP['recover'](run,pause)); self.polls(w,1)
             self.modem=(-1,False); self.polls(w,50)
             # При любом сбое ModemManager запускается обратно, второй попытки нет.
             self.assertEqual(calls,[c for c in sequence if broken!='stop' or c[0]!='restart'])
+            # qmicli запускается только после паузы за остановкой ModemManager.
+            self.assertEqual(pauses,[] if broken=='stop' else [(SWAP['SETTLE'],1)])
     def test_hotswap_fake_qmicli(self):
         self.write('qmicli','#!/bin/sh\nfor op; do :; done\ncat "$(dirname "$0")/$op"\n').chmod(0o755)
         self.write(UIM['STATUS'],EMPTY+CARD.format(n=2))
@@ -358,6 +425,120 @@ class Runtime(unittest.TestCase):
         self.modem=(-1,False)
         with patch.dict(UIM['call'].__globals__,QMI=(str(self.r/'qmicli'),'--silent','-p')):
             self.assertEqual(self.polls(w,3),1)
+    def test_session_is_not_enough(self):
+        # Сессия есть, но карта ещё не ready: ждать, питание не трогать.
+        m=Modem()
+        def wait(t):
+            m.sec+=t
+            if m.sec>=6:
+                m.state='ready'
+        m.wait=wait
+        self.assertEqual(m.select(),'USIM: ready в слоте 2')
+        self.assertEqual((m.sec,m.log),(6,[]))
+    def test_power_cycle_each_tray(self):
+        for tray in (1,2):
+            with self.subTest(tray=tray):
+                m=Modem(tray)
+                self.assertEqual(m.select(),f'USIM: ready в слоте {tray}')
+                self.assertEqual(m.ops(),[f'--uim-sim-power-off={tray}',f'--uim-sim-power-on={tray}'])
+                self.assertEqual([t for t,_ in m.log],[10,18])   # 10 с в detected, 8 с без питания
+    def test_power_cycle_only_once(self):
+        m=Modem(revived='detected')
+        with self.assertRaisesRegex(RuntimeError,'после перезапуска'):
+            m.select()
+        self.assertEqual(m.ops(),['--uim-sim-power-off=2','--uim-sim-power-on=2'])
+        self.assertLessEqual(m.sec,18+UIM['READY_WAIT'])
+    def test_power_cycle_without_own_session(self):
+        # Модем не назначил Primary GW сам: одна активация, не раньше чем через 5 с.
+        m=Modem(assigns=False)
+        self.assertEqual(m.select(),'USIM: ready в слоте 2')
+        self.assertEqual(m.ops()[2:],['--uim-change-provisioning-session=activate=yes'])
+        self.assertGreaterEqual(m.log[2][0]-m.log[1][0],5)
+    def test_power_cycle_without_session_before(self):
+        m=Modem()
+        m.primary=False
+        self.assertEqual(m.select(),'USIM: ready в слоте 2')
+        self.assertEqual(m.ops(),['--uim-change-provisioning-session=activate=yes',
+                                  '--uim-sim-power-off=2','--uim-sim-power-on=2'])
+    def test_power_cycle_forbidden(self):
+        for state in UIM['LOCKED']:
+            with self.subTest(state=state):
+                m=Modem(state=state)
+                self.assertIn('PIN',m.select())
+                self.assertEqual(m.log,[])
+        for name,m,idle in [('PIN1 blocked',Modem(extra="  PIN1 state: 'blocked'\n"),True),
+                            ('PIN1 не введён',Modem(extra="  PIN1 state: 'enabled-not-verified'\n"),True),
+                            ('две карты',Modem(two=True),True),
+                            ('ModemManager работает',Modem(),False),
+                            ('illegal',Modem(state='illegal'),True)]:
+            with self.subTest(name):
+                try:
+                    m.select(idle=lambda i=idle: i)
+                except RuntimeError:
+                    pass
+                self.assertEqual(m.log,[])
+                self.assertLessEqual(m.sec,38)
+        m=Modem(tray=2)
+        with self.assertRaises(RuntimeError):
+            m.select('1')                                  # выбран другой лоток
+        self.assertEqual(m.log,[])
+    def test_power_on_is_never_skipped(self):
+        m=Modem()
+        m.fail={'--uim-sim-power-off':1,'--uim-sim-power-on':2}
+        self.assertEqual(m.select(),'USIM: ready в слоте 2')
+        self.assertEqual(m.ops(),['--uim-sim-power-off=2']+['--uim-sim-power-on=2']*3)
+        m=Modem()
+        def wait(t):
+            if t==UIM['POWER_PAUSE']:
+                raise KeyboardInterrupt
+            m.sec+=t
+        m.wait=wait
+        with self.assertRaises(KeyboardInterrupt):
+            m.select()
+        self.assertEqual(m.ops()[-1],'--uim-sim-power-on=2')
+    def test_manager_stopped(self):
+        from unittest.mock import patch
+        for code,stopped in [(0,False),(3,True)]:
+            with patch('subprocess.run',return_value=subprocess.CompletedProcess([],code)):
+                self.assertEqual(UIM['manager_stopped'](),stopped)
+        with patch('subprocess.run',side_effect=OSError):
+            self.assertFalse(UIM['manager_stopped']())
+    def test_unit_waits_long_enough(self):
+        unit=(HERE/'files/usr/lib/systemd/system/spacewar-uim.service').read_text()
+        limit=int(re.search(r'^TimeoutStartSec=(\d+)$',unit,re.M)[1])
+        # Худший случай: detected, отказы включения, карта так и не ready, затем DDS.
+        m=Modem(revived='detected')
+        m.fail={'--uim-sim-power-on':3}
+        with self.assertRaises(RuntimeError):
+            m.select()
+        self.assertGreater(limit,m.sec+3*5+5+18)
+    def test_hotswap_sim_missing_after_boot(self):
+        for status in (held(2,'detected'),
+                       held(2,'detected').replace("slot '2', application '1'","session doesn't exist")):
+            w=self.hotswap(); self.qmi_text[UIM['STATUS']]=status
+            self.modem=(-1,False,True)
+            self.assertEqual(self.polls(w,1),0)          # detected должен продержаться
+            self.assertEqual(self.polls(w,1),1)
+            self.assertEqual(self.polls(w,200),1)
+    def test_hotswap_sim_missing_leaves_alone(self):
+        one=self.slots('absent','present')
+        for name,status,slots,modem,kw in [
+                ('причина другая',held(2,'detected'),one,(-1,False,False),{}),
+                ('карта ready',held(2),one,(-1,False,True),{}),
+                ('pin',held(2,'pin1-or-upin-pin-required'),one,(-1,False,True),{}),
+                ('две карты',held(2,'detected'),self.slots('present','present'),(-1,False,True),{}),
+                ('звонок',held(2,'detected'),one,(-1,True,True),{}),
+                ('другой лоток выбран',held(2,'detected'),one,(-1,False,True),{'slot':'1'})]:
+            with self.subTest(name):
+                w=self.hotswap(**kw)
+                self.qmi_text.update({UIM['STATUS']:status,UIM['SLOTS']:slots})
+                self.modem=modem
+                self.assertEqual(self.polls(w,20),0)
+    def test_hotswap_swapped_card_detected(self):
+        w=self.hotswap(); self.polls(w,1)
+        self.qmi_text[UIM['STATUS']]=held(2,'detected')
+        self.modem=(-1,False)
+        self.assertEqual(self.polls(w,2),1)
     def test_audio_unsafe(self):
         probe,c=self.platform()
         for path,value in [(c/'driver','busy'),(c/'driver_override','other'),
