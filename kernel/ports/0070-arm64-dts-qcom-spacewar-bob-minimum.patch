@@ -1,0 +1,25 @@
+Subject: [PATCH] arm64: dts: qcom: sm7325-nothing-spacewar: raise the BOB minimum
+
+The DT minimum of BOB is 3.008 V. No consumer asks for a voltage, so Linux
+asks for the lower limit, which the mainline BOB table (3.000 V + n * 32 mV)
+rounds up to 3.032 V. L2B (USB2 PHY, 3.072 V) is supplied by BOB.
+
+NothingOSS (devicetree f585316) has the same 3.008 V minimum, but starts BOB
+at 3.296 V (qcom,init-voltage). Use that value as the lower limit. 3.296 V is
+not in the mainline table, so Linux will ask for 3.320 V, 24 mV above the
+vendor start value. The upper limit and the mode stay the same.
+
+It is NOT shown that the old value causes any fault. The real BOB voltage is
+not visible from Linux. Not tested on a phone.
+---
+--- a/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
++++ b/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
+@@ -864,7 +864,7 @@
+ 		vdd_mic_bias:
+ 		vreg_bob: bob {
+ 			regulator-name = "vreg_bob";
+-			regulator-min-microvolt = <3008000>;
++			regulator-min-microvolt = <3296000>;
+ 			regulator-max-microvolt = <3960000>;
+ 			regulator-initial-mode = <RPMH_REGULATOR_MODE_AUTO>;
+ 		};
