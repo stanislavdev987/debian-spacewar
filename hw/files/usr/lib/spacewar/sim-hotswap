@@ -1,6 +1,9 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: MIT
-"""Одна попытка вернуть модем после замены SIM на ходу. Без PIN, сброса модема и циклов."""
+"""Одна попытка вернуть модем после замены SIM на ходу или sim-missing после загрузки.
+
+Без PIN, сброса модема и циклов.
+"""
 import os
 from pathlib import Path
 import re
@@ -12,32 +15,38 @@ import time
 MM = 'org.freedesktop.ModemManager1'
 FAILED, DISABLED = -1, 3     # MMModemState
 TERMINATED = 7               # MMCallState
+SIM_MISSING = 2              # MMModemStateFailedReason
+SETTLE = 5                   # qmi-proxy должен отпустить модем после ModemManager
 POLL = 15                    # секунд между чтениями QMI, только пока модем в failed
 STABLE = 600                 # после попытки модем должен столько проработать
 
 
-def snapshot(manager):
-    """Состояние единственного встроенного модема и признак любого звонка."""
+def snapshot(manager, call_state):
+    """Состояние единственного встроенного модема, признак звонка и sim-missing."""
     def prop(iface, name):
         value = iface and iface.get_cached_property(name)
         return value.unpack() if value is not None else None
 
-    states, busy = [], False
+    states, busy, missing = [], False, False
     for obj in manager.get_objects():
         modem = obj.get_interface(MM+'.Modem')
         if prop(modem, 'Plugin') == 'qcom-soc':
             states.append(prop(modem, 'State'))
+            missing = prop(modem, 'StateFailedReason') == SIM_MISSING
         # Перезапуск ModemManager оборвёт звонок и на внешнем модеме.
         for path in prop(obj.get_interface(MM+'.Modem.Voice'), 'Calls') or ():
-            busy |= prop(manager.get_interface(path, MM+'.Call'), 'State') != TERMINATED
-    return (states[0] if len(states) == 1 else None), busy
+            busy |= call_state(path) != TERMINATED
+    if len(states) != 1:
+        return None, busy, False
+    return states[0], busy, missing
 
 
-def recover(run=subprocess.run):
+def recover(run=subprocess.run, wait=time.sleep):
     """stop ModemManager, restart spacewar-uim, start ModemManager."""
     systemctl = lambda *args: run(['/usr/bin/systemctl', *args], check=True)
     try:
         systemctl('stop', 'ModemManager.service')
+        wait(SETTLE)        # иначе первый qmicli получает endpoint hangup
         systemctl('restart', 'spacewar-uim.service')
     finally:
         # Обычный start через Wants= запустил бы spacewar-uim второй раз.
@@ -45,18 +54,24 @@ def recover(run=subprocess.run):
 
 
 class Watch:
-    """Попытка разрешена после исправной работы или пустых лотков и гасит разрешение."""
+    """Попытка разрешена после исправной работы или пустых лотков и гасит разрешение.
+
+    Сверх того одна попытка, если после загрузки sim-missing, а USIM в detected.
+    """
     def __init__(self, uim, state, action=recover, slot='auto', request=None):
         self.uim, self.state, self.action, self.slot = uim, state, action, slot
         self.request = request or uim['call']
-        self.armed = False
+        self.armed = self.failed = self.missing = False
+        self.boot = True
         self.hold = 0
         self.since = self.previous = None
 
     def observe(self, now):
         """Учесть состояние модема. True, если нужен опрос SIM."""
-        state, busy = self.state()
+        state, busy, self.missing = self.state()
+        self.failed = state == FAILED
         if state is not None and state >= DISABLED:
+            self.boot = False
             if self.since is None:
                 self.since = now
         elif self.since is not None:
@@ -74,15 +89,22 @@ class Watch:
             self.armed, self.previous = True, None
             return
         card = self.uim['single_card'](slots)      # None при двух SIM
-        found = self.armed and card and self.uim['choose'](
-            self.request(self.uim['STATUS'], 3) or '', self.slot, slots)
+        found = stuck = None
+        if card and (self.armed or self.boot and self.missing):
+            status = self.request(self.uim['STATUS'], 3) or ''
+            stuck = card in self.uim['detected'](status, self.slot)
+            if stuck:
+                found = (card, 'detected')
+            elif self.armed:
+                found = self.uim['choose'](status, self.slot, slots)
         if not found or found[0] != card or found != self.previous:
             self.previous = found or None
             return
         if not self.observe(now):                   # звонок мог начаться во время опроса
             return
-        self.armed, self.hold, self.previous = False, STABLE, None
-        print('Замена SIM: слот', card, 'без Primary GW. Одна попытка восстановления.', flush=True)
+        self.armed, self.boot, self.hold, self.previous = False, False, STABLE, None
+        print('SIM: слот', card, 'в detected.' if stuck else 'без Primary GW.',
+              'Одна попытка восстановления.', flush=True)
         try:
             self.action()
         except (OSError, subprocess.SubprocessError) as error:
@@ -100,20 +122,35 @@ def main():
     manager = Gio.DBusObjectManagerClient.new_for_bus_sync(
         Gio.BusType.SYSTEM, Gio.DBusObjectManagerClientFlags.DO_NOT_AUTO_START,
         MM, '/org/freedesktop/ModemManager1', None, None, None)
-    watch = Watch(runpy.run_path(str(Path(__file__).with_name('uim'))), lambda: snapshot(manager), slot=slot)
+
+    def call_state(path):
+        # Звонки не входят в ObjectManager ModemManager: читаем объект отдельно.
+        try:
+            proxy = Gio.DBusProxy.new_for_bus_sync(
+                Gio.BusType.SYSTEM, Gio.DBusProxyFlags.DO_NOT_AUTO_START, None,
+                MM, path, MM+'.Call', None)
+        except GLib.Error:
+            return None
+        value = proxy.get_cached_property('State')
+        return None if value is None else value.unpack()
+
+    watch = Watch(runpy.run_path(str(Path(__file__).with_name('uim'))),
+                  lambda: snapshot(manager, call_state), slot=slot)
     timer = 0
 
     def tick():
         nonlocal timer
         watch.poll(time.monotonic())
-        if watch.observe(time.monotonic()):
+        watch.observe(time.monotonic())
+        if watch.failed:            # звонок на внешнем модеме кончается без сигнала
             return True
         timer = 0
         return False
 
     def update(*_):
         nonlocal timer
-        if watch.observe(time.monotonic()) and not timer:
+        watch.observe(time.monotonic())
+        if watch.failed and not timer:
             timer = GLib.timeout_add_seconds(POLL, tick)
 
     for signal in ('object-added', 'object-removed', 'interface-added', 'interface-removed',

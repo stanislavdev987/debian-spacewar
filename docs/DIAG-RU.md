@@ -144,6 +144,22 @@
   grep -H . /sys/fs/ext4/*/errors_count /sys/fs/ext4/*/first_error_errcode /sys/fs/ext4/*/first_error_func
   ```
 
+## SIM после загрузки в detected, ModemManager пишет sim-missing
+
+- **Симптом:** SIM во 2-м лотке, 1-й пустой. После загрузки Primary GW есть, но `Application state: 'detected'`, ModemManager пишет `sim-missing`. В 1-м лотке карта встала без вмешательства.
+- **Замер** (A063, со слов владельца): повторное открытие сессии не помогает. Помогает `--uim-sim-power-off=2`, пауза 8 с, `--uim-sim-power-on=2`: карта `ready`, Primary GW модем назначил сам, дальше LTE и данные.
+- **Причина:** карта остаётся в `detected`, пока с лотка не сняли и снова не подали питание. SIM ожила не из-за патча 0069. Почему карта застревает во 2-м лотке, **не выяснено**.
+- **Не объяснено:** уровень сигнала вырос с 38–47 % до 91–100 % в обоих лотках.
+- **Изменение:** `spacewar-uim` считает успехом `ready`, а не наличие сессии. Если карта одна и 10 с стоит в `detected`, он один раз перезапускает питание её лотка и ждёт `ready` до 30 с. Не делает этого при PIN, PUK, двух картах и работающем ModemManager. `spacewar-sim-hotswap` один раз делает то же после загрузки при `sim-missing`. Данные привязываются к Primary GW для любого лотка. Тесты в `hw/test-hardware.py`, на имитации.
+- **Статус:** на телефоне не проверено. После обновления и перезагрузки:
+
+  ```bash
+  journalctl -b -u spacewar-uim -u spacewar-sim-hotswap --no-pager
+  sudo qmicli -p -d qrtr://0 --uim-get-card-status | grep -E 'Primary GW|Application state'
+  mmcli -m any | grep -Ei 'state|fail'
+  systemd-analyze critical-chain graphical.target
+  ```
+
 ## Панель прыгает на 189 px
 
 - **Симптом:** после обновления с [PR #17](https://github.com/stanislavdev987/debian-spacewar/pull/17) панель прыгает по-прежнему.
