@@ -11,6 +11,7 @@ import Shell from 'gi://Shell';
 import St from 'gi://St';
 import {Extension, InjectionManager} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as SystemActions from 'resource:///org/gnome/shell/misc/systemActions.js';
+import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
@@ -91,6 +92,7 @@ export default class SpacewarTouch extends Extension {
                 else
                     original.call(this, box);
             });
+        this._guardDrag();
         const {_leftBox: left, _rightBox: right} = Main.panel;
         this._watchSession(Main.layoutManager, 'monitors-changed', () => this._updatePanel());
         this._watchSession(Main.panel, 'notify::text-direction', () => this._arrange());
@@ -105,6 +107,22 @@ export default class SpacewarTouch extends Extension {
         this._syncOverview(Main.overview.visible);
         this._syncMode();
         this._updatePanel();
+    }
+
+    // GNOME 48: a long press starts its drag later. When the window preview is gone by
+    // then, startDrag() takes the input grab, throws and never gives the grab back.
+    _guardDrag() {
+        const probe = new Clutter.Actor();
+        const draggable = DND.makeDraggable(probe, {manualMode: true});
+        probe.destroy();
+        // Another Shell may have changed these, then nothing is replaced.
+        if (typeof draggable.startDrag !== 'function' || draggable._actorDestroyed !== true)
+            return;
+        this._injections.overrideMethod(Object.getPrototypeOf(draggable), 'startDrag',
+            original => function (...args) {
+                if (!this._actorDestroyed)
+                    original.apply(this, args);
+            });
     }
 
     // Themes make the panel transparent in the overview. Keep its usual background.
