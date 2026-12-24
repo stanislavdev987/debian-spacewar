@@ -10,6 +10,7 @@ trap 'rm -rf -- "$tmp"' EXIT
 for script in apply configure build.sh assemble check-config package.sh test.sh; do bash -n "$p/$script"; done
 python3 "$p/verify.py" "$o"
 python3 "$p/check-signatures.py" "$o"
+python3 -B "$p/../tests/test-ufs-supplies.py" "$o/spacewar.dtb"
 for opt in SCSI_UFS_QCOM TOUCHSCREEN_FTS ZRAM_BACKEND_LZ4 ARM_QCOM_CPUFREQ_HW RMNET USB_DWC3_QCOM USER_NS DRM_PANEL_VISIONOX_RM692E5; do
     sed "/^CONFIG_$opt=/d" "$o/kernel.config" > "$tmp/missing"
     if bash "$p/check-config" "$tmp/missing" 2>/dev/null; then echo "Пропущено: $opt"; exit 1; fi
