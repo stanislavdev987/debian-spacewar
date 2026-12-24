@@ -55,17 +55,20 @@ export class LockScreen {
         this._children = {};
         this._idle = 0;
         this._compact = false;
-        const {_clock: clock, _stack: stack, _notificationsBox: notifications, _menuButtons: menuButtons,
+        const {_clock: clock, _stack: stack, _notificationsBox: notifications,
             _promptBox: prompt, _adjustment: adjustment} = dialog;
+        // The buttons of the corner: Ubuntu keeps them in a box, GNOME and Debian have the
+        // one button that switches users.
+        const corner = dialog._menuButtons ?? dialog._otherUserButton;
         const main = stack?.get_parent();
         if (!main || !clock?._time || !clock._date || !clock._hint || !prompt || !adjustment ||
-            !notifications?._notificationBox || !menuButtons)
+            !notifications?._notificationBox || !corner)
             throw new Error('GNOME unlock dialog has changed');
         this._main = main;
         this._clock = clock;
         this._stack = stack;
         this._notifications = notifications;
-        this._menuButtons = menuButtons;
+        this._corner = corner;
         this._prompt = prompt;
         this._adjustment = adjustment;
         try {
@@ -291,8 +294,8 @@ export class LockScreen {
         // At rest the height of the stack is the length of a swipe, as in GNOME.
         place(this._stack, second, promptY, column, part > 0 ? bottom - promptY : clockHeight);
 
-        const [, , buttonsWidth, buttonsHeight] = this._menuButtons.get_preferred_size();
-        place(this._menuButtons, right - buttonsWidth - 8, bottom - buttonsHeight - 8, buttonsWidth, buttonsHeight);
+        const [, , cornerWidth, cornerHeight] = this._corner.get_preferred_size();
+        place(this._corner, right - cornerWidth - 8, bottom - cornerHeight - 8, cornerWidth, cornerHeight);
     }
 
     // GNOME makes its prompt anew each time, so it is decorated each time.
