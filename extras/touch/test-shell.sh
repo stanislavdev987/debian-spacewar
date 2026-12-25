@@ -23,6 +23,11 @@ if [[ " ${SPACEWAR_ONLY:-look} " == *" "@(look|menu|dates)" "* ]] && ! command -
     apt-get -qq install -y --no-install-recommends pulseaudio pulseaudio-utils locales >/dev/null
     apt-get -qq install -y --reinstall --no-install-recommends gnome-shell-common >/dev/null
 fi
+# The erase case types into real clients of GTK 3, GTK 4 and WebKitGTK.
+if [[ " ${SPACEWAR_ONLY:-erase} " == *" erase "* ]]; then
+    apt-get -qq update
+    apt-get -qq install -y --no-install-recommends gir1.2-gtk-3.0 gir1.2-gtk-4.0 gir1.2-webkit2-4.1 >/dev/null
+fi
 locale -a | grep -qix 'ru_RU.utf8' || ! command -v locale-gen >/dev/null || {
     echo 'ru_RU.UTF-8 UTF-8' >> /etc/locale.gen; locale-gen >/dev/null; }
 gnome-shell --version
@@ -42,7 +47,7 @@ grep -q '    return true;' "$ext/extension.js" && grep -q "'Meta-'" "$ext/logic.
 apt-get -qq install -y --no-install-recommends fonts-inter-variable >/dev/null
 cp "$src/desktop/99_spacewar.gschema.override" "$src/extras/99_spacewar-workstation.gschema.override" /usr/share/glib-2.0/schemas/
 glib-compile-schemas --strict /usr/share/glib-2.0/schemas
-cp "$src/extras/touch/test-shell.js" "$src/extras/touch/test-menu-mocks.py" /home/tester/
+cp "$src/extras/touch/test-shell.js" "$src/extras/touch/test-menu-mocks.py" "$src/extras/touch/erase-client.py" /home/tester/
 chown -R tester: /home/tester
 install -d -o tester -m700 /run/user/test
 mkdir -p /run/systemd/seats # "systemd is present" for the lock screen
@@ -130,7 +135,7 @@ check() {
 run() {
     case $1 in
         layout) check layout ;;
-        transitions | keyboard | seam | drag | lock) check "$1" SPACEWAR_CASE="$1" ANIMATIONS=true ;;
+        transitions | keyboard | seam | drag | lock | erase) check "$1" SPACEWAR_CASE="$1" ANIMATIONS=true ;;
         look)
             # The seam has no CI job of its own, it runs with the look.
             local rc=0
@@ -165,7 +170,7 @@ run() {
 }
 # Run every case, so that one run shows all problems. CI gives each case its own job.
 failed=0
-for name in ${SPACEWAR_ONLY:-layout transitions look keyboard old-copy drag lock}; do
+for name in ${SPACEWAR_ONLY:-layout transitions look keyboard old-copy drag lock erase}; do
     run "$name" || failed=1
 done
 ((failed == 0))
