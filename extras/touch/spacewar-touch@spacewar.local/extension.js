@@ -20,6 +20,7 @@ import {Status} from './status.js';
 import {DateMenu} from './datemenu.js';
 import {Menu} from './menu.js';
 import {Keys} from './keys.js';
+import {LockScreen} from './lockscreen.js';
 
 const KBSETTING = 'screen-keyboard-enabled';
 const KEYBOARD = Clutter.InputDeviceType.KEYBOARD_DEVICE;
@@ -156,8 +157,44 @@ export default class SpacewarTouch extends Extension {
             this._disableUser();
         this._user = user;
         this._syncKeyboard();
+        this._syncLockScreen();
         this._syncStrip();
         this._arrange();
+    }
+
+    // The look of the lock screen lives as long as GNOME's dialog, which still slides
+    // away after unlocking.
+    _syncLockScreen() {
+        const dialog = this._user ? null : Main.screenShield?._dialog;
+        if (!dialog || this._lockScreen?.dialog === dialog)
+            return;
+        this._dropLockScreen();
+        try {
+            this._lockScreen = new LockScreen(dialog, {
+                icon: name => this._icon(name),
+                screen: () => this._layout,
+                gone: screen => {
+                    if (this._lockScreen === screen)
+                        this._lockScreen = null;
+                },
+                fail: error => {
+                    console.warn(`Spacewar Touch: the lock screen stays stock: ${error.message}\n${error.stack}`);
+                    this._dropLockScreen();
+                },
+            });
+        } catch (e) {
+            console.warn(`Spacewar Touch: the lock screen stays stock: ${e.message}\n${e.stack}`);
+        }
+    }
+
+    _dropLockScreen() {
+        const screen = this._lockScreen;
+        this._lockScreen = null;
+        try {
+            screen?.destroy();
+        } catch (e) {
+            console.warn(`Spacewar Touch: the lock screen was not fully restored: ${e.message}`);
+        }
     }
 
     // Our keyboard serves the session and the lock screen alike, so does the rule about
@@ -490,6 +527,7 @@ export default class SpacewarTouch extends Extension {
         }
         this._scale.visible = scales.length > 0;
         this._quickMenu?.setLayout(!layout.portrait);
+        this._lockScreen?.relayout();
     }
 
     // The notification dot appears beside the clock and a twin on the other side keeps the
@@ -1031,6 +1069,7 @@ export default class SpacewarTouch extends Extension {
         for (const [obj, id] of this._sessionSignals)
             obj.disconnect(id);
         this._sessionSignals = [];
+        this._dropLockScreen();
         this._disableKeyboard();
         if (this._user)
             this._disableUser();
