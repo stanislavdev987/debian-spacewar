@@ -2515,6 +2515,120 @@ async function drag() {
     print('OK 4: disable() restores startDrag');
 }
 
+// The erase key in real clients. WebKitGTK ignores the request to delete the text before
+// the cursor, so the key has to send BackSpace, and nothing may keep it pressed.
+async function erase() {
+    Main.overview.hide();
+    await until('desktop', () => !Main.overview.visible);
+    new Gio.Settings({schema_id: 'org.gnome.desktop.a11y.applications'}).set_boolean('screen-keyboard-enabled', true);
+    await until('keyboard', () => Main.keyboard.keyboardActor);
+    const actor = Main.keyboard.keyboardActor;
+    const controller = actor._keyboardController;
+    const enable = async () => {
+        must(Main.extensionManager.enableExtension(UUID), 'cannot enable the extension');
+        await until('own keyboard', () => Main.extensionManager.lookup(UUID).stateObj?._keys);
+    };
+    await enable();
+    const ext = Main.extensionManager.lookup(UUID).stateObj;
+    const touch = Clutter.get_default_backend().get_default_seat().create_virtual_device(Clutter.InputDeviceType.TOUCHSCREEN_DEVICE);
+
+    const file = '/tmp/erase-value';
+    const value = () => new TextDecoder().decode(GLib.file_get_contents(file)[1]);
+    const expect = async (what, ready) => {
+        await until(what, () => ready(value()), () => `value "${value()}"`);
+        return value();
+    };
+    const type = async text => {
+        const want = value() + text;
+        for (const c of text) {
+            await controller.commit(c, new Set());
+            await sleep(60);
+        }
+        await expect(`typed "${text}"`, v => v === want);
+    };
+    const tap = () => {
+        controller.toggleDelete(true);
+        controller.toggleDelete(false);
+    };
+    // Once released, the field has to keep what is left in it.
+    const stays = async what => {
+        await sleep(200);
+        const left = value();
+        await sleep(1200);
+        must(left && value() === left, `${what}: the erase goes on, "${left}" then "${value()}"`);
+    };
+
+    for (const kind of ['web-text', 'web-email', 'web-password', 'gtk3-text', 'gtk3-password', 'gtk4-text']) {
+        GLib.file_set_contents(file, 'loading');
+        const [, pid] = GLib.spawn_async(null, ['python3', '/home/tester/erase-client.py', kind],
+            GLib.get_environ().concat(['GDK_BACKEND=wayland']), GLib.SpawnFlags.SEARCH_PATH, null);
+        try {
+            const find = () => global.get_window_actors().find(a => a.meta_window.title === `erase ${kind}`);
+            await until(`window ${kind}`, () => find() && value() === '');
+            await sleep(1000);
+            find().meta_window.activate(global.get_current_time());
+            await sleep(500);
+            // WebKit needs a real tap on the field, the focus of the page is not enough.
+            const r = find().meta_window.get_frame_rect();
+            touch.notify_touch_down(GLib.get_monotonic_time(), 0, r.x + r.width / 2, r.y + r.height / 2);
+            await sleep(80);
+            touch.notify_touch_up(GLib.get_monotonic_time(), 0);
+            await until(`input method in ${kind}`, () => Main.inputMethod.currentFocus);
+            Main.keyboard.open(Main.layoutManager.focusIndex);
+            await until(`keyboard in ${kind}`, () => Main.keyboard.visible);
+            await sleep(500);
+
+            await type('abcdef');
+            tap();
+            await expect(`${kind}: one tap`, v => v === 'abcde');
+            tap();
+            await expect(`${kind}: two taps`, v => v === 'abcd');
+            await sleep(700);
+            must(value() === 'abcd', `${kind}: a tap repeats, "${value()}"`);
+            controller.toggleDelete(true);
+            await expect(`${kind}: hold`, v => v === '');
+            controller.toggleDelete(false);
+
+            // A latched Ctrl erases a word, in a password field everything.
+            await type('one two');
+            ext._mods.add('Control');
+            tap();
+            // An email field also takes the space at the end off its value.
+            const word = kind.endsWith('password') ? '' : kind === 'web-email' ? 'one' : 'one ';
+            await expect(`${kind}: Ctrl and erase`, v => v === word);
+            must(!ext._mods.size && !ext._erasing, `${kind}: Ctrl or erase stays pressed`);
+            print(`  ${kind}: taps, hold, Ctrl`);
+
+            if (kind === 'web-text') {
+                await type('abcdefghij'.repeat(6));
+                controller.toggleDelete(true);
+                await sleep(600);
+                Main.keyboard.close();
+                await until('keyboard closed', () => !actor.visible);
+                await stays('closed keyboard');
+                must(!ext._erasing, 'closed keyboard: erase stays pressed');
+                controller.toggleDelete(false);
+
+                Main.keyboard.open(Main.layoutManager.focusIndex);
+                await until('keyboard again', () => Main.keyboard.visible);
+                await sleep(500);
+                controller.toggleDelete(true);
+                await sleep(600);
+                Main.extensionManager.disableExtension(UUID);
+                await until('disable', () => !ext._active);
+                await stays('disabled extension');
+                must(!Object.hasOwn(controller, 'toggleDelete'), 'disable() does not give toggleDelete back');
+                print(`  ${kind}: closed keyboard and disable() release the key`);
+                await enable();
+            }
+        } finally {
+            GLib.spawn_command_line_sync(`kill ${pid}`);
+            await sleep(1000);
+        }
+    }
+    print('OK 1: erase');
+}
+
 export const METRICS = {};
 
 export function init() {}
@@ -2537,7 +2651,7 @@ export async function run() {
         return;
     }
     try {
-        await ({transitions, look, keyboard, oldCopy, seam, menu, dates, drag, lock: lockLook}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
+        await ({transitions, look, keyboard, oldCopy, seam, menu, dates, drag, lock: lockLook, erase}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
         print('SPACEWAR_SHELL_FIT_OK');
     } catch (e) {
         print(`FAIL: ${e.message}\n${e.stack}`);
