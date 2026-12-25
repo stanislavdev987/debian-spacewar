@@ -15,10 +15,10 @@ import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PanelMenu from 'resource:///org/gnome/shell/ui/panelMenu.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
-import {cornerGap, mergedKeys, chord, panelFit, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} from './logic.js';
+import {cornerGap, mergedKeys, chord, onSide, panelFit, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} from './logic.js';
 import {Status} from './status.js';
 import {DateMenu} from './datemenu.js';
-import {Menu} from './menu.js';
+import {barHeight, Menu} from './menu.js';
 import {Keys} from './keys.js';
 import {LockScreen} from './lockscreen.js';
 
@@ -97,8 +97,24 @@ export default class SpacewarTouch extends Extension {
                     original.call(this, box);
             });
         this._guardDrag();
+        // Where the menus hang while the panel stands on its side: the top corner of the
+        // screen next to the camera strip, as high as the landscape panel was.
+        this._anchor = new St.Widget({width: 1, height: BUTTON});
+        Main.layoutManager.uiGroup.add_child(this._anchor);
+        this._injections.overrideMethod(Object.getPrototypeOf(Main.panel.statusArea.dateMenu.menu._boxPointer),
+            'setPosition', original => function (source, alignment) {
+                if (onSide(extension._layout) && source && Main.panel.contains(source)) {
+                    original.call(this, extension._anchor, extension._layout.side === 'left' ? 0 : 1);
+                    return;
+                }
+                original.call(this, source, alignment);
+            });
         const {_leftBox: left, _rightBox: right} = Main.panel;
-        this._watchSession(Main.layoutManager, 'monitors-changed', () => this._updatePanel());
+        this._watchSession(Main.layoutManager, 'monitors-changed', () => {
+            // Shell has just put the panel back to the top of the screen.
+            this._placePanel();
+            this._updatePanel();
+        });
         this._watchSession(Main.panel, 'notify::text-direction', () => this._arrange());
         // Other extensions may insert their items anywhere.
         for (const box of [left, right])
@@ -327,6 +343,7 @@ export default class SpacewarTouch extends Extension {
         this._appName = new St.Label({style_class: 'spacewar-app-name', y_align: Clutter.ActorAlign.CENTER});
         this._appName.clutter_text.ellipsize = Pango.EllipsizeMode.END;
         this._app.add_child(this._appName);
+        this._appIcon = null;
         this._newWindow = this._app.menu.addAction('Новое окно', () => this._target?.open_new_window(-1));
         this._app.menu.addAction('Завершить', () => this._target?.request_quit());
         this._app.menu.connect('open-state-changed', (_menu, open) => {
@@ -439,6 +456,11 @@ export default class SpacewarTouch extends Extension {
         this._original = null;
         this._layout = null;
         this._fit(null);
+        this._placePanel();
+        this._upright();
+        Main.panel.remove_style_class_name('spacewar-side');
+        if (this._user)
+            this._syncApp();
         Main.panel.remove_style_class_name('spacewar-phone');
         this._edges[1].width = EDGE.right;
         clock.time_only = timeOnly;
@@ -472,8 +494,10 @@ export default class SpacewarTouch extends Extension {
         const {scale, scales, side, edge} = layout;
         const {width, height} = Main.layoutManager.primaryMonitor;
         const key = JSON.stringify([layout, width, height]);
-        if (key === this._layoutKey)
+        if (key === this._layoutKey) {
+            this._placePanel();
             return;
+        }
         this._layoutKey = key;
         this._layout = layout;
 
@@ -487,9 +511,18 @@ export default class SpacewarTouch extends Extension {
         clock.time_only = true;
         this._holdDot(true);
         this._dateMenu?.setLayout(!layout.portrait);
-        // Level with the camera when it is above the panel. Items are centered.
-        panel.set_height(side === 'top' ? edge : BUTTON);
+        // Level with the camera when it is above the panel or beside the screen: there the
+        // portrait panel stands on its side in the camera strip. Items are centered.
+        panel.set_height(side === 'bottom' ? BUTTON : edge);
+        if (onSide(layout))
+            panel.add_style_class_name('spacewar-side');
+        else
+            panel.remove_style_class_name('spacewar-side');
+        this._placePanel();
+        this._anchor.set_position(side === 'left' ? edge : width - edge - 1, 0);
         panel.queue_relayout();
+        if (this._user)
+            this._syncApp();
 
         this._inset ??= new St.Widget({style_class: 'spacewar-safe-inset', reactive: false});
         this._arrange();
@@ -530,6 +563,40 @@ export default class SpacewarTouch extends Extension {
         this._lockScreen?.relayout();
     }
 
+    // With the camera at the left or right the whole panel turns into the camera strip,
+    // so every item stays at the same place of the phone as in portrait: its length is the
+    // width of the portrait screen and the camera end stays by the camera. The box turns,
+    // not the panel alone, so that no space is reserved at the top any more.
+    _placePanel() {
+        const box = Main.layoutManager.panelBox;
+        const monitor = Main.layoutManager.primaryMonitor;
+        if (!monitor)
+            return;
+        const {x, y, width, height} = monitor;
+        const {side} = this._layout ?? {};
+        const turned = onSide(this._layout);
+        const [bx, by] = side === 'left' ? [x, y + height] : side === 'right' ? [x + width, y] : [x, y];
+        box.set_position(bx, by);
+        box.set_size(turned ? height : width, -1);
+        box.rotation_angle_z = side === 'left' ? -90 : side === 'right' ? 90 : 0;
+    }
+
+    // Turns every icon and text of the panel back, so that it reads upright. Only
+    // transforms change, so it may run inside the allocation.
+    _upright() {
+        const {side} = this._layout ?? {};
+        const angle = side === 'left' ? 90 : side === 'right' ? -90 : 0;
+        const walk = actor => {
+            if (!(actor instanceof St.Icon || actor instanceof St.Label)) {
+                actor.get_children().forEach(walk);
+            } else if (actor.rotation_angle_z !== angle) {
+                actor.set_pivot_point(0.5, 0.5);
+                actor.rotation_angle_z = angle;
+            }
+        };
+        walk(Main.panel);
+    }
+
     // The notification dot appears beside the clock and a twin on the other side keeps the
     // clock centered. Here the dot always has its place, so that nothing moves.
     _holdDot(hold) {
@@ -556,7 +623,8 @@ export default class SpacewarTouch extends Extension {
     _syncStrip() {
         if (!this._strut)
             return;
-        if (this._user && this._layout.side !== 'top')
+        // Left and right the turned panel paints the strip itself.
+        if (this._user && this._layout.side === 'bottom')
             this._strut.add_style_class_name('spacewar-camera-strip');
         else
             this._strut.remove_style_class_name('spacewar-camera-strip');
@@ -581,7 +649,7 @@ export default class SpacewarTouch extends Extension {
             global.window_group.insert_child_above(seam, Main.layoutManager._backgroundGroup);
             return seam;
         });
-        [[0, height - half, width, SEAM], camera].forEach((rect, i) => {
+        [onSide(this._layout) ? undefined : [0, height - half, width, SEAM], camera].forEach((rect, i) => {
             const seam = this._seams[i];
             seam.visible = rect !== undefined;
             if (rect) {
@@ -597,6 +665,16 @@ export default class SpacewarTouch extends Extension {
         this._appName.text = this._target?.get_name() ?? '';
         // Only the button goes away, its place stays.
         this._app.visible = this._target !== null;
+        // The name does not fit across the camera strip, the icon of the application does.
+        const side = onSide(this._layout);
+        this._appName.visible = !side;
+        this._appIcon?.destroy();
+        this._appIcon = null;
+        if (side && this._target) {
+            this._appIcon = this._target.create_icon_texture(24);
+            this._appIcon.set({x_align: Clutter.ActorAlign.START, y_align: Clutter.ActorAlign.CENTER});
+            this._app.add_child(this._appIcon);
+        }
     }
 
     // The whole order of the panel. Shell rebuilds it on each session mode change, and
@@ -613,11 +691,13 @@ export default class SpacewarTouch extends Extension {
         let camera = false;
         let end = EDGE.right;
         if (this._inset && this._layout) {
-            // A transparent actor keeps the items clear of the camera.
-            const {width, box} = panelInset(this._layout, rtl);
+            // A transparent actor keeps the items clear of the camera. A panel on its side
+            // is arranged as in portrait, the camera at its start.
+            const layout = onSide(this._layout) ? {...this._layout, side: 'top'} : this._layout;
+            const {width, box} = panelInset(layout, rtl);
             // Without the camera the clock ends at the screen corner, which would cut it.
             if (box === 'left' || width === 0) {
-                const {scale, side, edge} = this._layout;
+                const {scale, side, edge} = layout;
                 const top = Math.floor(((side === 'top' ? edge : BUTTON) - BUTTON) / 2);
                 end = Math.max(end, cornerGap(scale, top, ROUND));
             }
@@ -695,6 +775,7 @@ export default class SpacewarTouch extends Extension {
         // Empty unless another extension uses it.
         const middle = Math.min((width - sizes.center) / 2, width - sizes.right - sizes.center);
         put(center, Math.floor(Math.max(sizes.left, middle)), sizes.center);
+        this._upright();
     }
 
     _setScale(scale) {
@@ -1076,6 +1157,8 @@ export default class SpacewarTouch extends Extension {
         this._query?.cancel();
         this._query = null;
         this._resetPanel();
+        this._anchor.destroy();
+        this._anchor = null;
         this._injections.clear();
         this._fit(null);
         this._status.destroy();

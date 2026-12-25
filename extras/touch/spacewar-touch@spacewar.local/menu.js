@@ -37,6 +37,12 @@ function adopt(parent, actor, index) {
     actor.visible = visible;
 }
 
+// Height of the panel at the top of the screen. A panel on its side takes none, but the
+// menus and the lock screen keep the place they had below the landscape panel.
+export function barHeight() {
+    return Main.panel.has_style_class_name('spacewar-side') ? 44 : Main.panel.height;
+}
+
 // The window hangs at one distance below the panel, whatever the height of its button.
 export function fitPointer(menu, button, landscape) {
     const monitor = Main.layoutManager.primaryMonitor;
@@ -44,7 +50,8 @@ export function fitPointer(menu, button, landscape) {
     const [, height] = button.get_transformed_size();
     if (!monitor || !height)
         return false;
-    const {gap, rise} = menuGap(landscape, Main.panel.height, y - monitor.y + height, MARGIN);
+    const side = Main.panel.has_style_class_name('spacewar-side');
+    const {gap, rise} = menuGap(landscape, barHeight(), side ? barHeight() : y - monitor.y + height, MARGIN);
     menu._boxPointer.style = `-boxpointer-gap: ${gap}px; -arrow-rise: ${rise}px;`;
     return true;
 }
@@ -199,7 +206,7 @@ export class Menu {
         const node = this._menu.box.get_theme_node();
         const frame = [St.Side.TOP, St.Side.BOTTOM]
             .reduce((sum, side) => sum + node.get_padding(side) + node.get_border_width(side), 0);
-        const room = area.y + area.height - monitor.y - Main.panel.height - (this._landscape ? 10 : MARGIN) -
+        const room = area.y + area.height - monitor.y - barHeight() - (this._landscape ? 10 : MARGIN) -
             MARGIN - frame;
         this._scroll.style = `max-height: ${Math.floor(room)}px;`;
     }

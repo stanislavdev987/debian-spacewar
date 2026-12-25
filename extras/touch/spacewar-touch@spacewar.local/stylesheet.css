@@ -1068,3 +1068,10 @@
 .spacewar-datemenu .spacewar-title-line {
     min-height: 24px;
 }
+
+/* Beside the camera the upright time has only the height of a button across: smaller
+ * digits, and padding that keeps its place along the panel. */
+#panel.spacewar-phone.spacewar-side .panel-button.clock-display .clock {
+    font-size: 15px;
+    padding: 0 5px;
+}

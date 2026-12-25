@@ -60,10 +60,65 @@ async function display(scale, rotation) {
     return exact;
 }
 
+// The bounding box on the screen, also of a turned actor.
 const box = a => {
-    const [x, y] = a.get_transformed_position();
-    const [w, h] = a.get_transformed_size();
+    const r = a.get_transformed_extents();
+    const [x, y, w, h] = [r.get_x(), r.get_y(), r.get_width(), r.get_height()];
     return [x, y, w, h].map(v => Math.round(v * 100) / 100);
+};
+// Height the panel takes at the top: on its side in landscape it takes none, menus and
+// the lock screen keep the place below the 44 high landscape panel.
+const onSide = () => Main.panel.has_style_class_name('spacewar-side');
+const barHeight = () => onSide() ? 44 : Main.panel.height;
+// Icons and texts of the panel with their centres on the screen. The application name is
+// left out: beside the camera its icon takes its place.
+const marks = ext => {
+    const found = [];
+    const walk = actor => {
+        if (!actor.visible || actor === ext._app || actor.translation_x)
+            return;
+        if (actor instanceof St.Icon || actor instanceof St.Label) {
+            const [x, y, w, h] = box(actor);
+            if (actor.width > 0 && actor.height > 0)
+                found.push({x: x + w / 2, y: y + h / 2, box: [x, y, w, h], actor});
+        } else {
+            actor.get_children().forEach(walk);
+        }
+    };
+    walk(Main.panel);
+    return found;
+};
+// The same place of the phone as in portrait, upright, inside the camera strip.
+function checkSide(ext, portrait, rotation, edge) {
+    const {width, height} = Main.layoutManager.primaryMonitor;
+    const found = marks(ext);
+    must(found.length === portrait.length && found.length >= 5, `${found.length} marks on the side, ${portrait.length} in portrait`);
+    found.forEach((m, i) => {
+        const [x, y] = rotation === 1 ? [width - portrait[i].y, portrait[i].x] : [portrait[i].y, height - portrait[i].x];
+        must(Math.abs(m.x - x) <= 2 && Math.abs(m.y - y) <= 2, `turned ${rotation}: mark ${i} at ${[m.x, m.y]}, expected ${[x, y]}`);
+        let angle = 0;
+        for (let a = m.actor; a; a = a.get_parent())
+            angle += a.rotation_angle_z;
+        must(angle === 0, `turned ${rotation}: mark ${i} is turned by ${angle}`);
+        const [bx, by, bw, bh] = m.box;
+        const from = rotation === 1 ? width - edge : 0;
+        must(bx >= from - 0.5 && bx + bw <= from + edge + 0.5 && by >= -0.5 && by + bh <= height + 0.5,
+            `turned ${rotation}: mark ${i} at ${m.box} leaves the strip`);
+        // Actors are as high as the panel was across, what is drawn is about as high as
+        // wide and at most 20: these squares around the centres must not touch.
+        const tall = k => Math.min(k.box[2], k.box[3], 20);
+        for (const other of found.slice(i + 1)) {
+            must(Math.abs(m.y - other.y) >= (tall(m) + tall(other)) / 2 || Math.abs(m.x - other.x) >= (m.box[2] + other.box[2]) / 2,
+                `turned ${rotation}: ${m.box} overlaps ${other.box}`);
+        }
+    });
+}
+// A box on the screen in the coordinates of the panel: along it from its camera end.
+const alongBar = ([x, y, w, h]) => {
+    if (!onSide())
+        return [x, y, w, h];
+    const {width, height} = Main.layoutManager.primaryMonitor;
+    return Main.layoutManager.panelBox.rotation_angle_z > 0 ? [y, width - x - w, h, w] : [height - y - h, x, h, w];
 };
 // Every visible panel item, by order, position and size. The boxes around them are
 // transparent, and Shell may keep an older natural width for them.
@@ -138,23 +193,32 @@ async function test() {
     }
     print('OK 2: portrait 150, 174 and 200%: height, camera inset and centering');
 
+    await display(1.5, 0);
+    await sleep(300);
+    const portrait = marks(ext).map(({x, y}) => ({x, y}));
     for (const rotation of [1, 2, 3, 0]) {
         await display(1.5, rotation);
+        await sleep(300);
         const {width, height} = Main.layoutManager.primaryMonitor;
         const edge = Math.ceil(CAMERA.bottom / 1.5);
-        const [x, , w, h] = workArea();
+        const [x, y, w, h] = workArea();
+        const camera = Math.ceil(CAMERA.right / 1.5);
         if (rotation === 1) {
-            must(x === 0 && w === width - edge, `right strut ${workArea()}`);
-            must(right.get_last_child() === inset && inset.width === edge, 'right inset');
+            must(x === 0 && y === 0 && w === width - edge && h === height, `right strut ${workArea()}`);
+            must(left.get_children().find(c => c.visible) === inset && inset.width === camera, 'camera end, right');
+            must(box(inset)[1] === 0 && box(inset)[0] >= width - edge - 0.5, `inset not at the camera ${box(inset)}`);
+            checkSide(ext, portrait, rotation, edge);
         } else if (rotation === 2) {
             must(!inset.visible && workArea()[1] + h === height - edge, `bottom strut ${workArea()}`);
         } else if (rotation === 3) {
-            must(x === edge && w === width - edge, `left strut ${workArea()}`);
-            must(left.get_children().find(c => c.visible) === inset && inset.width === edge, 'left inset');
+            must(x === edge && y === 0 && w === width - edge && h === height, `left strut ${workArea()}`);
+            must(left.get_children().find(c => c.visible) === inset && inset.width === camera, 'camera end, left');
+            must(Math.abs(box(inset)[1] + box(inset)[3] - height) <= 0.5 && box(inset)[0] < edge, `inset not at the camera ${box(inset)}`);
+            checkSide(ext, portrait, rotation, edge);
         }
         if (rotation)
-            must(Main.panel.height === 44, `landscape panel height ${Main.panel.height}`);
-        must(ext._strut.has_style_class_name('spacewar-camera-strip') === (rotation !== 0), 'camera strip');
+            must(Main.panel.height === (rotation === 2 ? 44 : edge), `landscape panel height ${Main.panel.height}`);
+        must(ext._strut.has_style_class_name('spacewar-camera-strip') === (rotation === 2), 'camera strip');
     }
     must(blocks() === reference[1.5], `panel moved after a full turn ${reference[1.5]} -> ${blocks()}`);
     await display(2, 0);
@@ -398,7 +462,7 @@ async function look() {
     });
     // Visible items from left to right with their edges.
     const shown = () => Object.entries(named()).filter(([, a]) => a?.mapped && (a.container ?? a).translation_x === 0)
-        .map(([name, a]) => [name, ...box(a)]).sort((a, b) => a[1] - b[1]);
+        .map(([name, a]) => [name, ...alongBar(box(a))]).sort((a, b) => a[1] - b[1]);
     const fits = (what, from, to) => {
         const items = shown();
         let end = from;
@@ -425,12 +489,13 @@ async function look() {
         await display(scale, rotation);
         const {width, height} = Main.layoutManager.primaryMonitor;
         const edge = Math.ceil(CAMERA.bottom / scale);
-        const [from, to] = {0: [CAMERA.right / scale, width], 1: [0, width - edge], 3: [edge, width]}[rotation];
+        const [from, to] = {0: [CAMERA.right / scale, width], 1: [CAMERA.right / scale, Main.layoutManager.primaryMonitor.height],
+            3: [CAMERA.right / scale, Main.layoutManager.primaryMonitor.height]}[rotation];
         setName(names[0]);
         await sleep(300);
         fits(what, from, to);
         const [, name] = shown();
-        must(name[0] === 'name' && name[1] === box(ext._recent)[0] + 44, `${what}: the name is not next to Recents`);
+        must(name[0] === 'name' && Math.abs(name[1] - alongBar(box(ext._recent))[0] - 44) < 0.05, `${what}: the name is not next to Recents`);
         const still = others();
         for (const name of [...names, names[0]]) {
             setName(name);
@@ -557,7 +622,8 @@ async function look() {
         const edge = Math.ceil(CAMERA.bottom / exact);
         setName(names[0]);
         await sleep(300);
-        const [from, to] = {0: [CAMERA.right / exact, width], 1: [0, width - edge], 3: [edge, width]}[rotation];
+        const [from, to] = {0: [CAMERA.right / exact, width], 1: [CAMERA.right / exact, Main.layoutManager.primaryMonitor.height],
+            3: [CAMERA.right / exact, Main.layoutManager.primaryMonitor.height]}[rotation];
         fits(`${width}x${height} widest status`, from, to);
         await row(`widest-${width}x${height}`);
     }
@@ -581,15 +647,16 @@ async function look() {
         statusArea.dateMenu.menu.open(false);
         await sleep(500);
         const {width, height} = Main.layoutManager.primaryMonitor;
-        const [bx, by, bw] = box(statusArea.dateMenu);
+        const [bx, by, bw] = alongBar(box(statusArea.dateMenu));
+        const length = onSide() ? height : width;
         const round = statusArea.dateMenu.get_theme_node().get_border_radius(St.Corner.TOPRIGHT);
         const radius = CORNER / exact;
         // From the center of the screen corner to the center of the button's corner.
-        const [dx, dy] = [bx + bw - round - (width - radius), radius - by - round];
+        const [dx, dy] = [bx + bw - round - (length - radius), radius - by - round];
         must(round === 12 && (dx <= 0 || dy <= 0 || Math.hypot(dx, dy) <= radius - round + 0.01),
             `${scale} turned ${rotation}: the screen corner cuts the clock at ${bx},${by} ${bw} wide, ` +
-            `${width - bx - bw} from the edge`);
-        print(`  clock ${scale} turned ${rotation}: ${Math.round(width - bx - bw)} from the edge, ${by} from the top`);
+            `${length - bx - bw} from the edge`);
+        print(`  clock ${scale} turned ${rotation}: ${Math.round(length - bx - bw)} from the edge, ${by} from the top`);
         const [x, y, w, h] = box(statusArea.dateMenu.menu.actor);
         must(x >= 0 && x + w <= width + 0.01 && y + h <= height + 0.01,
             `calendar at ${width}x${height} is cut off: ${x}+${w}, ${y}+${h}`);
@@ -1344,8 +1411,8 @@ async function lockLook() {
             return [name, ...actor ? box(actor) : [0, 0, 0, 0]];
         });
         boxes.forEach(([name, x, y, w, h], i) => {
-            note(x >= from && x + w <= to + 0.5 && y >= Main.panel.height - 0.5 && y + h <= bottom + 0.5,
-                `${what}: ${name} at ${[x, y, w, h]} leaves ${from}-${to}, ${Main.panel.height}-${bottom}`);
+            note(x >= from && x + w <= to + 0.5 && y >= barHeight() - 0.5 && y + h <= bottom + 0.5,
+                `${what}: ${name} at ${[x, y, w, h]} leaves ${from}-${to}, ${barHeight()}-${bottom}`);
             for (const [other, ox, oy, ow, oh] of boxes.slice(i + 1)) {
                 note(x + w <= ox + 0.5 || ox + ow <= x + 0.5 || y + h <= oy + 0.5 || oy + oh <= y + 0.5,
                     `${what}: ${name} overlaps ${other}`);
@@ -1807,8 +1874,11 @@ async function menu() {
         const [x, y, w, h] = box(qs.box);
         const right = rotation === 1 ? width - edge : width;
         note(near(w, landscape ? 640 : 420), `${what}: the menu is ${w} wide`);
-        note(near(x + w, right - 12), `${what}: the menu ends at ${x + w}, expected ${right - 12}`);
-        note(near(y, Main.panel.height + (landscape ? 10 : 12)), `${what}: the menu starts at ${y}, panel ${Main.panel.height}`);
+        if (rotation === 3)
+            note(near(x, edge + 12), `${what}: the menu starts at x ${x}, expected ${edge + 12}`);
+        else
+            note(near(x + w, right - 12), `${what}: the menu ends at ${x + w}, expected ${right - 12}`);
+        note(near(y, barHeight() + (landscape ? 10 : 12)), `${what}: the menu starts at ${y}, panel ${barHeight()}`);
         note(y + h <= Main.layoutManager.primaryMonitor.height - 11, `${what}: the menu ends below the screen: ${y + h}`);
         const tiles = six.filter(t => t.visible);
         for (const tile of tiles) {
