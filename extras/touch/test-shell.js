@@ -1352,16 +1352,34 @@ async function lockLook() {
             }
         });
     };
+    const blurred = (what, part) => {
+        const {scaleFactor} = St.ThemeContext.get_for_stage(global.stage);
+        const radii = [...Main.screenShield._dialog._backgroundGroup].map(w => w.get_effect('blur').radius);
+        note(radii.length > 0 && radii.every(r => r === 90 * scaleFactor * part), `${what}: blur ${radii}`);
+    };
     const resting = what => {
         const dialog = Main.screenShield._dialog;
         const {_clock: clock} = dialog;
         note(dialog.has_style_class_name('spacewar-lock'), `${what}: the dialog is stock`);
         note(clock.visible && clock.opacity === 255 && !clock._hint.visible, `${what}: clock ${clock.visible} ${clock.opacity}`);
         note(box(clock._date)[1] < box(clock._time)[1], `${what}: the date is below the time`);
-        const [hint] = styled('spacewar-lock-hint');
+        const {width, height} = Main.layoutManager.primaryMonitor;
+        const landscape = width > height;
+        const [other] = styled(landscape ? 'spacewar-preview' : 'spacewar-lock-hint');
+        note(styled(landscape ? 'spacewar-lock-hint' : 'spacewar-preview').length === 0,
+            `${what}: the hint and the look of the prompt together`);
         const cards = styled('unlock-dialog-notification-source');
-        inside(what, [['date', clock._date], ['time', clock._time], ['hint', hint],
-            ...cards.slice(0, 1).map(c => ['card', c])], Main.layoutManager.primaryMonitor.height);
+        inside(what, [['date', clock._date], ['time', clock._time], [landscape ? 'prompt look' : 'hint', other],
+            ...cards.slice(0, 1).map(c => ['card', c])], height);
+        if (landscape) {
+            // One line for the date, the time and the cards, at the left edge.
+            const edges = [clock._date, clock._time, ...cards.slice(0, 1)].map(a => Math.round(box(a)[0]));
+            note(Math.max(...edges) - Math.min(...edges) <= 1, `${what}: left edges ${edges}`);
+            note(box(clock._time)[0] < width / 4, `${what}: the clock is not at the left, ${edges}`);
+        } else if (cards.length) {
+            note(Math.round(box(cards[0])[2]) === width - 48, `${what}: a card ${box(cards[0])[2]} wide`);
+        }
+        blurred(what, 0);
     };
     const typing = what => {
         const dialog = Main.screenShield._dialog;
@@ -1369,7 +1387,8 @@ async function lockLook() {
         const {_clock: clock} = dialog;
         const top = box(Main.keyboard.keyboardActor)[1];
         note(clock.visible && clock.opacity === 255, `${what}: the clock went away`);
-        note(dialog._notificationsBox.opacity === 0, `${what}: notifications behind the prompt`);
+        blurred(what, 1);
+        note(!dialog._notificationsBox.visible, `${what}: notifications behind the prompt`);
         const [go] = styled('spacewar-go'), [cancel] = styled('spacewar-cancel');
         const user = auth._userWell.get_child();
         note(user?._avatar.child?.text === 'S', `${what}: no initial on the avatar`);
@@ -1394,6 +1413,9 @@ async function lockLook() {
             await display(scale, rotation);
             const {height} = Main.layoutManager.primaryMonitor;
             await lock();
+            unread();
+            notifications.forEach(source => source.notify('count'));
+            await sleep(600);
             resting(`${name} ${what} rest`);
             if (shots)
                 await shot(`lock-${name}-rest-${what}`, height);
@@ -1443,7 +1465,14 @@ async function lockLook() {
     note(/(Музыка играет|Playing)$/.test(texts(card()).join('|')), `playing card: ${texts(card())}`);
     note(Main.screenShield._dialog._activePage === Main.screenShield._dialog._clock, 'the play button opened the prompt');
     await unlock();
-    await sweep('three', false);
+    await sweep('three', true);
+    await lock();
+    for (const scale of [1.74, 2]) {
+        await display(scale, 0);
+        await sleep(1000);
+        blurred(`scale ${scale} on the locked screen`, 0);
+    }
+    await unlock();
     player.stop();
     await lock();
     await sleep(1000);
@@ -1549,13 +1578,14 @@ async function lockLook() {
     note(shape() !== stock, 'enabled on the lock screen: nothing changed');
     Main.extensionManager.disableExtension(UUID);
     await sleep(1500);
+    blurred('disable() on the lock screen', 1);
     note(shape() === stock, `disable() on the lock screen left\n${shape()}\ninstead of\n${stock}`);
     Main.extensionManager.enableExtension(UUID);
     await until('extension', () => Main.extensionManager.lookup(UUID)?.stateObj?._lockScreen);
     const current = Main.extensionManager.lookup(UUID).stateObj;
     const proto = Object.getPrototypeOf(current._lockScreen);
     await unlock();
-    for (const method of ['_cards', '_player', 'allocate', '_decorate']) {
+    for (const method of ['_cards', '_player', '_resting', '_blur', 'allocate', '_decorate']) {
         const usual = proto[method];
         let thrown = 0;
         proto[method] = () => {

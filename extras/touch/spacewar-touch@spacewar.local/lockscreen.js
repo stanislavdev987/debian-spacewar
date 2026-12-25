@@ -8,12 +8,21 @@ import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
+import * as Layout from 'resource:///org/gnome/shell/ui/layout.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
 
 const {CENTER, FILL, START} = Clutter.ActorAlign;
 const COLUMN = 400;
 const MARGIN = 24;
+// Landscape, from LockWide.dc.html: the columns, their distance from the edges and the
+// gap under the clock.
+const EDGE = 56;
+const RIGHT_COLUMN = 360;
+const CLOCK_GAP = 26;
+// GNOME's blur and dim behind the prompt, as in unlockDialog.js.
+const BLUR_RADIUS = 90;
+const BLUR_BRIGHTNESS = 0.65;
 
 const lerp = (from, to, part) => Math.round(from + (to - from) * part);
 
@@ -62,7 +71,8 @@ export class LockScreen {
         const corner = dialog._menuButtons ?? dialog._otherUserButton;
         const main = stack?.get_parent();
         if (!main || !clock?._time || !clock._date || !clock._hint || !prompt || !adjustment ||
-            !notifications?._notificationBox || !corner)
+            !notifications?._notificationBox || !corner || !dialog._backgroundGroup ||
+            !dialog._updateBackgroundEffects)
             throw new Error('GNOME unlock dialog has changed');
         this._main = main;
         this._clock = clock;
@@ -160,6 +170,10 @@ export class LockScreen {
         this._undo.push(() => clock._updateClock());
         this._follow(clock._date, 'notify::text', capital);
         capital();
+        // Set by _restyle: to the left in landscape.
+        this._set(clock._date, {x_align: clock._date.x_align});
+        this._set(clock._time, {x_align: clock._time.x_align});
+        this._background();
         // GNOME puts the box of the prompt into the whole height of the stack.
         this._set(this._prompt, {y_align: START});
 
@@ -172,6 +186,7 @@ export class LockScreen {
             text: this._ru ? 'Коснитесь, чтобы разблокировать' : 'Touch to unlock', x_align: CENTER,
         }));
         this._change(() => main.add_child(this._hint), () => this._hint.destroy());
+        this._resting();
 
         this._cards();
         this._player();
@@ -180,6 +195,7 @@ export class LockScreen {
         this._change(() => (main.layout_manager = new LockLayout(this, layout)),
             () => (main.layout_manager = layout));
 
+        this._undo.push(() => (this._notifications.visible = true));
         // Runs after GNOME's own handler, which fades the clock away.
         this._undo.push(() => dialog._setTransitionProgress(this._adjustment.value));
         this._follow(this._adjustment, 'notify::value', () => this._progress());
@@ -191,6 +207,81 @@ export class LockScreen {
         this._progress();
     }
 
+    // A soft shade keeps the white text readable on a light wallpaper at rest. GNOME puts
+    // its blur back after a change of monitors or scale, so ours follows each time.
+    _background() {
+        const {dialog} = this;
+        this._shade = new St.BoxLayout({orientation: Clutter.Orientation.VERTICAL});
+        this._shade.add_constraint(new Layout.MonitorConstraint({primary: true}));
+        this._shade.add_child(new St.Widget({style_class: 'spacewar-shade-top', x_expand: true}));
+        this._shade.add_child(new St.Widget({y_expand: true}));
+        this._shade.add_child(new St.Widget({style_class: 'spacewar-shade-bottom', x_expand: true}));
+        this._change(() => dialog.insert_child_above(this._shade, dialog._backgroundGroup),
+            () => this._shade.destroy());
+        const stock = dialog._updateBackgroundEffects;
+        this._change(() => (dialog._updateBackgroundEffects = () => {
+            stock.call(dialog);
+            this._guard(() => this._blur());
+        }), () => {
+            delete dialog._updateBackgroundEffects;
+            dialog._updateBackgroundEffects();
+        });
+    }
+
+    // At rest the wallpaper is sharp, behind the prompt it is GNOME's.
+    _blur() {
+        const part = Math.max(0, Math.min(1, this._adjustment.value));
+        const {scaleFactor} = St.ThemeContext.get_for_stage(global.stage);
+        for (const widget of this.dialog._backgroundGroup) {
+            widget.get_effect('blur')?.set({
+                radius: Math.round(BLUR_RADIUS * scaleFactor * part),
+                brightness: 1 - (1 - BLUR_BRIGHTNESS) * part,
+            });
+        }
+        this._shade.opacity = Math.round(255 * (1 - part));
+    }
+
+    // In landscape the sketch shows the prompt already at rest. This is only its look: a
+    // touch anywhere opens GNOME's own prompt, as everywhere on this screen.
+    _resting() {
+        const user = this.dialog._user;
+        if (!user)
+            return;
+        const preview = new St.BoxLayout({
+            style_class: 'spacewar-preview', orientation: Clutter.Orientation.VERTICAL, visible: false,
+        });
+        const avatar = new St.Bin({style_class: 'spacewar-preview-avatar', x_align: CENTER});
+        const name = new St.Label({style_class: 'spacewar-preview-name', x_align: CENTER});
+        const field = new St.BoxLayout({style_class: 'spacewar-preview-field', x_align: CENTER});
+        field.add_child(new St.Label({
+            text: this._ru ? 'Введите пароль' : 'Enter password', x_expand: true, y_align: CENTER,
+        }));
+        field.add_child(new St.Bin({
+            style_class: 'spacewar-preview-go', y_align: CENTER,
+            child: new St.Icon({gicon: this._hooks.icon('spacewar-right-symbolic')}),
+        }));
+        for (const part of [avatar, name, field])
+            preview.add_child(part);
+        const show = () => {
+            const text = user.get_real_name() || user.get_user_name() || '';
+            const file = user.get_icon_file();
+            const photo = !!file && GLib.file_test(file, GLib.FileTest.EXISTS);
+            name.text = text;
+            avatar.style = photo ? `background-image: url("${file}"); background-size: cover;` : null;
+            avatar.child?.destroy();
+            if (!photo) {
+                avatar.child = text
+                    ? new St.Label({text: text.charAt(0).toUpperCase(), x_align: CENTER, y_align: CENTER})
+                    : new St.Icon({icon_name: 'avatar-default-symbolic'});
+            }
+        };
+        this._listen(user, 'changed', show);
+        this._listen(user, 'notify::is-loaded', show);
+        this._change(() => this._main.add_child(preview), () => preview.destroy());
+        this._preview = preview;
+        show();
+    }
+
     // The side of the camera became known.
     relayout() {
         this._main.queue_relayout();
@@ -200,7 +291,17 @@ export class LockScreen {
         const part = this._adjustment.value;
         this._clock.set({visible: true, opacity: 255, scale_x: 1, scale_y: 1, translation_y: 0});
         this._hint.opacity = Math.round(255 * (1 - part));
+        if (this._preview)
+            this._preview.opacity = this._hint.opacity;
+        this._blur();
+        this._showList();
         this._main.queue_relayout();
+    }
+
+    // Cards that are only transparent would still take the touches meant for the prompt.
+    _showList() {
+        this._notifications.visible = this._adjustment.value < 1 ||
+            (!!this._wide && !Main.keyboard?.visible);
     }
 
     _mark(name, on) {
@@ -210,28 +311,35 @@ export class LockScreen {
             this.dialog.remove_style_class_name(name);
     }
 
-    // Style classes change sizes, which may not happen during an allocation.
-    _restyle(compact, wide) {
-        if (compact === this._compact && wide === this._wide)
+    // Style classes and visibility change sizes, which may not happen during an allocation.
+    // sideways: landscape with the keyboard, where the picture stands beside the name.
+    _restyle(compact, wide, sideways) {
+        if (compact === this._compact && wide === this._wide && sideways === this._sideways)
             return;
         this._compact = compact;
         this._wide = wide;
+        this._sideways = sideways;
         this._restyleId ||= GLib.idle_add(GLib.PRIORITY_HIGH_IDLE, () => {
             this._restyleId = 0;
             this._guard(() => {
                 this._mark('spacewar-compact', this._compact);
                 this._mark('spacewar-wide', this._wide);
+                this._mark('spacewar-side', this._sideways);
+                this._clock._date.x_align = this._clock._time.x_align = this._wide ? START : CENTER;
+                if (this._preview)
+                    this._preview.visible = this._wide;
+                this._hint.visible = !this._wide || !this._preview;
+                this._showList();
                 this._side();
             });
             return GLib.SOURCE_REMOVE;
         });
     }
 
-    // In landscape the picture stands beside the name, to leave room above the keyboard.
     _side() {
         const widget = this._auth?._userWell.get_child();
         if (widget)
-            this._turn(widget, this._wide);
+            this._turn(widget, this._sideways);
     }
 
     // The style class goes with the orientation: the theme's sizes depend on it.
@@ -252,38 +360,53 @@ export class LockScreen {
         const left = wide && side === 'left' ? edge : 0;
         const right = width - (wide && side === 'right' ? edge : 0);
         // In landscape the keyboard leaves no room for a large clock.
-        this._restyle(part > 0.5 && (typing || !wide), wide);
+        this._restyle(part > 0.5 && (typing || !wide), wide, wide && typing);
 
         const place = (actor, x, y, w, h) => {
             if (actor.visible)
                 actor.allocate(new Clutter.ActorBox({x1: x, y1: y, x2: x + Math.max(0, w), y2: y + Math.max(0, h)}));
         };
-        const tall = actor => actor.visible ? actor.get_preferred_height(-1)[1] : 0;
+        const tall = (actor, w = -1) => actor.visible ? actor.get_preferred_height(w)[1] : 0;
 
-        // Portrait has one column, landscape one beside the other.
+        // Portrait has one column. Landscape has the clock and the cards at the left edge,
+        // the prompt in a column at the right one.
         const half = Math.floor((right - left) / 2);
         const column = Math.min(COLUMN, (wide ? half : width) - 2 * MARGIN);
-        const first = left + Math.floor(((wide ? half : right - left) - column) / 2);
-        const second = wide ? first + half : first;
+        const first = wide ? left + EDGE : left + Math.floor((right - left - column) / 2);
+        const narrow = Math.min(RIGHT_COLUMN, half - MARGIN);
+        const centre = wide ? right - EDGE - Math.floor(narrow / 2) : first + Math.floor(column / 2);
+        const second = centre - Math.floor(column / 2);
+        // The height the sketch centres both landscape columns in.
+        const middle = Math.floor((panel + 16 + height - 36) / 2);
 
+        const list = this._notifications;
         const clockHeight = tall(this._clock);
-        const rest = wide ? panel + 16 : Math.max(panel + 8, Math.round(height * 0.09));
-        const raised = wide ? panel + 8 : Math.max(panel + 4, Math.round(height * 0.075));
+        // The cards are wider than the prompt in portrait: a card of 400 cuts its text.
+        const cardsWidth = wide ? column : width - 2 * MARGIN;
+        const cardsHeight = tall(list, cardsWidth);
+        const block = clockHeight + (cardsHeight > 0 ? CLOCK_GAP + cardsHeight : 0);
+        // Clock and cards grow up to the panel, the rest of the cards scrolls.
+        const rest = wide ? Math.max(panel + 8, middle - Math.floor(block / 2))
+            : Math.max(panel + 8, Math.round(height * 0.09));
+        let raised = Math.max(panel + 4, Math.round(height * 0.075));
+        if (wide)
+            raised = typing ? panel + 8 : rest;
         const clockY = lerp(rest, raised, part);
         place(this._clock, first, clockY, column, clockHeight);
 
         const hintHeight = tall(this._hint);
-        const hintY = wide
-            ? panel + Math.floor((height - panel - hintHeight) / 2)
-            : height - hintHeight - Math.round(height * 0.053);
+        const hintY = height - hintHeight - Math.round(height * 0.053);
         place(this._hint, second, hintY, column, hintHeight);
+        if (this._preview) {
+            const shown = tall(this._preview);
+            place(this._preview, centre - Math.floor(narrow / 2), middle - Math.floor(shown / 2), narrow, shown);
+        }
 
         // Notifications give way to the keyboard and, in portrait, to the prompt.
-        const list = this._notifications;
-        const listY = wide ? clockY + clockHeight + 16 : Math.round(height * 0.467);
+        const listY = wide ? clockY + clockHeight + CLOCK_GAP : Math.round(height * 0.467);
         const listRoom = (wide ? height - 16 : hintY - 16) - listY;
         list.opacity = wide && !typing ? 255 : Math.round(255 * (1 - part));
-        place(list, first, listY, column, Math.min(tall(list), listRoom));
+        place(list, wide ? first : MARGIN, listY, cardsWidth, Math.min(cardsHeight, listRoom));
 
         const prompt = this._prompt.visible ? this._prompt.get_preferred_height(column)[1] : 0;
         let promptY = wide
@@ -577,5 +700,6 @@ export class LockScreen {
         }
         this._mark('spacewar-compact', false);
         this._mark('spacewar-wide', false);
+        this._mark('spacewar-side', false);
     }
 }

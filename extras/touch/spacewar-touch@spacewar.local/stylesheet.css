@@ -91,29 +91,54 @@
     color: #e9e4ff;
     font-size: 23px;
     font-weight: 500;
+    text-shadow: 0 1px 8px rgba(0, 0, 0, 0.45);
 }
 .spacewar-lock .unlock-dialog-clock .unlock-dialog-clock-time {
     color: #ffffff;
     font-size: 132px;
     font-weight: 600;
+    letter-spacing: -4px;
+    text-shadow: 0 1px 12px rgba(0, 0, 0, 0.35);
 }
 .spacewar-lock.spacewar-wide .unlock-dialog-clock .unlock-dialog-clock-date {
     font-size: 20px;
 }
 .spacewar-lock.spacewar-wide .unlock-dialog-clock .unlock-dialog-clock-time {
-    font-size: 112px;
+    font-size: 128px;
+    letter-spacing: -3px;
 }
 .spacewar-lock.spacewar-compact .unlock-dialog-clock .unlock-dialog-clock-date {
     font-size: 18px;
 }
 .spacewar-lock.spacewar-compact .unlock-dialog-clock .unlock-dialog-clock-time {
     font-size: 64px;
+    letter-spacing: -2px;
+}
+/* The shade over a sharp wallpaper at rest. */
+.spacewar-shade-top {
+    height: 300px;
+    background-gradient-direction: vertical;
+    background-gradient-start: rgba(16, 11, 32, 0.5);
+    background-gradient-end: rgba(16, 11, 32, 0);
+}
+.spacewar-shade-bottom {
+    height: 240px;
+    background-gradient-direction: vertical;
+    background-gradient-start: rgba(16, 11, 32, 0);
+    background-gradient-end: rgba(16, 11, 32, 0.55);
+}
+.spacewar-wide .spacewar-shade-top {
+    height: 200px;
+}
+.spacewar-wide .spacewar-shade-bottom {
+    height: 140px;
 }
 .spacewar-lock-hint {
     spacing: 12px;
     color: #e3dcfa;
     font-size: 17px;
     font-weight: 500;
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
 }
 .spacewar-lock-circle {
     width: 64px;
@@ -137,22 +162,70 @@
     color: #2a2144;
 }
 .spacewar-lock.spacewar-wide .login-dialog-prompt-layout .user-icon {
+    icon-size: 104px;
+    border-radius: 52px;
+}
+.spacewar-lock.spacewar-wide.spacewar-side .login-dialog-prompt-layout .user-icon {
     icon-size: 56px;
     border-radius: 28px;
 }
-.spacewar-lock.spacewar-wide .login-dialog-prompt-layout .user-widget.horizontal {
+.spacewar-lock.spacewar-side .login-dialog-prompt-layout .user-widget.horizontal {
     spacing: 12px;
+    margin-bottom: 6px;
 }
 /* The theme pads the glyph for a large picture. */
-.spacewar-lock.spacewar-wide .login-dialog-prompt-layout .user-icon StIcon {
+.spacewar-lock.spacewar-side .login-dialog-prompt-layout .user-icon StIcon {
     padding: 10px;
+}
+/* The look of the prompt at rest in landscape. */
+.spacewar-preview {
+    spacing: 16px;
+}
+.spacewar-preview-avatar {
+    width: 104px;
+    height: 104px;
+    border-radius: 52px;
+    background-color: #d9d1ff;
+    color: #2a2144;
+    font-size: 44px;
+    font-weight: 600;
+}
+.spacewar-preview-avatar StIcon {
+    icon-size: 48px;
+}
+.spacewar-preview-name {
+    color: #ffffff;
+    font-size: 24px;
+    font-weight: 600;
+    text-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
+}
+.spacewar-preview-field {
+    width: 316px;
+    height: 50px;
+    padding: 0 3px 0 19px;
+    border-radius: 26px;
+    border: 1px solid #8f84bd;
+    background-color: #4b4170;
+    color: #ddd5f6;
+    font-size: 18px;
+    font-weight: 500;
+}
+.spacewar-preview-go {
+    width: 44px;
+    height: 44px;
+    border-radius: 22px;
+    background-color: #ffffff;
+    color: #2a2144;
+}
+.spacewar-preview-go StIcon {
+    icon-size: 22px;
 }
 .spacewar-initial {
     font-size: 38px;
     font-weight: 600;
     color: #2a2144;
 }
-.spacewar-wide .spacewar-initial {
+.spacewar-side .spacewar-initial {
     font-size: 24px;
 }
 .spacewar-lock .login-dialog-prompt-layout .user-widget-label {
@@ -194,7 +267,7 @@
 .spacewar-go:active {
     background-color: #d9d1ff;
 }
-.spacewar-wide .spacewar-go {
+.spacewar-side .spacewar-go {
     width: 40px;
     height: 40px;
     border-radius: 20px;
@@ -225,6 +298,9 @@
     border-radius: 22px;
     background-color: #4a3f70;
     color: #ffffff;
+}
+.spacewar-lock.spacewar-wide .unlock-dialog-notification-source {
+    padding: 14px 16px;
 }
 .spacewar-lock .unlock-dialog-notification-source.critical {
     background-color: #6a5c98;
