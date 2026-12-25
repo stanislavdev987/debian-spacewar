@@ -39,6 +39,7 @@ rm -rf /tmp/stage "$ext" "$home"
 mkdir -p /tmp/stage "$home"
 bash "$from/extras/touch/install.sh" /tmp/stage >/dev/null
 cp -r /tmp/stage/. /
+bash "$src/extras/backgrounds/install.sh" / # the wallpapers of the workstation package
 # Not a phone here: relax only the device check and the connector name.
 sed -i 's/^function isSpacewarKernel() {$/&\n    return true;/' "$ext/extension.js"
 sed -i "s/connector.startsWith('DSI-')/connector.startsWith('Meta-')/" "$ext/logic.js"
@@ -47,6 +48,23 @@ grep -q '    return true;' "$ext/extension.js" && grep -q "'Meta-'" "$ext/logic.
 apt-get -qq install -y --no-install-recommends fonts-inter-variable >/dev/null
 cp "$src/desktop/99_spacewar.gschema.override" "$src/extras/99_spacewar-workstation.gschema.override" /usr/share/glib-2.0/schemas/
 glib-compile-schemas --strict /usr/share/glib-2.0/schemas
+# The theme is only a default: a clean profile gets it, a chosen wallpaper stays.
+profile=$(runuser -u tester -- mktemp -d)
+setting() { runuser -u tester -- env XDG_CONFIG_HOME="$profile" GSETTINGS_BACKEND=keyfile gsettings "$@"; }
+rassvet=/usr/share/backgrounds/spacewar/rassvet.jpg
+for want in "background picture-uri 'file://$rassvet'" "background picture-uri-dark 'file://$rassvet'" \
+    "background picture-options 'zoom'" "background primary-color '#0a0510'" \
+    "interface accent-color 'pink'" "interface color-scheme 'prefer-dark'"; do
+    read -r schema key value <<<"$want"
+    got=$(setting get "org.gnome.desktop.$schema" "$key")
+    [[ $got == "$value" ]] || { echo "FAIL default $schema $key: $got"; exit 1; }
+done
+setting set org.gnome.desktop.background picture-uri file:///home/tester/own.jpg
+glib-compile-schemas --strict /usr/share/glib-2.0/schemas
+[[ $(setting get org.gnome.desktop.background picture-uri) == "'file:///home/tester/own.jpg'" ]] ||
+    { echo 'FAIL the chosen wallpaper is lost'; exit 1; }
+test -f "$rassvet"
+rm -rf "${profile:?}"
 cp "$src/extras/touch/test-shell.js" "$src/extras/touch/test-menu-mocks.py" "$src/extras/touch/erase-client.py" /home/tester/
 chown -R tester: /home/tester
 install -d -o tester -m700 /run/user/test

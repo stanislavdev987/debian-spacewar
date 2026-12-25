@@ -9,6 +9,7 @@ version=$(python3 -IB ci/public.py --version spacewar-workstation)
 root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
 bash touch/install.sh "$root"
+bash backgrounds/install.sh "$root"
 bash build-server/install.sh --stage "$root"
 bash network/install.sh --stage "$root"
 install -Dm755 spacewar-accept "$root/usr/bin/spacewar-accept"

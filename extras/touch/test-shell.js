@@ -526,7 +526,7 @@ async function look() {
         const [x, , w] = box(button.menu.actor);
         must(x >= 0 && x + w <= 720.01, `${name} is cut off: ${x}+${w}`);
         const color = button.get_theme_node().get_background_color().to_string();
-        must(color === '#4b4170ff', `${name}: open button is ${color}`);
+        must(color === '#4a2149ff', `${name}: open button is ${color}`);
         await shot(name, 1600);
         button.menu.close(false);
         await sleep(300);
@@ -547,7 +547,7 @@ async function look() {
         });
         await until(`network ${text}`, () => view._text.text === text && view._text.has_style_class_name('spacewar-weak') === weak);
         const color = view._text.get_theme_node().get_foreground_color().to_string();
-        must(color === (weak ? '#a79fc6ff' : '#ffffffff'), `${text} is ${color}`);
+        must(color === (weak ? '#bf98b6ff' : '#ffffffff'), `${text} is ${color}`);
     };
     const battery = async (percent, state, icon, low = false) => {
         await set('org.freedesktop.UPower', '/org/freedesktop/UPower/devices/DisplayDevice', 'org.freedesktop.UPower.Device',
