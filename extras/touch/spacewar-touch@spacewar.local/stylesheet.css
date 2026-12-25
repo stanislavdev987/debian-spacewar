@@ -1,24 +1,25 @@
 /* Colours of the panel, in one place. St has no CSS variables.
- *   #1d1631  panel and the strip beside the camera
- *   #4b4170  button with an open menu
+ *   #170b1c  panel and the strip beside the camera
+ *   #4a2149  button with an open menu
  *   #ffffff  text and icons
- *   #a79fc6  weak or missing mobile network
+ *   #bf98b6  weak or missing mobile network
  *   #ffb4ab  battery up to 15%
  * of the quick settings menu:
- *   #352a57  background of the menu, #5d5088 its border and a pressed tile
- *   #4b4170  tile, card and button
- *   #6a5c98  circle that is off, separator
- *   #ffffff  text, circle that is on and the slider fill, #2a2144 on them
- *   #ddd5f6  second line
- *   #2a2144  track of a slider
+ *   #2c1433  background of the menu, #672f61 its border and a pressed tile
+ *   #4a2149  tile, card and button
+ *   #7b3a71  circle that is off, separator
+ *   #ffffff  text, handles of sliders and switches
+ *   #ff8cc4  circle that is on, slider fill, today, switch that is on, #2a0f2b on them
+ *   #f3d3e5  second line
+ *   #2a0f2b  track of a slider
  * and of the keyboard:
- *   #1a1430  background
- *   #4a4163  letters, space
- *   #2f2747  service keys and digits
- *   #d9d1ff  pressed or latched key, Enter, long press window, with #2a2144 on it
- *   #cfc6ec  digit in the corner */
+ *   #160a1a  background
+ *   #4a2149  letters, space
+ *   #2b1530  service keys and digits
+ *   #ff8cc4  pressed or latched key, Enter, long press window, with #2a0f2b on it
+ *   #f0c4dd  digit in the corner */
 #panel.spacewar-phone, .spacewar-camera-strip, .spacewar-seam {
-    background-color: #1d1631;
+    background-color: #170b1c;
 }
 #panel.spacewar-phone .panel-button {
     color: #ffffff;
@@ -28,27 +29,27 @@
 #panel.spacewar-phone .panel-button:focus,
 #panel.spacewar-phone .panel-button.clock-display:active,
 #panel.spacewar-phone .panel-button.clock-display:focus {
-    background-color: #4b4170 !important;
+    background-color: #4a2149 !important;
 }
 #panel .spacewar-status-text.spacewar-weak {
-    color: #a79fc6;
+    color: #bf98b6;
 }
 #panel .spacewar-low {
     color: #ffb4ab;
 }
 #keyboard.spacewar-keyboard {
-    background-color: #1a1430;
+    background-color: #160a1a;
 }
 #keyboard.spacewar-keyboard .spacewar-letter,
 #keyboard.spacewar-keyboard .spacewar-space {
-    background-color: #4a4163;
+    background-color: #4a2149;
     color: #ffffff;
 }
 #keyboard.spacewar-keyboard .emoji-panel .keyboard-key,
 #keyboard.spacewar-keyboard .default-key,
 #keyboard.spacewar-keyboard .spacewar-service,
 #keyboard.spacewar-keyboard .spacewar-digit {
-    background-color: #2f2747;
+    background-color: #2b1530;
     color: #ffffff;
 }
 #keyboard.spacewar-keyboard .emoji-page .keyboard-key {
@@ -58,25 +59,25 @@
 #keyboard.spacewar-keyboard .keyboard-key:active,
 #keyboard.spacewar-keyboard .keyboard-key:checked,
 #keyboard.spacewar-keyboard .keyboard-key:latched {
-    background-color: #d9d1ff;
-    color: #2a2144;
+    background-color: #ff8cc4;
+    color: #2a0f2b;
 }
 #keyboard.spacewar-keyboard .spacewar-hint {
-    color: #cfc6ec;
+    color: #f0c4dd;
 }
 #keyboard.spacewar-keyboard .keyboard-key:active .spacewar-hint {
-    color: #2a2144;
+    color: #2a0f2b;
 }
 .spacewar-subkeys {
-    -arrow-background-color: #d9d1ff;
+    -arrow-background-color: #ff8cc4;
 }
 .spacewar-subkeys .keyboard-key {
     background-color: transparent;
-    color: #2a2144;
+    color: #2a0f2b;
 }
 .spacewar-subkeys .keyboard-key:active,
 .spacewar-subkeys .keyboard-key:hover {
-    background-color: #2a2144;
+    background-color: #2a0f2b;
     color: #ffffff;
 }
 /* The lock screen keeps its own background. */
@@ -88,7 +89,7 @@
     spacing: 2px;
 }
 .spacewar-lock .unlock-dialog-clock .unlock-dialog-clock-date {
-    color: #e9e4ff;
+    color: #fde8f3;
     font-size: 23px;
     font-weight: 500;
     text-shadow: 0 1px 8px rgba(0, 0, 0, 0.45);
@@ -118,14 +119,14 @@
 .spacewar-shade-top {
     height: 300px;
     background-gradient-direction: vertical;
-    background-gradient-start: rgba(16, 11, 32, 0.5);
-    background-gradient-end: rgba(16, 11, 32, 0);
+    background-gradient-start: rgba(18, 6, 20, 0.5);
+    background-gradient-end: rgba(18, 6, 20, 0);
 }
 .spacewar-shade-bottom {
     height: 240px;
     background-gradient-direction: vertical;
-    background-gradient-start: rgba(16, 11, 32, 0);
-    background-gradient-end: rgba(16, 11, 32, 0.55);
+    background-gradient-start: rgba(18, 6, 20, 0);
+    background-gradient-end: rgba(18, 6, 20, 0.55);
 }
 .spacewar-wide .spacewar-shade-top {
     height: 200px;
@@ -135,7 +136,7 @@
 }
 .spacewar-lock-hint {
     spacing: 12px;
-    color: #e3dcfa;
+    color: #f7dcec;
     font-size: 17px;
     font-weight: 500;
     text-shadow: 0 1px 6px rgba(0, 0, 0, 0.5);
@@ -144,7 +145,7 @@
     width: 64px;
     height: 64px;
     border-radius: 32px;
-    background-color: #4a3f70;
+    background-color: #4a2149;
     color: #ffffff;
 }
 .spacewar-lock-circle StIcon {
@@ -158,8 +159,8 @@
 .spacewar-lock .login-dialog-prompt-layout .user-icon {
     icon-size: 92px;
     border-radius: 46px;
-    background-color: #d9d1ff;
-    color: #2a2144;
+    background-color: #ff8cc4;
+    color: #2a0f2b;
 }
 .spacewar-lock.spacewar-wide .login-dialog-prompt-layout .user-icon {
     icon-size: 104px;
@@ -185,8 +186,8 @@
     width: 104px;
     height: 104px;
     border-radius: 52px;
-    background-color: #d9d1ff;
-    color: #2a2144;
+    background-color: #ff8cc4;
+    color: #2a0f2b;
     font-size: 44px;
     font-weight: 600;
 }
@@ -204,9 +205,9 @@
     height: 50px;
     padding: 0 3px 0 19px;
     border-radius: 26px;
-    border: 1px solid #8f84bd;
-    background-color: #4b4170;
-    color: #ddd5f6;
+    border: 1px solid #c3689f;
+    background-color: #4a2149;
+    color: #f3d3e5;
     font-size: 18px;
     font-weight: 500;
 }
@@ -214,8 +215,8 @@
     width: 44px;
     height: 44px;
     border-radius: 22px;
-    background-color: #ffffff;
-    color: #2a2144;
+    background-color: #ff8cc4;
+    color: #2a0f2b;
 }
 .spacewar-preview-go StIcon {
     icon-size: 22px;
@@ -223,7 +224,7 @@
 .spacewar-initial {
     font-size: 38px;
     font-weight: 600;
-    color: #2a2144;
+    color: #2a0f2b;
 }
 .spacewar-side .spacewar-initial {
     font-size: 24px;
@@ -238,8 +239,8 @@
     padding: 0 5px 0 12px;
     spacing: 4px;
     border-radius: 30px;
-    border: 1px solid #8f84bd;
-    background-color: #4b4170;
+    border: 1px solid #c3689f;
+    background-color: #4a2149;
 }
 .spacewar-lock.spacewar-wide .spacewar-capsule {
     height: 50px;
@@ -261,11 +262,11 @@
     width: 46px;
     height: 46px;
     border-radius: 23px;
-    background-color: #ffffff;
-    color: #2a2144;
+    background-color: #ff8cc4;
+    color: #2a0f2b;
 }
 .spacewar-go:active {
-    background-color: #d9d1ff;
+    background-color: #ffc4e1;
 }
 .spacewar-side .spacewar-go {
     width: 40px;
@@ -278,11 +279,11 @@
 .spacewar-cancel {
     padding: 6px 18px;
     border-radius: 12px;
-    color: #d9d1ff;
+    color: #ff8cc4;
     font-size: 16px;
 }
 .spacewar-cancel:active {
-    background-color: #4b4170;
+    background-color: #4a2149;
 }
 /* Notifications and the player as cards. */
 .spacewar-lock .unlock-dialog-notifications-container {
@@ -296,14 +297,14 @@
     margin: 0;
     padding: 16px 18px;
     border-radius: 22px;
-    background-color: #4a3f70;
+    background-color: #4a2149;
     color: #ffffff;
 }
 .spacewar-lock.spacewar-wide .unlock-dialog-notification-source {
     padding: 14px 16px;
 }
 .spacewar-lock .unlock-dialog-notification-source.critical {
-    background-color: #6a5c98;
+    background-color: #7b3a71;
 }
 .spacewar-lock .unlock-dialog-notification-icon {
     width: 24px;
@@ -312,7 +313,7 @@
     padding: 10px;
     border-radius: 12px;
     background-color: #ffffff;
-    color: #2a2144;
+    color: #2a0f2b;
 }
 .spacewar-lock .unlock-dialog-notification-label {
     margin: 0;
@@ -323,24 +324,24 @@
 .spacewar-lock .unlock-dialog-notification-count-text {
     font-size: 16px;
     font-weight: normal;
-    color: #e3dcfa;
+    color: #f7dcec;
     margin: 0;
     padding: 0;
     background-color: transparent;
 }
 .spacewar-card-time {
     font-size: 14px;
-    color: #d5ccf2;
+    color: #f2cfe3;
 }
 .spacewar-play {
     width: 44px;
     height: 44px;
     border-radius: 22px;
-    background-color: #6a5c98;
+    background-color: #7b3a71;
     color: #ffffff;
 }
 .spacewar-play:active {
-    background-color: #8f84bd;
+    background-color: #c3689f;
 }
 .spacewar-play StIcon {
     icon-size: 20px;
@@ -355,7 +356,8 @@
     color: #fff;
 }
 .spacewar-touch-key:active, .spacewar-touch-key:checked {
-    background-color: #3584e4;
+    background-color: #ff8cc4;
+    color: #2a0f2b;
 }
 /* The cutout reservation is a transparent owned actor. Keep all theme
  * background, opacity and corner-radius settings on the panel itself. */
@@ -540,9 +542,9 @@
 .spacewar-menu .quick-settings {
     width: 390px;
     padding: 14px;
-    border: 1px solid #5d5088;
+    border: 1px solid #672f61;
     border-radius: 30px;
-    background-color: #352a57;
+    background-color: #2c1433;
     color: #ffffff;
 }
 /* Three tiles of 196 px. */
@@ -561,7 +563,7 @@
     min-width: 0;
     max-width: 640px;
     border-radius: 22px;
-    background-color: #4b4170;
+    background-color: #4a2149;
 }
 .spacewar-menu .quick-toggle,
 .spacewar-menu .quick-toggle:checked,
@@ -570,13 +572,13 @@
     min-width: 0;
     max-width: 640px;
     color: #ffffff !important;
-    background-color: #4b4170 !important;
+    background-color: #4a2149 !important;
 }
 .spacewar-menu .quick-toggle {
     border-radius: 22px;
 }
 .spacewar-menu .quick-toggle:active {
-    background-color: #5d5088 !important;
+    background-color: #672f61 !important;
 }
 .spacewar-menu .quick-toggle > StBoxLayout {
     spacing: 10px;
@@ -593,16 +595,16 @@
     padding: 11px;
     border-radius: 22px;
     color: #ffffff;
-    background-color: #6a5c98;
+    background-color: #7b3a71;
 }
 .spacewar-menu .quick-toggle:checked .quick-toggle-icon,
 .spacewar-menu .spacewar-invert.quick-toggle .quick-toggle-icon {
-    color: #2a2144;
-    background-color: #ffffff;
+    color: #2a0f2b;
+    background-color: #ff8cc4;
 }
 .spacewar-menu .spacewar-invert.quick-toggle:checked .quick-toggle-icon {
     color: #ffffff;
-    background-color: #6a5c98;
+    background-color: #7b3a71;
 }
 .spacewar-menu .quick-toggle .quick-toggle-title {
     font-size: 16px;
@@ -611,7 +613,7 @@
 .spacewar-menu .quick-toggle .quick-toggle-subtitle {
     font-size: 14px;
     font-weight: 400;
-    color: #ddd5f6;
+    color: #f3d3e5;
 }
 .spacewar-menu .quick-toggle-has-menu .quick-toggle-separator {
     width: 0;
@@ -624,11 +626,11 @@
     width: 16px;
     padding: 0 7px 0 17px;
     border-radius: 0 22px 22px 0;
-    color: #ddd5f6 !important;
+    color: #f3d3e5 !important;
     background-color: transparent !important;
 }
 .spacewar-menu .quick-toggle-has-menu .quick-toggle-menu-button:active {
-    background-color: #5d5088 !important;
+    background-color: #672f61 !important;
 }
 .spacewar-menu .quick-toggle-menu-button StIcon {
     icon-size: 16px;
@@ -643,23 +645,23 @@
     height: 52px;
     border-radius: 26px;
     color: #ffffff;
-    background-color: #4b4170;
+    background-color: #4a2149;
 }
 .spacewar-menu .spacewar-round StIcon {
     icon-size: 24px;
 }
 .spacewar-menu .spacewar-round:active {
-    background-color: #5d5088;
+    background-color: #672f61;
 }
 .spacewar-menu .spacewar-round:checked {
-    color: #2a2144;
-    background-color: #ffffff;
+    color: #2a0f2b;
+    background-color: #ff8cc4;
 }
 
 /* Sliders. */
 .spacewar-menu .spacewar-slider {
     border-radius: 22px;
-    background-color: #4b4170;
+    background-color: #4a2149;
 }
 .spacewar-menu .spacewar-card {
     height: 85px;
@@ -682,8 +684,8 @@
     height: 44px;
     color: #ffffff;
     -barlevel-height: 8px;
-    -barlevel-background-color: #2a2144;
-    -barlevel-active-background-color: #ffffff;
+    -barlevel-background-color: #2a0f2b;
+    -barlevel-active-background-color: #ff8cc4;
     -slider-handle-radius: 11px;
 }
 .spacewar-menu .spacewar-device {
@@ -692,7 +694,7 @@
     padding: 0 6px;
     border-radius: 12px;
     font-size: 14px;
-    color: #ddd5f6;
+    color: #f3d3e5;
 }
 .spacewar-menu .spacewar-device > StBoxLayout {
     spacing: 4px;
@@ -704,7 +706,7 @@
     icon-size: 14px;
 }
 .spacewar-menu .spacewar-device:active {
-    background-color: #5d5088;
+    background-color: #672f61;
 }
 
 /* Settings and power. */
@@ -717,10 +719,10 @@
     font-size: 16px;
     font-weight: 600;
     color: #ffffff;
-    background-color: #4b4170;
+    background-color: #4a2149;
 }
 .spacewar-menu .spacewar-wide-button:active {
-    background-color: #5d5088;
+    background-color: #672f61;
 }
 
 /* The card of an open list. */
@@ -730,7 +732,7 @@
     border: 0;
     border-radius: 22px;
     color: #ffffff;
-    background-color: #4b4170;
+    background-color: #4a2149;
 }
 .spacewar-menu .quick-toggle-menu .header {
     padding-bottom: 6px;
@@ -741,11 +743,11 @@
     padding: 11px;
     border-radius: 22px;
     color: #ffffff;
-    background-color: #6a5c98;
+    background-color: #7b3a71;
 }
 .spacewar-menu .quick-toggle-menu .header .icon.active {
-    color: #2a2144;
-    background-color: #ffffff;
+    color: #2a0f2b;
+    background-color: #ff8cc4;
 }
 .spacewar-menu .quick-toggle-menu .header .title {
     font-size: 18px;
@@ -760,17 +762,17 @@
     color: #ffffff;
 }
 .spacewar-menu .quick-toggle-menu .popup-menu-item:active {
-    background-color: #5d5088 !important;
+    background-color: #672f61 !important;
 }
 .spacewar-menu .quick-toggle-menu .popup-menu-item StIcon {
     icon-size: 18px;
 }
 .spacewar-menu .quick-toggle-menu .popup-menu-item.popup-inactive-menu-item {
-    color: #ddd5f6;
+    color: #f3d3e5;
 }
 .spacewar-menu .quick-toggle-menu .popup-separator-menu-item .popup-separator-menu-item-separator {
     height: 1px;
-    background-color: #6a5c98;
+    background-color: #7b3a71;
 }
 .spacewar-menu .quick-toggle-menu .popup-separator-menu-item {
     min-height: 0;
@@ -782,7 +784,7 @@
 .spacewar-datemenu .spacewar-switch .toggle-switch:hover {
     width: 46px;
     height: 28px;
-    background-color: #6a5c98;
+    background-color: #7b3a71;
 }
 .spacewar-menu .spacewar-switch .toggle-switch .handle,
 .spacewar-datemenu .spacewar-switch .toggle-switch .handle {
@@ -795,23 +797,23 @@
 .spacewar-menu .spacewar-switch .toggle-switch:checked:hover,
 .spacewar-datemenu .spacewar-switch .toggle-switch:checked,
 .spacewar-datemenu .spacewar-switch .toggle-switch:checked:hover {
-    background-color: #ffffff;
+    background-color: #ff8cc4;
 }
 .spacewar-menu .spacewar-switch .toggle-switch:checked .handle,
 .spacewar-datemenu .spacewar-switch .toggle-switch:checked .handle {
-    background-color: #2a2144;
+    background-color: #2a0f2b;
 }
 .spacewar-menu .device-subtitle {
-    color: #ddd5f6;
+    color: #f3d3e5;
 }
 
 /* The window of the clock: date, calendar, notifications. */
 .spacewar-datemenu .datemenu-popover {
     width: 390px;
     padding: 14px;
-    border: 1px solid #5d5088;
+    border: 1px solid #672f61;
     border-radius: 30px;
-    background-color: #352a57;
+    background-color: #2c1433;
     color: #ffffff;
 }
 .spacewar-datemenu-wide .datemenu-popover {
@@ -845,7 +847,7 @@
 .spacewar-datemenu .datemenu-today-button .day-label {
     font-size: 14px;
     font-weight: 400;
-    color: #ddd5f6;
+    color: #f3d3e5;
 }
 .spacewar-datemenu .datemenu-today-button .date-label {
     font-size: 22px;
@@ -859,7 +861,7 @@
     margin: 0;
     border: 0;
     border-radius: 22px;
-    background-color: #4b4170;
+    background-color: #4a2149;
     color: #ffffff;
     box-shadow: none;
 }
@@ -867,7 +869,7 @@
 .spacewar-datemenu .world-clocks-button:active,
 .spacewar-datemenu .weather-button:active,
 .spacewar-datemenu .message:active {
-    background-color: #5d5088;
+    background-color: #672f61;
 }
 .spacewar-datemenu .calendar {
     padding: 14px 13px 10px;
@@ -888,7 +890,7 @@
     color: #ffffff;
 }
 .spacewar-datemenu .calendar .pager-button:active {
-    background-color: #5d5088;
+    background-color: #672f61;
 }
 .spacewar-datemenu .calendar .pager-button StIcon {
     icon-size: 18px;
@@ -910,7 +912,7 @@
     border: 0;
     background-color: transparent !important;
     font-size: 12px;
-    color: #ddd5f6;
+    color: #f3d3e5;
 }
 .spacewar-datemenu .calendar .calendar-day {
     width: 42px;
@@ -930,14 +932,14 @@
 }
 .spacewar-datemenu .calendar .calendar-day:selected,
 .spacewar-datemenu .calendar .calendar-day:active {
-    background-color: #5d5088;
+    background-color: #672f61;
 }
 .spacewar-datemenu .calendar .calendar-day.calendar-other-month {
-    color: #9d91c4;
+    color: #bb8fb1;
 }
 .spacewar-datemenu .calendar .calendar-day.calendar-today {
-    background-color: #ffffff;
-    color: #2a2144;
+    background-color: #ff8cc4;
+    color: #2a0f2b;
     font-weight: 700;
 }
 .spacewar-datemenu .message-list {
@@ -974,7 +976,7 @@
     border-radius: 999px !important;
     min-width: 20px !important;
     min-height: 20px !important;
-    background-color: #6a5c98;
+    background-color: #7b3a71;
     color: #ffffff;
 }
 .spacewar-datemenu .message .message-title {
@@ -986,12 +988,12 @@
 }
 .spacewar-datemenu .message .event-time {
     font-size: 13px;
-    color: #ddd5f6;
+    color: #f3d3e5;
 }
 .spacewar-datemenu .message-list-placeholder {
     margin: 0 0 60px;
     padding: 12px 0;
-    color: #ddd5f6;
+    color: #f3d3e5;
     spacing: 10px;
 }
 .spacewar-datemenu .message-list-controls {
@@ -1006,13 +1008,13 @@
     padding: 0 18px;
     border: 0;
     border-radius: 18px;
-    background-color: #4b4170;
+    background-color: #4a2149;
     color: #ffffff;
     font-weight: 600;
 }
 .spacewar-datemenu .message-list-controls .dnd-button:active,
 .spacewar-datemenu .message-list-controls .message-list-clear-button:active {
-    background-color: #5d5088;
+    background-color: #672f61;
 }
 .spacewar-datemenu .message-list-controls StBoxLayout {
     spacing: 12px;

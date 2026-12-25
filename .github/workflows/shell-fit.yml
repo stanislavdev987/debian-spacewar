@@ -4,6 +4,7 @@ on:
   push:
     paths:
       - extras/touch/**
+      - extras/backgrounds/**
       - desktop/monitors.xml
       - desktop/99_spacewar.gschema.override
       - extras/99_spacewar-workstation.gschema.override
@@ -11,6 +12,7 @@ on:
   pull_request:
     paths:
       - extras/touch/**
+      - extras/backgrounds/**
       - desktop/monitors.xml
       - desktop/99_spacewar.gschema.override
       - extras/99_spacewar-workstation.gschema.override

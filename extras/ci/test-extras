@@ -24,7 +24,7 @@ python3 -B desktop/test-apps.py
 bash -n extras/build-server/tests/test-integration.sh
 bash -n extras/ci/qemu-userspace.sh
 bash -n desktop/spacewar-graphics
-for path in extras/{test-desktop.sh,package.sh,finalize,ci/{test-extras,release,finish-image,sources.sh,test-system.sh,package-probe.sh},touch/*.sh,network/*.sh,build-server/{*.sh,bin/*}}; do bash -n "$path"; done
+for path in extras/{test-desktop.sh,package.sh,finalize,ci/{test-extras,release,finish-image,sources.sh,test-system.sh,package-probe.sh},backgrounds/*.sh,touch/*.sh,network/*.sh,build-server/{*.sh,bin/*}}; do bash -n "$path"; done
 python3 -B extras/ci/source-pack.py --check
 python3 -B extras/personal/test_personal.py
 python3 -B extras/personal/prepare.py probe --work "${RUNNER_TEMP:-/tmp}"
