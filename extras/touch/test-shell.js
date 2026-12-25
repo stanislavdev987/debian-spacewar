@@ -104,9 +104,11 @@ function checkSide(ext, portrait, rotation, edge) {
         const from = rotation === 1 ? width - edge : 0;
         must(bx >= from - 0.5 && bx + bw <= from + edge + 0.5 && by >= -0.5 && by + bh <= height + 0.5,
             `turned ${rotation}: mark ${i} at ${m.box} leaves the strip`);
+        // Actors are as high as the panel was across, what is drawn is about as high as
+        // wide and at most 20: these squares around the centres must not touch.
+        const tall = k => Math.min(k.box[2], k.box[3], 20);
         for (const other of found.slice(i + 1)) {
-            const [ox, oy, ow, oh] = other.box;
-            must(bx >= ox + ow - 0.5 || ox >= bx + bw - 0.5 || by >= oy + oh - 0.5 || oy >= by + bh - 0.5,
+            must(Math.abs(m.y - other.y) >= (tall(m) + tall(other)) / 2 || Math.abs(m.x - other.x) >= (m.box[2] + other.box[2]) / 2,
                 `turned ${rotation}: ${m.box} overlaps ${other.box}`);
         }
     });
