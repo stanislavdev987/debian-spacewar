@@ -15,12 +15,16 @@ export function panelLayout([, monitors, logical, config]) {
     const portrait = rotation % 2 === 0;
     return {
         scale, portrait,
-        inset: rotation === 0 ? Math.ceil(187.83 / scale) : 0,
+        // In landscape the bar stands in the camera strip and keeps the portrait arrangement.
+        inset: rotation === 2 ? 0 : Math.ceil(187.83 / scale),
         edge, side: ['top', 'right', 'bottom', 'left'][rotation],
         // 200% landscape clipped the unlock keyboard on A063.
         scales: mode[5].filter(s => s >= 1 && s <= (portrait ? 2 : 1.5)),
     };
 }
+
+// The panel stands on its side in the camera strip when the camera is left or right.
+export const onSide = layout => layout?.side === 'left' || layout?.side === 'right';
 
 // Radius of the screen corners in physical pixels: rounded_corner_radius in the phone's
 // screen description, LineageOS android_device_nothing_Spacewar.

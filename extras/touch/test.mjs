@@ -18,7 +18,7 @@ test('A063: безопасная область камеры при всех м�
             const p = panelLayout(state(rotation, scale));
             assert.equal(p.side, side);
             assert(p.edge * scale >= 135.65);
-            assert.equal(p.inset, rotation === 0 ? Math.ceil(187.83 / scale) : 0);
+            assert.equal(p.inset, rotation === 2 ? 0 : Math.ceil(187.83 / scale));
             assert.deepEqual(p.scales, scales.slice(0, rotation % 2 ? 3 : 5));
         }
     }

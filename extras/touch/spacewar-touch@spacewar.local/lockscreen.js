@@ -11,6 +11,7 @@ import St from 'gi://St';
 import * as Layout from 'resource:///org/gnome/shell/ui/layout.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as MessageTray from 'resource:///org/gnome/shell/ui/messageTray.js';
+import {barHeight} from './menu.js';
 
 const {CENTER, FILL, START} = Clutter.ActorAlign;
 const COLUMN = 400;
@@ -355,7 +356,7 @@ export class LockScreen {
         const part = Math.max(0, Math.min(1, this._adjustment.value));
         const typing = !!Main.keyboard?.visible;
         const bottom = height - (typing && part > 0 ? Main.keyboard.keyboardActor.height : 0);
-        const panel = Main.panel.height;
+        const panel = barHeight();
         const {side, edge = 0} = this._hooks.screen() ?? {};
         const left = wide && side === 'left' ? edge : 0;
         const right = width - (wide && side === 'right' ? edge : 0);

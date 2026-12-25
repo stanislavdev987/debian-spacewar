@@ -4,7 +4,7 @@ import St from 'gi://St';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 
 import {ageText} from './logic.js';
-import {fitPointer, follow} from './menu.js';
+import {barHeight, fitPointer, follow} from './menu.js';
 
 const {VERTICAL, HORIZONTAL} = Clutter.Orientation;
 const {START, END, FILL} = Clutter.ActorAlign;
@@ -83,7 +83,7 @@ export class DateMenu {
         if (!monitor || !fitPointer(this._menu, this._button, this._landscape))
             return;
         const area = Main.layoutManager.getWorkAreaForMonitor(monitor.index);
-        const room = area.y + area.height - monitor.y - Main.panel.height;
+        const room = area.y + area.height - monitor.y - barHeight();
         this._menu._boxPointer.style += ` max-height: ${Math.floor(room)}px;`;
     }
 
