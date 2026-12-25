@@ -817,6 +817,8 @@ export default class SpacewarTouch extends Extension {
         });
         this._visibilityId = actor.connect('visibility-changed', () => {
             if (!actor.visible) {
+                if (this._erasing)
+                    this._eraseWrapper(false);
                 this._releasedEarly = undefined;
                 this._manual = false;
                 this._clear();
@@ -889,9 +891,28 @@ export default class SpacewarTouch extends Extension {
         controller.commit = this._commitWrapper;
         controller.keyvalPress = this._pressWrapper;
         controller.keyvalRelease = this._releaseWrapper;
+        // GNOME erases by asking the app to delete the text before the cursor. WebKitGTK
+        // ignores that request, the real key works everywhere and repeats while held.
+        if (typeof controller.toggleDelete !== 'function')
+            return;
+        this._eraseOrig = controller.toggleDelete;
+        this._eraseWrapper = on => {
+            if (!!on === !!this._erasing)
+                return;
+            this._erasing = !!on;
+            if (on)
+                controller.keyvalPress(Clutter.KEY_BackSpace);
+            else
+                controller.keyvalRelease(Clutter.KEY_BackSpace);
+        };
+        controller.toggleDelete = this._eraseWrapper;
     }
 
     _unwrapController(controller = this._controller) {
+        if (this._erasing)
+            this._eraseWrapper(false);
+        this._restoreIfOwned(controller, 'toggleDelete', this._eraseWrapper, this._eraseOrig);
+        this._eraseWrapper = this._eraseOrig = null;
         this._restoreIfOwned(controller, 'commit', this._commitWrapper, this._commitOrig);
         this._restoreIfOwned(controller, 'keyvalPress', this._pressWrapper, this._pressOrig);
         this._restoreIfOwned(controller, 'keyvalRelease', this._releaseWrapper, this._releaseOrig);
