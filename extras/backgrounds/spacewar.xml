@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE wallpapers SYSTEM "gnome-wp-list.dtd">
+<wallpapers>
+  <wallpaper deleted="false">
+    <name>Рассвет</name>
+    <filename>/usr/share/backgrounds/spacewar/rassvet.jpg</filename>
+    <options>zoom</options>
+    <pcolor>#0a0510</pcolor>
+  </wallpaper>
+  <wallpaper deleted="false">
+    <name>Затмение</name>
+    <filename>/usr/share/backgrounds/spacewar/zatmenie.jpg</filename>
+    <options>zoom</options>
+    <pcolor>#0a0510</pcolor>
+  </wallpaper>
+  <wallpaper deleted="false">
+    <name>Кольцо</name>
+    <filename>/usr/share/backgrounds/spacewar/kolco.jpg</filename>
+    <options>zoom</options>
+    <pcolor>#0a0510</pcolor>
+  </wallpaper>
+</wallpapers>

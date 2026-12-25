@@ -2,3 +2,12 @@
 [org.gnome.desktop.interface]
 font-name='Inter Variable 11'
 document-font-name='Inter Variable 11'
+accent-color='pink'
+color-scheme='prefer-dark'
+
+# Defaults only: a wallpaper or a style that the user has chosen stays.
+[org.gnome.desktop.background]
+picture-uri='file:///usr/share/backgrounds/spacewar/rassvet.jpg'
+picture-uri-dark='file:///usr/share/backgrounds/spacewar/rassvet.jpg'
+picture-options='zoom'
+primary-color='#0a0510'
