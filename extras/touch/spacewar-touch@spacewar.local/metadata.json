@@ -4,5 +4,5 @@
   "description": "Nothing Phone (1) panel, screen lock, display scaling, window controls and keyboard shortcuts",
   "shell-version": ["48"],
   "session-modes": ["user", "unlock-dialog"],
-  "version": 18
+  "version": 21
 }
