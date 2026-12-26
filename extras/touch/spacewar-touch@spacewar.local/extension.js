@@ -22,7 +22,7 @@ import {barHeight, Menu} from './menu.js';
 import {Keys} from './keys.js';
 import {LockScreen} from './lockscreen.js';
 import {DockArea} from './dock.js';
-import {Moves, Presses} from './moves.js';
+import {Moves} from './moves.js';
 import {Motion} from './spring.js';
 
 const KBSETTING = 'screen-keyboard-enabled';
@@ -228,9 +228,6 @@ export default class SpacewarTouch extends Extension {
         this._synthetic = false;
         this._overrideHardware = false;
         this._physicalNodes = new Set();
-        this._keyPresses = new Presses();
-        this._keyPresses.watch(Main.layoutManager.keyboardBox, actor =>
-            actor.has_style_class_name?.('keyboard-key') ? {scale: 0.86} : null);
         // Patch only the instance in the user's Shell, never shell resources or GDM.
         this._watchKeyboard(Main.layoutManager.keyboardBox, 'child-added', () => this._queueAttach());
         this._watchKeyboard(Main.layoutManager.keyboardBox, 'child-removed', () => this._queueAttach());
@@ -261,8 +258,6 @@ export default class SpacewarTouch extends Extension {
         this._detach();
         this._gone = this._broken = null;
         this._physicalNodes.clear();
-        this._keyPresses?.destroy();
-        this._keyPresses = null;
         this._udev = this._seat = null;
     }
 
