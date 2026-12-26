@@ -57,6 +57,8 @@ async function display(scale, rotation) {
             [serial, 1, [[0, 0, exact, rotation, true, [[spec[0], mode[0], {}]]]], {}]));
     }
     await sleep(700);
+    // The panel slides into its new place after a rotation: measured once it is there.
+    await until('the panel in its place', () => Main.panel.translation_y === 0);
     return exact;
 }
 
@@ -3282,6 +3284,395 @@ async function genie() {
     print('OK 9: no motion with animations off');
 }
 
+// The motion of the sketch with a real finger: the windows of the battery and the clock,
+// press feedback, the slider, the month, notifications, the rotation and the lock screen.
+async function motion() {
+    Main.overview.hide();
+    await until('desktop', () => !Main.overview.visible);
+    Main.extensionManager.disableExtension(UUID);
+    await until('disable', () => !Main.extensionManager.lookup(UUID).stateObj?._active);
+    new Gio.Settings({schema_id: 'org.gnome.shell'}).set_strv('favorite-apps', DOCK_APPS);
+    await display(2, 0);
+    const stockClear = Main.panel.statusArea.dateMenu._messageList._messageView.clear;
+    const ext = () => Main.extensionManager.lookup(UUID).stateObj;
+    const enable = async () => {
+        must(Main.extensionManager.enableExtension(UUID), 'cannot enable the extension');
+        await until('motion', () => ext()?._moves && ext()._layoutKey);
+        await sleep(1000 * PATIENCE);
+    };
+    const disable = async () => {
+        Main.extensionManager.disableExtension(UUID);
+        await until('disable', () => !ext()?._active);
+        await sleep(400);
+    };
+    await enable();
+    const {quickSettings: qs, dateMenu: clock} = Main.panel.statusArea;
+    const touch = Clutter.get_default_backend().get_default_seat()
+        .create_virtual_device(Clutter.InputDeviceType.TOUCHSCREEN_DEVICE);
+    const now = () => GLib.get_monotonic_time();
+    const down = (x, y) => touch.notify_touch_down(now(), 0, x, y);
+    const move = (x, y) => touch.notify_touch_motion(now(), 0, x, y);
+    const up = () => touch.notify_touch_up(now(), 0);
+    const middle = actor => {
+        const [x, y, w, h] = box(actor);
+        return [x + w / 2, y + h / 2];
+    };
+    const tap = async actor => {
+        const [x, y] = middle(actor);
+        down(x, y);
+        await sleep(60);
+        up();
+        await sleep(100);
+    };
+    // A finger that stays down at the end.
+    const drag = async (x, y, dx, dy, {steps = 10, pause = 16} = {}) => {
+        down(x, y);
+        await sleep(40);
+        for (let i = 1; i <= steps; i++) {
+            move(x + dx * i / steps, y + dy * i / steps);
+            await sleep(pause);
+        }
+        await sleep(250);
+    };
+    const full = name => shot(name, global.screen_height);
+    const all = (actor, ok) => [...actor.visible && ok(actor) ? [actor] : [],
+        ...actor.visible ? actor.get_children().flatMap(c => all(c, ok)) : []];
+    const rows = menu => menu === qs.menu ? menu._grid.get_children().filter(c => c.visible && c.height)
+        : [clock._date, clock._calendar, clock._messageList._scrollView];
+    const resting = menu => menu.isOpen && menu._boxPointer.visible && menu._boxPointer.opacity === 255 &&
+        menu._boxPointer.scale_x === 1 && menu._boxPointer.scale_y === 1 && menu._boxPointer.translation_y === 0 &&
+        !menu.box.get_effect('spacewar-reveal') && !menu.box.has_clip &&
+        rows(menu).every(r => r.opacity === 255 && r.translation_y === 0 && r.scale_x === 1);
+    const atRest = what => async menu => until(`${what}: the window at rest`, () => resting(menu),
+        () => `open ${menu.isOpen}, opacity ${menu._boxPointer.opacity}, y ${menu._boxPointer.translation_y}, rows ${rows(menu).map(r => [r.opacity, r.translation_y])}`);
+    const closed = async (what, menu) => {
+        await until(`${what}: closed`, () => !menu._boxPointer.visible && !menu.isOpen && Main.modalCount === 0,
+            () => `visible ${menu._boxPointer.visible}, open ${menu.isOpen}, modal ${Main.modalCount}`);
+        must(!menu.box.get_effect("spacewar-reveal") && !menu.box.has_clip,
+            `${what}: the shader stayed: ${menu.box.get_effect("spacewar-reveal")} ${menu.box.has_clip} ${menu._boxPointer.opacity} ${menu._boxPointer.translation_y}`);
+    };
+
+    // 1: the windows follow the finger from their buttons, and back.
+    for (const [name, button] of [['quick', qs], ['date', clock]]) {
+        const menu = button.menu;
+        const [x, y] = middle(button);
+        await drag(x, y, 0, 150);
+        must(menu.isOpen && menu._boxPointer.visible, `${name}: a finger 150 down did not take the window out`);
+        must(menu._boxPointer.translation_y < 0 && menu.box.get_effect('spacewar-reveal'), `${name}: not half out`);
+        const out = rows(menu);
+        must(out.some(r => r.opacity < 255 || r.translation_y < 0), `${name}: the rows came at once`);
+        await full(`motion-${name}-half`);
+        const at = menu._boxPointer.translation_y;
+        move(x, y + 250);
+        await sleep(200);
+        must(menu._boxPointer.translation_y > at, `${name}: the window does not follow: ${at} to ${menu._boxPointer.translation_y}`);
+        move(x, y + 800);
+        await sleep(200);
+        up();
+        await atRest(`${name}: pulled out`)(menu);
+        must(Main.modalCount === 1, `${name}: modal ${Main.modalCount}`);
+        await full(`motion-${name}-open`);
+        const [mx, my, mw, mh] = box(menu.box);
+        // Up from the lower part of the window, on the frame at its side.
+        await drag(mx + 6, my + mh - 6, 0, -mh * 0.5);
+        must(menu.isOpen && menu._boxPointer.translation_y < 0, `${name}: a finger up did not draw the window back`);
+        for (let i = 1; i <= 8; i++) {
+            move(mx + 6, my + mh - 6 - mh * (0.5 + i * 0.06));
+            await sleep(16);
+        }
+        up();
+        await closed(`${name}: drawn back`, menu);
+        // A short pull does not open it.
+        await drag(x, y, 0, 40, {steps: 4, pause: 60});
+        up();
+        await closed(`${name}: a short pull`, menu);
+        // A tap opens as before, and a press outside closes.
+        await tap(button);
+        await atRest(`${name}: tap`)(menu);
+        down(mx + 2, global.screen_height - 3);
+        await sleep(40);
+        up();
+        await closed(`${name}: a tap outside`, menu);
+        // Taken back in the middle of the way.
+        menu.open(1 << 2);
+        await sleep(120);
+        menu.close(1 << 2);
+        await sleep(100);
+        must(menu._boxPointer.visible && !menu.isOpen, `${name}: closed at once`);
+        menu.open(1 << 2);
+        await atRest(`${name}: reopened on its way`)(menu);
+        menu.close(1 << 2);
+        await closed(`${name}: close`, menu);
+    }
+    print('OK 1: the windows follow the finger from the battery and the clock and go back up');
+
+    // 2: press feedback and the slider.
+    await tap(qs);
+    await atRest('presses')(qs.menu);
+    const round = all(qs.menu.box, a => a.has_style_class_name?.('spacewar-round') && a.reactive)[0];
+    const tile = all(qs.menu.box, a => a.has_style_class_name?.('spacewar-tile') && a.reactive)[0];
+    for (const [name, actor, scale] of [['round button', round, 0.84], ['tile', tile, 0.95]]) {
+        must(actor, `no ${name}`);
+        const [x, y] = name === 'tile' ? [box(actor)[0] + 30, middle(actor)[1]] : middle(actor);
+        down(x, y);
+        await until(`${name} gives way`, () => near(actor.scale_x, scale, 0.005), () => `${actor.scale_x}`);
+        up();
+        await until(`${name} comes back`, () => actor.scale_x === 1, () => `${actor.scale_x}`);
+        await sleep(300);
+        if (name === 'round button')
+            await tap(actor);
+        if (!qs.menu.isOpen)
+            await tap(qs);
+        await atRest(name)(qs.menu);
+    }
+    const slider = all(qs.menu.box, a => a.startDragging && a._handleRadius !== undefined)[0];
+    must(slider, 'no slider');
+    const radius = slider._handleRadius;
+    const [sx, sy] = middle(slider);
+    down(sx, sy);
+    await until('the handle grows', () => near(slider._handleRadius, radius * 1.35, 0.1),
+        () => `${slider._handleRadius} of ${radius}`);
+    await full('motion-slider');
+    up();
+    await until('the handle goes back', () => slider._handleRadius === radius, () => `${slider._handleRadius}`);
+    must(qs.menu.isOpen, 'the slider closed the window');
+    qs.menu.close(1 << 2);
+    await closed('presses', qs.menu);
+    print('OK 2: buttons and tiles give way under the finger, the handle grows');
+
+    // 3: the month slides in.
+    await tap(clock);
+    await atRest('month')(clock.menu);
+    const calendar = clock._calendar;
+    const day = () => calendar.get_children()[calendar._firstDayIndex];
+    const month = () => calendar._selectedDate.getMonth();
+    const first = month();
+    await tap(calendar._forwardButton);
+    await until('month on its way', () => day().translation_x > 0 && day().opacity < 255,
+        () => `${day().translation_x}`);
+    await full('motion-month');
+    must(calendar.has_clip, 'the days leave the card of the calendar');
+    await until('month in place', () => day().translation_x === 0 && day().opacity === 255);
+    must(!calendar.has_clip, 'the calendar stays clipped');
+    must(month() === (first + 1) % 12, `month ${month()} after ${first}`);
+    await tap(calendar._backButton);
+    await until('month from the left', () => day().translation_x < 0, () => `${day().translation_x}`);
+    await until('month in place again', () => day().translation_x === 0);
+    print('OK 3: the month slides in from its side');
+
+    // 4: notifications.
+    const view = clock._messageList._messageView;
+    const notify = title => {
+        const source = new MessageTray.Source({title, iconName: 'software-update-available-symbolic'});
+        Main.messageTray.add(source);
+        source.addNotification(new MessageTray.Notification({source, title, body: 'Проверка движения'}));
+    };
+    ['Обновление', 'Файлы', 'T2'].forEach(notify);
+    const messages = () => all(view, a => !!a.notification);
+    await until('three notifications', () => messages().length === 3 && view.messages.length === 3);
+    await sleep(800 * PATIENCE);
+    let message = messages()[0];
+    let [x, y] = middle(message);
+    await drag(x, y, -60, 0, {steps: 6, pause: 60});
+    must(near(message.translation_x, -60, 3) && message.opacity < 255, `dragged to ${message.translation_x}`);
+    up();
+    await until('a short swipe comes back', () => message.translation_x === 0 && message.opacity === 255,
+        () => `${message.translation_x}`);
+    must(messages().length === 3 && Main.modalCount === 1, `${messages().length} left after a short swipe`);
+    await drag(x, y, -200, 0);
+    await full('motion-swipe');
+    up();
+    await until('a long swipe closes', () => view.messages.length === 2, () => `${view.messages.length}`);
+    await sleep(600);
+    must(clock.menu.isOpen, 'the swipe closed the window');
+    await tap(clock._messageList._clearButton);
+    await until('the cascade', () => view.messages.some(m => m.translation_x > 0),
+        () => `${view.messages.map(m => m.translation_x)}`);
+    await until('all cleared', () => view.messages.length === 0, () => `${view.messages.length}`);
+    clock.menu.close(1 << 2);
+    await closed('notifications', clock.menu);
+    // Closed in the middle of the cascade: the rest goes at once.
+    ['Обновление', 'Файлы', 'T2'].forEach(notify);
+    await until('three more', () => view.messages.length === 3);
+    await tap(clock);
+    await atRest('cascade')(clock.menu);
+    view.clear();
+    await sleep(40);
+    clock.menu.close(1 << 2);
+    await until('cleared with the window', () => view.messages.length === 0, () => `${view.messages.length}`);
+    await closed('cascade', clock.menu);
+    print('OK 4: notifications leave under the finger and one after another on «Clear»');
+
+    // 5: the rotation, and the windows in landscape.
+    let lowest = 0;
+    const id = Main.panel.connect('notify::translation-y',
+        () => (lowest = Math.min(lowest, Main.panel.translation_y)));
+    for (const rotation of [1, 3]) {
+        const side = rotation === 1 ? 'right' : 'left';
+        lowest = 0;
+        await display(2, rotation);
+        must(lowest < -10, `${side}: the panel did not slide in: ${lowest}`);
+        await until(`${side}: the panel in its place`, () => Main.panel.translation_y === 0 && Main.panel.opacity === 255);
+        await sleep(600 * PATIENCE);
+        for (const [name, button] of [['quick', qs], ['date', clock]]) {
+            // Out of the strip towards the screen: the buttons there may be at its lower end.
+            const [bx, by] = middle(button);
+            const out = side === 'right' ? -1 : 1;
+            await drag(bx, by, 90 * out, 0);
+            must(button.menu.isOpen && button.menu._boxPointer.translation_y < 0, `${side} ${name}: not half out`);
+            await full(`motion-${name}-half-${side}`);
+            move(bx + 600 * out, by);
+            await sleep(200);
+            up();
+            await atRest(`${side} ${name}`)(button.menu);
+            await full(`motion-${name}-open-${side}`);
+            button.menu.close(1 << 2);
+            await closed(`${side} ${name}`, button.menu);
+        }
+    }
+    Main.panel.disconnect(id);
+    await display(2, 0);
+    await sleep(600 * PATIENCE);
+    print('OK 5: the panel slides into the camera strip, the windows follow the finger on both sides');
+
+    // 6: off in the middle of a pull, and without animations.
+    [x, y] = middle(qs);
+    await drag(x, y, 0, 150);
+    const pointer = qs.menu._boxPointer, content = qs.menu.box;
+    await disable();
+    up();
+    must(!Object.hasOwn(pointer, 'open') && !Object.hasOwn(pointer, 'close'), 'the menu keeps our open');
+    must(!content.get_effect('spacewar-reveal') && !content.has_clip, 'the shader stayed');
+    must(pointer.translation_y === 0 && pointer.scale_x === 1, `left at ${pointer.translation_y}`);
+    must(view.clear === stockClear && !Object.hasOwn(clock._calendar, '_rebuildCalendar'), 'not restored');
+    qs.menu.close(false);
+    await until('no grab', () => Main.modalCount === 0);
+    const settings = new Gio.Settings({schema_id: 'org.gnome.desktop.interface'});
+    settings.set_boolean('enable-animations', false);
+    await enable();
+    await tap(qs);
+    must(resting(qs.menu), 'without animations the window is not there at once');
+    qs.menu.close(1 << 2);
+    must(!qs.menu._boxPointer.visible && Main.modalCount === 0, 'without animations it did not go at once');
+    settings.set_boolean('enable-animations', true);
+    await sleep(500);
+    print('OK 6: disable() in the middle of a pull gives all back, no motion with animations off');
+
+    // 7: the lock screen.
+    Main.screenShield.lock(false);
+    await until('lock', () => Main.sessionMode.isLocked);
+    Main.screenShield._wakeUpScreen();
+    await until('lock screen', () => ext()._lockScreen);
+    await sleep(1500 * PATIENCE);
+    const dialog = Main.screenShield._dialog;
+    const user = dialog._user;
+    Object.defineProperty(user, 'is_loaded', {get: () => true, configurable: true});
+    user.get_real_name = () => 'Spacewar';
+    user.emit('changed');
+    // The mock GDM verifies nobody and its prompt resets itself: it is held still.
+    dialog._ensureAuthPrompt();
+    const auth = dialog._authPrompt;
+    auth.updateSensitivity(true);
+    for (const method of ['reset', 'clear', 'updateSensitivity'])
+        auth[method] = () => {};
+    await sleep(800 * PATIENCE);
+    // The held prompt has the focus and with it the keyboard, which covers the swipe.
+    const hideKeyboard = async () => {
+        global.stage.set_key_focus(null);
+        Main.keyboard.close();
+        await until('no keyboard', () => !Main.keyboard.visible && !Main.layoutManager.keyboardBox.visible);
+        await sleep(400);
+    };
+    await hideKeyboard();
+    const time = dialog._clock;
+    const row = () => auth._mainBox;
+    const adjustment = dialog._adjustment;
+    const settled = value => adjustment.value === value && !adjustment.get_transition('value');
+    const [, , , high] = box(time);
+    await drag(270, 940, 0, -dialog._stack.height * 0.6);
+    await sleep(300);
+    must(adjustment.value > 0.3 && adjustment.value < 0.9,
+        `half way: ${adjustment.value}, stack ${dialog._stack.height}, tracker ${dialog._swipeTracker.enabled}`);
+    must(time.translation_y < 0 && box(time)[3] < high * 0.9, `clock at ${time.translation_y}, ${box(time)[3]} of ${high}`);
+    must(row().translation_y > 0 && row().opacity < 255, `field at ${row().translation_y}`);
+    await full('motion-lock-half');
+    for (let i = 1; i <= 6; i++) {
+        move(270, 940 - dialog._stack.height * (0.6 + i * 0.07));
+        await sleep(16);
+    }
+    up();
+    await until('the prompt', () => settled(1), () => `${adjustment.value}`);
+    await sleep(800 * PATIENCE);
+    must(row().translation_y === 0 && row().opacity === 255 && auth._userWell.scale_x === 1,
+        `field at ${row().translation_y}, ${row().opacity}`);
+    await full('motion-lock-typing');
+    let shaken = 0;
+    const shakes = row().connect('notify::translation-x', () => (shaken = Math.max(shaken, Math.abs(row().translation_x))));
+    auth._userVerifier.emit('verification-failed', 'gdm-password', true);
+    await until('the field shakes', () => shaken > 10, () => `${shaken}`);
+    await until('the field rests', () => row().translation_x === 0, () => `${row().translation_x}`);
+    row().disconnect(shakes);
+    must(ext()._lockScreen && settled(1), 'the shake moved the prompt away');
+    // Back to the clock as the tracker would send it after a finger going down. A finger
+    // itself cannot do it here: GNOME's tap on the same screen fires at its release.
+    await hideKeyboard();
+    adjustment.value = 0.6;
+    dialog._swipeTracker.emit('end', 300, 0);
+    await sleep(60);
+    must(adjustment.value > 0 && adjustment.value < 0.6 && !adjustment.get_transition('value'),
+        `the spring did not take over: ${adjustment.value}`);
+    await until('back to the clock', () => settled(0) && !dialog._authPrompt,
+        () => `${adjustment.value}, prompt ${!!dialog._authPrompt}`);
+    await sleep(500);
+    must(time.translation_y === 0 && time.scale_x === 1, `clock left at ${time.translation_y}, ${time.scale_x}`);
+    // Landscape, both camera sides: the same way up.
+    const backToClock = async () => {
+        await hideKeyboard();
+        adjustment.value = 0.6;
+        dialog._swipeTracker.emit('end', 300, 0);
+        await until('back to the clock', () => settled(0) && !dialog._authPrompt, () => `${adjustment.value}`);
+        await sleep(500);
+    };
+    const hold = () => {
+        dialog._ensureAuthPrompt();
+        const held = dialog._authPrompt;
+        held.updateSensitivity(true);
+        for (const method of ['reset', 'clear', 'updateSensitivity'])
+            held[method] = () => {};
+    };
+    for (const rotation of [1, 3]) {
+        const side = rotation === 1 ? 'right' : 'left';
+        await display(2, rotation);
+        await sleep(800 * PATIENCE);
+        hold();
+        await sleep(500);
+        await hideKeyboard();
+        const x = rotation === 1 ? 420 : 470;
+        await drag(x, global.screen_height - 30, 0, -dialog._stack.height * 0.6);
+        must(adjustment.value > 0.2 && adjustment.value < 0.95, `${side}: half way ${adjustment.value}`);
+        await full(`motion-lock-half-${side}`);
+        up();
+        await until(`${side}: the prompt`, () => settled(1), () => `${adjustment.value}`);
+        await sleep(800 * PATIENCE);
+        await full(`motion-lock-typing-${side}`);
+        await backToClock();
+    }
+    await display(2, 0);
+    await sleep(800 * PATIENCE);
+    hold();
+    await sleep(500);
+    await hideKeyboard();
+    // Unlocking while the prompt is on its way.
+    await drag(270, 940, 0, -dialog._stack.height * 0.6);
+    Main.screenShield.deactivate(false);
+    await until('unlock', () => !Main.sessionMode.isLocked && !Main.screenShield.active);
+    up();
+    await sleep(800 * PATIENCE);
+    must(Main.modalCount === 0, `modal ${Main.modalCount} after unlocking`);
+    print('OK 7: the lock screen follows the finger, the field comes from below and shakes');
+    await disable();
+}
+
 export const METRICS = {};
 
 export function init() {}
@@ -3304,7 +3695,7 @@ export async function run() {
         return;
     }
     try {
-        await ({transitions, look, keyboard, oldCopy, seam, menu, dates, drag, lock: lockLook, erase, dock, genie}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
+        await ({transitions, look, keyboard, oldCopy, seam, menu, dates, drag, lock: lockLook, erase, dock, genie, motion}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
         print('SPACEWAR_SHELL_FIT_OK');
     } catch (e) {
         print(`FAIL: ${e.message}\n${e.stack}`);

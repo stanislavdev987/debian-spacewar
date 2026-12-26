@@ -596,6 +596,7 @@
     border-radius: 22px;
     color: #ffffff;
     background-color: #7b3a71;
+    transition-duration: 280ms;
 }
 .spacewar-menu .quick-toggle:checked .quick-toggle-icon,
 .spacewar-menu .spacewar-invert.quick-toggle .quick-toggle-icon {
@@ -646,6 +647,7 @@
     border-radius: 26px;
     color: #ffffff;
     background-color: #4a2149;
+    transition-duration: 280ms;
 }
 .spacewar-menu .spacewar-round StIcon {
     icon-size: 24px;
