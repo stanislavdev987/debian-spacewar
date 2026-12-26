@@ -26,7 +26,7 @@ if [[ "$root" == / ]]; then
       { echo '--default предназначен только для нового образа, не для действующего рабочего стола.' >&2; exit 64; }
 fi
 dest="$root/usr/share/gnome-shell/extensions/$uuid"
-for f in metadata.json extension.js logic.js status.js keys.js menu.js datemenu.js lockscreen.js genie.js spring.js windows.js dock.js stylesheet.css; do
+for f in metadata.json extension.js logic.js status.js keys.js menu.js datemenu.js lockscreen.js genie.js spring.js windows.js dock.js moves.js stylesheet.css; do
     install -Dm644 "$uuid/$f" "$dest/$f"
 done
 # The panel icons are the approved ones. The extension loads them by path: hicolor

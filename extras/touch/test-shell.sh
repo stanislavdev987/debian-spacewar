@@ -16,7 +16,7 @@ if ! command -v gnome-shell >/dev/null; then
     sed -i 's/value\.conjugate()/value/' /usr/lib/python3/dist-packages/dbusmock/mockobject.py
 fi
 # The menu case needs a sound server with two outputs and the Russian language.
-if [[ " ${SPACEWAR_ONLY:-look} " == *" "@(look|menu|dates|dock|genie)" "* ]] && ! command -v pulseaudio >/dev/null; then
+if [[ " ${SPACEWAR_ONLY:-look} " == *" "@(look|menu|dates|dock|genie|motion)" "* ]] && ! command -v pulseaudio >/dev/null; then
     apt-get -qq update
     # The slim image drops translations.
     rm -f /etc/dpkg/dpkg.cfg.d/docker
@@ -131,7 +131,7 @@ gdbus call --address "$DBUS_SYSTEM_BUS_ADDRESS" --dest org.freedesktop.ModemMana
     "{'Plugin': <'qcom-soc'>, 'State': <int32 11>, 'AccessTechnologies': <uint32 16384>, 'SignalQuality': <(uint32 80, true)>}" "[]" >/dev/null
 export XDG_SESSION_ID=c1
 # The toggles and sliders of the quick settings menu.
-if [[ ${SPACEWAR_CASE:-} == menu ]]; then
+if [[ ${SPACEWAR_CASE:-} == @(menu|motion) ]]; then
     python3 -m dbusmock --system --template networkmanager >/tmp/nm.log 2>&1 &
     python3 -m dbusmock --system --template bluez5 >/tmp/bluez.log 2>&1 &
     python3 -m dbusmock --system --template upower_power_profiles_daemon >/tmp/power.log 2>&1 &
@@ -192,7 +192,7 @@ run() {
         layout) check layout ;;
         transitions | keyboard | seam | drag | lock | erase) check "$1" SPACEWAR_CASE="$1" ANIMATIONS=true ;;
         # In Russian, as on the phone.
-        dock | genie) check "$1" SPACEWAR_CASE="$1" ANIMATIONS=true LANG=ru_RU.UTF-8 LC_ALL=ru_RU.UTF-8 ;;
+        dock | genie | motion) check "$1" SPACEWAR_CASE="$1" ANIMATIONS=true LANG=ru_RU.UTF-8 LC_ALL=ru_RU.UTF-8 ;;
         look)
             # The seam has no CI job of its own, it runs with the look.
             local rc=0
@@ -227,7 +227,7 @@ run() {
 }
 # Run every case, so that one run shows all problems. CI gives each case its own job.
 failed=0
-for name in ${SPACEWAR_ONLY:-layout transitions look keyboard old-copy drag lock erase dock genie}; do
+for name in ${SPACEWAR_ONLY:-layout transitions look keyboard old-copy drag lock erase dock genie motion}; do
     run "$name" || failed=1
 done
 ((failed == 0))

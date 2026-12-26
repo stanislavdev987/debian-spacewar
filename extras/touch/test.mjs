@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const code = readFileSync(new URL('./spacewar-touch@spacewar.local/logic.js', import.meta.url), 'utf8');
-const {DOCK, GENIE_SPRING, MAX_STEP, dockAction, dockWave, pullDock, pullMinimizes, pullWindow, springAtRest, springStep, PAD, OWN_LAYOUTS, ROW, keyRows, MODS, MOD_KEYS, batteryIcon, cornerGap, mergedKeys, chord, networkText, wifiLevel, panelFit, menuGap, menuText, ageText, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
+const {lockFrame, menuFrame, menuRow, pullShare, releaseOpens, swipeGoes, DOCK, GENIE_SPRING, MAX_STEP, dockAction, dockWave, pullDock, pullMinimizes, pullWindow, springAtRest, springStep, PAD, OWN_LAYOUTS, ROW, keyRows, MODS, MOD_KEYS, batteryIcon, cornerGap, mergedKeys, chord, networkText, wifiLevel, panelFit, menuGap, menuText, ageText, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
     await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 
 const spec = ['DSI-1', '', '', ''];
@@ -268,4 +268,47 @@ test('нажатие на значок: запуск, развернуть, вп
     assert.equal(dockAction(true, [{minimized: true, front: false}]), 'restore');
     assert.equal(dockAction(true, [{minimized: false, front: false}]), 'raise');
     assert.equal(dockAction(true, [{minimized: false, front: false}, {minimized: false, front: true}]), 'minimize');
+});
+
+test('шторка: закрыта, открыта и чуть дальше конца, как menu() в эскизе', () => {
+    assert.deepEqual(menuFrame(0), {shown: 0, dy: -22, sx: 0.94, sy: 1, opacity: 0});
+    assert.deepEqual(menuFrame(1), {shown: 1, dy: -0, sx: 1, sy: 1, opacity: 255});
+    assert.equal(menuFrame(0.2).opacity, 255);
+    assert.ok(Math.abs(menuFrame(1.1).sy - 1.035) < 1e-9);
+});
+
+test('строки шторки подтягиваются по очереди и встают на место', () => {
+    const half = [0, 1, 2, 3].map(i => menuRow(0.5, i, 4));
+    half.reduce((above, row) => {
+        assert.ok(row.alpha <= above.alpha && row.dy <= above.dy);
+        return row;
+    });
+    for (const i of [0, 1, 2, 3])
+        assert.deepEqual(menuRow(1, i, 4), {dy: 0, scale: 1, alpha: 1});
+    assert.equal(menuRow(0, 0, 4).alpha, 0);
+    assert.equal(menuRow(0, 0, 4).dy, -46);
+});
+
+test('после пальца: куда идёт шторка и когда уходит уведомление', () => {
+    assert.equal(pullShare(0.5), 0.5);
+    assert.ok(Math.abs(pullShare(1.5) - 1.11) < 1e-9);
+    assert.ok(Math.abs(pullShare(-1) + 0.15) < 1e-9);
+    assert.ok(releaseOpens(0.6, 0) && !releaseOpens(0.4, 0));
+    assert.ok(releaseOpens(0.2, 3) && !releaseOpens(0.8, -3));
+    // 38% of the width or 650 px/s.
+    assert.ok(swipeGoes(160, 390, 0) && !swipeGoes(140, 390, 0));
+    assert.ok(swipeGoes(-30, 390, -700) && !swipeGoes(-30, 390, -600));
+    assert.ok(!swipeGoes(200, 390, -900), 'thrown back');
+});
+
+test('экран блокировки: части выезжают по мере ввода и встают на место', () => {
+    const rest = lockFrame(0), typing = lockFrame(1);
+    assert.equal(rest.field.alpha, 0);
+    assert.equal(rest.field.dy, 190);
+    assert.equal(rest.hint.alpha, 1);
+    for (const part of ['face', 'field', 'cancel'])
+        assert.deepEqual(typing[part], {dy: 0, scale: 1, alpha: 1});
+    assert.equal(typing.hint.alpha, 0);
+    assert.ok(lockFrame(0.25).face.alpha > lockFrame(0.25).field.alpha);
+    assert.deepEqual(lockFrame(1.2), typing);
 });

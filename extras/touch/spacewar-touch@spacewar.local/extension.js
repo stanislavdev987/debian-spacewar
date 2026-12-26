@@ -22,6 +22,8 @@ import {barHeight, Menu} from './menu.js';
 import {Keys} from './keys.js';
 import {LockScreen} from './lockscreen.js';
 import {DockArea} from './dock.js';
+import {Moves} from './moves.js';
+import {Motion} from './spring.js';
 
 const KBSETTING = 'screen-keyboard-enabled';
 const KEYBOARD = Clutter.InputDeviceType.KEYBOARD_DEVICE;
@@ -85,6 +87,8 @@ export default class SpacewarTouch extends Extension {
         this._layoutKey = null;
         this._user = null;
         this._stockItems = new Map();
+        // The panel slides into its new place after a rotation.
+        this._motion = new Motion();
         this._createButtons();
         // The stock layout gives each side at most half of the panel. Assigning the
         // method would not reach C, InjectionManager installs it properly.
@@ -319,6 +323,22 @@ export default class SpacewarTouch extends Extension {
         }
         this._os.set_boolean(KBSETTING, true);
         this._enableDock();
+        this._enableMoves();
+    }
+
+    // Motion of the two windows of the session. Should it fail, they stay as GNOME moves them.
+    _enableMoves() {
+        try {
+            this._moves = new Moves(() => onSide(this._layout) ? this._layout.side : null);
+        } catch (e) {
+            console.warn(`Spacewar Touch: the menus stay without motion: ${e.message}\n${e.stack}`);
+        }
+    }
+
+    _disableMoves() {
+        const moves = this._moves;
+        this._moves = null;
+        moves?.destroy();
     }
 
     // The dock belongs to the user session. Should it fail, the rest stays.
@@ -434,6 +454,7 @@ export default class SpacewarTouch extends Extension {
             obj.disconnect(id);
         this._signals = [];
         this._disableDock();
+        this._disableMoves();
         this._removeHandle();
         this._quickMenu.destroy();
         this._quickMenu = null;
@@ -465,6 +486,7 @@ export default class SpacewarTouch extends Extension {
 
     _resetPanel() {
         this._layoutKey = null;
+        this._stopSlide();
         this._strut?.destroy();
         this._inset?.destroy();
         this._strut = this._inset = null;
@@ -521,6 +543,7 @@ export default class SpacewarTouch extends Extension {
             return;
         }
         this._layoutKey = key;
+        const from = this._layout?.side;
         this._layout = layout;
 
         const panel = Main.panel;
@@ -566,6 +589,8 @@ export default class SpacewarTouch extends Extension {
         }
         this._syncStrip();
         this._syncSeams(side === 'top' ? edge : BUTTON);
+        if (from && from !== side)
+            this._slideIn(side === 'bottom' ? BUTTON : edge);
         // Shell lays the keyboard out before the panel knows the new side of the camera.
         this._keys?.relayout();
 
@@ -583,6 +608,26 @@ export default class SpacewarTouch extends Extension {
         this._scale.visible = scales.length > 0;
         this._quickMenu?.setLayout(!layout.portrait);
         this._lockScreen?.relayout();
+    }
+
+    // After a rotation the panel comes in over the edge it now stands at. Only the panel
+    // moves, not its box: the box keeps the space the panel takes.
+    _slideIn(height) {
+        this._slide?.stop();
+        this._slide = this._motion.spring(0, x => {
+            Main.panel.translation_y = -height * (1 - x);
+            Main.panel.opacity = Math.round(255 * Math.max(0, Math.min(1, x)));
+            // At rest within half a pixel: the tail of the spring is not to be seen.
+        }, undefined, 10);
+        this._slide.set(0);
+        this._slide.to(1);
+    }
+
+    _stopSlide() {
+        this._slide?.stop();
+        this._slide = null;
+        Main.panel.translation_y = 0;
+        Main.panel.opacity = 255;
     }
 
     // With the camera at the left or right the whole panel turns into the camera strip,
@@ -1179,6 +1224,8 @@ export default class SpacewarTouch extends Extension {
         this._query?.cancel();
         this._query = null;
         this._resetPanel();
+        this._motion.destroy();
+        this._motion = null;
         this._anchor.destroy();
         this._anchor = null;
         this._injections.clear();

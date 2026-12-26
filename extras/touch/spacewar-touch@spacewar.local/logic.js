@@ -364,3 +364,63 @@ export function dockAction(running, windows) {
         return 'minimize';
     return windows[0].minimized ? 'restore' : 'raise';
 }
+
+const clamp = x => Math.max(0, Math.min(1, x));
+const mix = (a, b, p) => a + (b - a) * p;
+
+// The window of the battery or the clock as it comes out, p: 0 closed, 1 open, above 1
+// while its spring is past the end. Numbers of menu() in the sketch.
+export const MENU_PULL = {
+    // A finger draws the window out by its height, but by no less than this.
+    least: 200,
+    drop: 22, narrow: 0.94, stretch: 0.35, rows: 0.55, row: 0.45, rise: 46, spread: 14, small: 0.93,
+};
+
+export function menuFrame(p, m = MENU_PULL) {
+    const c = clamp(p);
+    return {
+        shown: c, dy: -m.drop * (1 - c), sx: mix(m.narrow, 1, c), sy: 1 + Math.max(0, p - 1) * m.stretch,
+        opacity: Math.round(255 * clamp(p * 5)),
+    };
+}
+
+// Row i of n: each starts a little after the one above and comes down into its place.
+export function menuRow(p, i, n, m = MENU_PULL) {
+    const start = i / n * m.rows;
+    const s = p <= start ? 0 : p >= 1 ? p : Math.min(1, (p - start) / m.row);
+    return {
+        dy: -m.rise * (1 - s) + Math.max(0, p - 1) * m.spread * i,
+        scale: mix(m.small, 1, Math.min(s, 1.04)), alpha: clamp(s * 1.3),
+    };
+}
+
+// The finger can draw a window a little past its ends.
+export const pullShare = p => p > 1 ? 1 + (p - 1) * 0.22 : p < 0 ? p * 0.15 : p;
+
+// Where a window goes when the finger leaves it. speed: shares per second.
+export const releaseOpens = (p, speed) => p + speed * 0.16 > 0.5;
+
+// A notification leaves when it is far enough or fast enough, unless it was thrown back.
+// speed: pixels per second.
+export const SWIPE = {far: 0.38, fast: 650};
+export function swipeGoes(x, width, speed, s = SWIPE) {
+    const fast = Math.abs(speed) > s.fast;
+    if (fast && speed * x < 0)
+        return false;
+    return Math.abs(x) > width * s.far || fast;
+}
+
+// The parts of the lock screen as the prompt comes up, p: 0 at rest, 1 typing. Each gives
+// {dy, scale, alpha}. Numbers of draw() in the sketch.
+export function lockFrame(p) {
+    const c = clamp(p);
+    const part = (from, to) => clamp((c - from) / (to - from));
+    const [face, field] = [part(0.2, 0.9), part(0.3, 1)];
+    return {
+        hint: {dy: -70 * c, scale: 1, alpha: clamp(1 - c * 3)},
+        cards: {dy: -90 * c, scale: mix(1, 0.94, c), alpha: clamp(1 - c * 2.2)},
+        face: {dy: 150 * (1 - face), scale: mix(0.8, 1, face), alpha: face},
+        field: {dy: 190 * (1 - field), scale: 1, alpha: field},
+        cancel: {dy: 200 * (1 - field), scale: 1, alpha: field},
+    };
+}
