@@ -2880,21 +2880,22 @@ async function lift() {
     await display(2, 0);
     print('OK 3: the window goes just over the keyboard and back');
 
-    // disable() with the keyboard open: the window goes where GNOME would have it.
+    // disable() with the keyboard open: it closes, and the window is where Mutter puts it
+    // without our panel.
     await dock(90);
     window = await client('max');
-    home = edges(window);
     await tap(window);
     near(edges(window)[1], keysTop(), 'before disable()');
     Main.extensionManager.disableExtension(UUID);
     await until('disable', () => !state()?._active);
-    await sleep(800 * PATIENCE);
+    await sleep(1000 * PATIENCE);
     must(!ours().length, `disable(): ${ours()} stays`);
-    near(edges(window)[1], home[1] - actor.height, 'after disable()');
-    await close();
-    must(`${edges(window)}` === `${home}`, `after disable(): the window is at ${edges(window)}, was ${home}`);
+    must(!Main.keyboard.visible, 'disable(): the keyboard stays open over a moved window');
+    const area = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
+    near(edges(window)[0], area.y, 'after disable(): top of the window');
+    near(edges(window)[1], area.y + area.height, 'after disable(): bottom of the window');
     await closeClients();
-    print('OK 4: disable() gives GNOME its lift back');
+    print('OK 4: disable() puts the window back');
 
     // A fault of ours: the stock keyboard and GNOME's own lift.
     must(Main.extensionManager.enableExtension(UUID), 'cannot enable the extension');

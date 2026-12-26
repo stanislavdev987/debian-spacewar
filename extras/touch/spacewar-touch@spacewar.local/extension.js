@@ -256,6 +256,7 @@ export default class SpacewarTouch extends Extension {
     }
 
     _disableKeyboard() {
+        this._letWindowGo();
         for (const [obj, id] of this._keyboardSignals)
             obj.disconnect(id);
         this._keyboardSignals = [];
@@ -264,6 +265,21 @@ export default class SpacewarTouch extends Extension {
         this._gone = this._broken = null;
         this._physicalNodes.clear();
         this._udev = this._seat = this._carets = null;
+    }
+
+    // The panel is about to change and Mutter to lay the windows out anew. A lifted one is
+    // back at its place before that, at once, and the keyboard closes.
+    _letWindowGo() {
+        const actor = this._actor;
+        try {
+            if (actor?.visible && actor._focusWindow && actor._animateWindow === this._animateWrapper) {
+                const window = actor._focusWindow.get_compositor_private();
+                actor.close(true);
+                window?.remove_transition('y');
+            }
+        } catch (e) {
+            console.warn(`Spacewar Touch: the window was not moved back: ${e.message}`);
+        }
     }
 
     // Kept relative to the window: it moves, and the keyboard itself lifts it. A cursor of
