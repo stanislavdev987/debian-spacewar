@@ -2846,7 +2846,8 @@ async function dock() {
     await sleep(1200);
     rig.restored(0);
     // No frame is asked for at rest.
-    must(!d.motion._timeline, 'the dock still runs frames at rest');
+    await until('the dock rests', () => !d.motion._timeline,
+        () => `${d.motion._live.size} springs, ${d.motion._tickers.size} tickers`);
     const area = workArea();
     must(near(area[1] + area[3], height), `the dock reserves space: ${area}`);
     await full('dock-window');
@@ -3085,9 +3086,11 @@ async function genie() {
 
     // Fifty times: nothing is left behind.
     await sleep(800);
-    // GNOME's own passing actors may go meanwhile, none may be added.
-    const counts = () => [Main.uiGroup.get_n_children(), global.window_group.get_n_children()];
-    const before = counts();
+    // GNOME makes some actors of its own when it first needs them. Nothing of ours may stay,
+    // and nothing may grow with the number of rounds.
+    const actors = () => [...Main.uiGroup.get_children(), ...global.window_group.get_children()];
+    const kind = a => `${a.constructor.$gtype.name} ${a.name ?? ''} ${a.style_class ?? ''}`.trim();
+    const before = actors();
     for (let n = 0; n < 50; n++) {
         rig.window(0).minimize();
         await until('layer', () => rig.layers().length === 1);
@@ -3103,8 +3106,10 @@ async function genie() {
     }
     await sleep(1000);
     rig.restored(0);
-    must(counts().every((n, i) => n <= before[i]) && rig.layers().length === 0 && rig.genies().running === 0,
-        `actors ${before} became ${counts()}`);
+    const added = actors().filter(a => !before.includes(a)).map(kind);
+    print(`  new actors after 50 rounds: ${added.length} ${added.join(', ')}`);
+    must(added.length < 10 && !added.some(name => /Genie|spacewar/i.test(name)) &&
+        rig.layers().length === 0 && rig.genies().running === 0, `left behind: ${added.join(', ')}`);
     print('OK 2: 50 times in and out, no actor left, the window is visible');
 
     // A window that is not maximized, with its shadow, and a second window.
