@@ -2796,6 +2796,9 @@ async function lift() {
     Main.extensionManager.disableExtension(UUID);
     await until('disable', () => !state()?._active);
     must(!ours().length, `disable(): ${ours()} stays`);
+    // One opening, so that GNOME's keyboard has taken its own height.
+    await open();
+    await close();
     await dock(90);
     let window = await client('max');
     let home = edges(window);
@@ -2876,7 +2879,7 @@ async function lift() {
     await until('disable', () => !state()?._active);
     await sleep(800 * PATIENCE);
     must(!ours().length, `disable(): ${ours()} stays`);
-    near(edges(window)[1], home[1] - Main.layoutManager.keyboardBox.height, 'after disable()');
+    near(edges(window)[1], home[1] - actor.height, 'after disable()');
     await close();
     must(`${edges(window)}` === `${home}`, `after disable(): the window is at ${edges(window)}, was ${home}`);
     await closeClients();
@@ -2894,7 +2897,7 @@ async function lift() {
     await tap(window);
     await until('stock keyboard', () => !state()._keys && !ours().length);
     await sleep(800 * PATIENCE);
-    near(edges(window)[1], home[1] - Main.layoutManager.keyboardBox.height, 'after a fault');
+    near(edges(window)[1], home[1] - actor.height, 'after a fault');
     delete state()._overlap;
     await close();
     must(`${edges(window)}` === `${home}`, `after a fault: the window is at ${edges(window)}, was ${home}`);

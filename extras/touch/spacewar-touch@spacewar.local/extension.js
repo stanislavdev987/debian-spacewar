@@ -301,10 +301,10 @@ export default class SpacewarTouch extends Extension {
     }
 
     // How much of the window the open keyboard covers, with the window at its own place
-    // "y". With a dock below the window it is less than the height of the keyboard.
-    _overlap(window, y) {
+    // "y". With a dock below the window it is less than the height of the keyboard. That
+    // height is the keyboard's own: the box around it, still hidden, may hold an old one.
+    _overlap(window, y, height) {
         const monitor = Main.layoutManager.keyboardMonitor;
-        const height = Main.layoutManager.keyboardBox.height;
         const frame = window.get_frame_rect();
         const bottom = y + frame.y - window.get_buffer_rect().y + frame.height;
         return Math.max(0, Math.min(height, bottom - (monitor.y + monitor.height - height)));
@@ -328,7 +328,7 @@ export default class SpacewarTouch extends Extension {
             let moved = start;
             try {
                 if (show && this._user && start !== null)
-                    moved = start + Main.layoutManager.keyboardBox.height - this._overlap(window, start);
+                    moved = start + Main.layoutManager.keyboardBox.height - this._overlap(window, start, actor.height);
             } catch (e) {
                 fail(e);
             }
@@ -351,7 +351,7 @@ export default class SpacewarTouch extends Extension {
                 if (!this._user || !windowActor || start === null)
                     return;
                 const hidden = actor.height - Math.min(delta, actor.height);
-                windowActor.y = start - Math.max(0, this._overlap(window, start) - hidden);
+                windowActor.y = start - Math.max(0, this._overlap(window, start, actor.height) - hidden);
             } catch (e) {
                 fail(e);
             }
@@ -1035,8 +1035,12 @@ export default class SpacewarTouch extends Extension {
         }
         // An open keyboard has lifted a window our way: it goes where GNOME would have it.
         try {
-            if (lifted && old.visible && old._focusWindow)
+            const start = lifted && old.visible && old._focusWindow ? old._focusWindowStartY : null;
+            if (start !== null) {
+                old._focusWindowStartY = start + Main.layoutManager.keyboardBox.height - old.height;
                 old._animateWindow(old._focusWindow, true);
+                old._focusWindowStartY = start;
+            }
         } catch (e) {
             console.warn(`Spacewar Touch: the window was not moved back: ${e.message}`);
         }
