@@ -314,6 +314,8 @@ export const DOCK = {
     grow: 0.52, reach: 82,
     // Free space at each side of a plate as wide as the screen.
     margin: 8,
+    // The icons shrink to no less than this share before a long dock scrolls.
+    least: 0.8,
 };
 
 // The wave under the finger. items: [{width, zoom}] from left to right, finger: from the

@@ -2746,6 +2746,28 @@ async function dockRig() {
         return [x + w / 2, y + h / 2];
     };
     rig.icon = i => middle(rig.dock()._items.at(i).actor);
+    // The full wave on the first, a middle and the last icon: the plate is on the screen.
+    rig.wholeWave = async (where, pictures = false) => {
+        const d = rig.dock();
+        for (const [tag, i, name] of [['first', 0, 'Файлы'], ['middle', 2, 'Камера'], ['last', -1, 'Все приложения']]) {
+            const [x, y] = rig.icon(i);
+            rig.down(x - 14, y);
+            await sleep(60);
+            rig.move(x, y);
+            await until(`${where}: wave on the ${tag}`, () => d._wave.x === 1, () => `${d._wave.x}`);
+            await sleep(300);
+            const [px, , pw] = box(d._plate);
+            const area = workArea();
+            print(`  ${where}, ${tag}: plate from ${px} to ${px + pw}, fit ${d._fit.toFixed(3)}`);
+            must(px >= area[0] && px + pw <= area[0] + area[2], `${where}, ${tag}: plate ${[px, pw]} leaves ${area}`);
+            must(d._name.text === name, `${where}, ${tag}: ${d._name.text} under the finger`);
+            if (pictures)
+                await full(`dock-wave-${tag}`);
+            rig.move(x, y - 250);
+            rig.up();
+            await until(`${where}: wave gone`, () => d._wave.x === 0);
+        }
+    };
     rig.tapIcon = i => rig.tap(...rig.icon(i));
     // Up from the bottom edge by far. rest: the finger stops before it leaves.
     rig.pull = async (far, {steps = 12, rest = true, release = true} = {}) => {
@@ -2794,16 +2816,22 @@ async function dock() {
     const [width, height] = PATH_OF_STAGE();
     must(width === 540 && height === 1200, `the screen is ${width}x${height}`);
 
-    // Sizes of the sketch: icons 64 at 80, plate 92, 34 above the lower edge, centred.
+    // Sizes of the sketch: icons 64 at 80, plate 92, 34 above the lower edge, centred. The
+    // whole dock shrinks so that its widest wave fits this narrow screen.
     must(items.map(i => i.kind).join() === 'app,app,app,app,app,separator,apps', `items ${items.map(i => i.kind)}`);
+    const k = d._fit;
     const plate = box(d._plate);
-    must(near(plate[2], 517) && near(plate[3], 92) && near(plate[1] + plate[3], height - 34) &&
+    must(k > 0.88 && k < 0.95, `the dock shrinks by ${k}`);
+    // The ends of the plate keep their 10 px.
+    must(near(plate[2], 497 * k + 20) && near(plate[3], 92) && near(plate[1] + plate[3], height - 34) &&
         near(plate[0] + plate[2] / 2, width / 2), `plate ${plate}`);
     for (let i = 0; i < 5; i++) {
         const [x, y, w] = box(items[i].actor);
-        must(near(w, 64) && near(y, plate[1] + 14) && (!i || near(x - box(items[i - 1].actor)[0], 80)),
+        must(near(w, 64 * k) && near(y, plate[1] + 46 - 32 * k) && (!i || near(x - box(items[i - 1].actor)[0], 80 * k)),
             `icon ${i}: ${box(items[i].actor)}`);
     }
+    const tile = box(items.at(-1).actor.get_child());
+    must(near(tile[2], 64 * k) && near(tile[3], 64 * k), `all applications: ${tile}, an icon is ${64 * k}`);
     must(rig.stockGesture.get_actor() === null, 'GNOME still opens the keyboard from the bottom edge');
     await full('dock-desktop');
     print('OK 1: sizes of the dock, the keyboard swipe gives way');
@@ -2816,21 +2844,22 @@ async function dock() {
     rig.move(x, y);
     await sleep(900 * PATIENCE);
     let [ix, , iw] = box(items[2].actor);
-    must(near(iw, 64 * 1.52, 2) && ix < x && x < ix + iw, `waved icon ${box(items[2].actor)}, finger ${x}`);
+    must(near(iw, 64 * 1.52 * k, 2) && ix < x && x < ix + iw, `waved icon ${box(items[2].actor)}, finger ${x}`);
     must(d._name.opacity === 255 && d._name.text === 'Камера', `name ${d._name.text} ${d._name.opacity}`);
     await full('dock-wave');
-    rig.move(x + 57, y);
+    rig.move(x + 57 * k + 6, y);
     await sleep(500);
     [ix, , iw] = box(items[3].actor);
-    must(d._name.text === 'Браузер' && ix < x + 57 && x + 57 < ix + iw, `${d._name.text} ${box(items[3].actor)}`);
+    must(d._name.text === 'Браузер' && ix < x + 57 * k + 6 && x + 57 * k + 6 < ix + iw, `${d._name.text} ${box(items[3].actor)}`);
     rig.move(x, y - 250);
     await sleep(300);
     must(d._hot === -1, 'a finger far above the dock still aims');
     rig.up();
     await sleep(800);
     must(rig.app(2).state === Shell.AppState.STOPPED, 'a cancelled wave started an application');
-    must(near(box(items[2].actor)[2], 64), 'the wave stays');
-    print('OK 2: wave, name, cancel upwards');
+    must(near(box(items[2].actor)[2], 64 * k), 'the wave stays');
+    await rig.wholeWave('portrait', true);
+    print('OK 2: wave, name, cancel upwards, the whole plate stays on the screen');
 
     // A tap starts with a hop. The maximized window takes the whole height.
     await rig.tapIcon(0);
@@ -2973,6 +3002,8 @@ async function dock() {
         must(sw === 1200 && area2[2] < sw && near(p[0] + p[2] / 2, area2[0] + area2[2] / 2) &&
             near(p[1] + p[3], sh - 34) && p[0] >= area2[0] && p[0] + p[2] <= area2[0] + area2[2],
             `camera ${side}: plate ${p}, work area ${area2}`);
+        must(d2._fit === 1, `camera ${side}: the dock shrinks by ${d2._fit}`);
+        await rig.wholeWave(`camera ${side}`);
         await full(`dock-camera-${side}-desktop`);
         const [wx, wy] = rig.icon(2);
         rig.down(wx - 14, wy);
@@ -3119,16 +3150,26 @@ async function genie() {
     await sleep(1500 * PATIENCE);
     const small = rig.actor(1), frame = rig.window(1).get_frame_rect();
     must(!rig.window(1).get_maximized() && small.width > frame.width, `frame ${frame.width}, actor ${small.width}`);
+    // rounded-window-corners keeps the shadow of a window in an actor of its own.
+    const shadow = new St.Widget();
+    global.window_group.insert_child_below(shadow, small);
+    small.rwcCustomData = {shadow};
     rig.window(1).minimize();
     await until('layer', () => rig.layers().length === 1);
+    must(shadow.opacity === 0, `the shadow stays on the way in: ${shadow.opacity}`);
     const clone = rig.layers()[0].get_first_child();
     must(near(clone.x, small.x) && near(clone.width, small.width), `copy ${clone.x} ${clone.width}, window ${small.x} ${small.width}`);
     // The maximized window behind hides the dock, the icon comes up to take this one.
     await until('dock for the genie', () => rig.dock()._shown.target === 1);
     await until('in', () => rig.still());
+    must(shadow.opacity === 255, `the shadow after the way in: ${shadow.opacity}`);
     rig.window(1).unminimize();
-    await sleep(300);
+    await until('layer', () => rig.layers().length === 1);
+    must(shadow.opacity === 0, `the shadow stays on the way out: ${shadow.opacity}`);
     await until('out', () => rig.still() && !rig.window(1).minimized);
+    must(shadow.opacity === 255, `the shadow after the way out: ${shadow.opacity}`);
+    delete small.rwcCustomData;
+    shadow.destroy();
     await sleep(500);
     await at(1, 'genie-small');
     rig.window(1).unminimize();
@@ -3181,11 +3222,18 @@ async function genie() {
     await display(2, 0);
     print('OK 5: rotation in the middle of the way');
 
+    const left = new St.Widget();
+    global.window_group.add_child(left);
+    rig.actor(0).rwcCustomData = {shadow: left};
     await interrupted('disable', async () => {
+        must(left.opacity === 0, `the shadow stays on the way: ${left.opacity}`);
         Main.extensionManager.disableExtension(UUID);
         await until('disable', () => !rig.ext()?._active);
     });
     must(rig.actor(0).opacity === 255 && rig.stockGesture.get_actor() === global.stage, 'disable: not restored');
+    must(left.opacity === 255, `disable(): the shadow is ${left.opacity}`);
+    delete rig.actor(0).rwcCustomData;
+    left.destroy();
     rig.window(0).unminimize();
     await sleep(800);
     rig.restored(0);

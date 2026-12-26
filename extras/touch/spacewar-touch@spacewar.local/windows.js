@@ -181,9 +181,18 @@ class Session {
         this._draw(progress);
     }
 
+    // rounded-window-corners draws the shadow of a window in an actor of its own.
+    _shade(opacity) {
+        const shadow = this._actor?.rwcCustomData?.shadow;
+        if (shadow)
+            shadow.opacity = opacity;
+    }
+
     _draw(value) {
         const p = clamp(value);
         this._layer.progress = p;
+        // On every frame: a new window may get its shadow after it has set off.
+        this._shade(0);
         this._layer.opacity = Math.round(255 * clamp((1 - p) * 14));
     }
 
@@ -237,6 +246,7 @@ class Session {
         if (this._actor) {
             this._actor.disconnect(this._destroyId);
             this._actor.opacity = 255;
+            this._shade(255);
             this._owner._sessions.delete(this._actor);
         } else {
             for (const [actor, session] of this._owner._sessions) {

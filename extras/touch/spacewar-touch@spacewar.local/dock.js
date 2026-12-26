@@ -274,6 +274,7 @@ class Dock {
             this._row.add_child(line);
             this._items.push({kind: 'separator', actor: line, width: 1, zoom: false});
             const grid = new St.Bin({style_class: 'spacewar-dock-apps',
+                width: TEXTURE, height: TEXTURE,
                 child: new St.Icon({icon_name: 'view-app-grid-symbolic', icon_size: 48})});
             this._items.push(this._item({app: null, name: 'Все приложения', child: grid}));
         }
@@ -307,10 +308,19 @@ class Dock {
             return;
         const area = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
         const total = this._items.reduce((sum, item) => sum + item.width + DOCK.gap, 0);
-        const width = Math.min(total + 2 * DOCK.pad, area.width - 2 * DOCK.margin);
+        const room = area.width - 2 * DOCK.margin;
+        // The dock with its widest wave fits the screen: smaller icons first, then scrolling.
+        const {centres} = dockWave(this._items, 0, 0);
+        const widest = Math.max(...centres.map(c => {
+            const wave = dockWave(this._items, c, 1);
+            return wave.right - wave.left;
+        })) + 2 * DOCK.pad;
+        this._fit = room / widest >= DOCK.least ? Math.min(1, room / widest) : 1;
+        this._room = room;
+        const width = Math.min((total + 2 * DOCK.pad) * this._fit, room);
         // Half of what does not fit. A long dock starts at its left end.
         const before = this._limit;
-        this._limit = Math.max(0, (total + 2 * DOCK.pad - width) / 2);
+        this._limit = this._fit < 1 ? 0 : Math.max(0, (total + 2 * DOCK.pad - width) / 2);
         this._scroll = before ? Math.max(-this._limit, Math.min(this._limit, this._scroll)) : -this._limit;
         this._width = width;
         this.actor.set_size(width, DOCK.plate);
@@ -330,7 +340,11 @@ class Dock {
             return;
         const wave = dockWave(this._items, this._finger, Math.max(0, this._wave.x));
         const middle = this._width / 2;
-        const x = centre => middle + centre - this._scroll;
+        const k = this._fit;
+        // Near an end of the dock the row gives way, so that the plate stays on the screen.
+        const half = this._room / 2 - DOCK.pad;
+        const shift = this._limit ? 0 : Math.max(0, -half - wave.left * k) - Math.max(0, wave.right * k - half);
+        const x = centre => middle + centre * k + shift - this._scroll;
         const centreY = DOCK.plate / 2;
         this._items.forEach((item, i) => {
             const cx = x(wave.centres[i]);
@@ -339,9 +353,9 @@ class Dock {
                 item.actor.translation_y = centreY - 22;
                 return;
             }
-            const scale = wave.scales[i] * DOCK.icon / TEXTURE;
+            const scale = wave.scales[i] * k * DOCK.icon / TEXTURE;
             item.actor.translation_x = cx - TEXTURE / 2;
-            item.actor.translation_y = centreY + DOCK.icon / 2 - TEXTURE - Math.abs(item.hop?.x ?? 0);
+            item.actor.translation_y = centreY + DOCK.icon * k / 2 - TEXTURE - Math.abs(item.hop?.x ?? 0);
             item.actor.set_scale(scale, scale);
             if (item.dot) {
                 item.dot.translation_x = cx - DOCK.dot / 2;
@@ -411,7 +425,7 @@ class Dock {
         if (index < 0)
             return null;
         const {centres} = dockWave(this._items, 0, 0);
-        const cx = Math.max(24, Math.min(this._width - 24, this._width / 2 + centres[index] - this._scroll));
+        const cx = Math.max(24, Math.min(this._width - 24, this._width / 2 + centres[index] * this._fit - this._scroll));
         return {
             x: this.actor.x + cx - 24 - this._monitor.x,
             y: this.actor.y + DOCK.plate / 2 - 6 - this._monitor.y,
@@ -510,7 +524,7 @@ class Dock {
     _aim(point) {
         this._press.x = point.x;
         this._press.y = point.y;
-        this._finger = point.x + this._scroll;
+        this._finger = (point.x + this._scroll) / this._fit;
         const {under} = dockWave(this._items, this._finger, 0);
         this._press.away = point.y < -AWAY;
         this._hot = this._press.away || this._items[under]?.kind === 'separator' ? -1 : under;
@@ -607,6 +621,8 @@ class Dock {
         this._cancelPress();
         const menu = new AppMenu(item.actor, St.Side.BOTTOM, {favoritesSection: true, showSingleWindows: true});
         menu.setApp(item.app);
+        // The colours of the theme, for this menu only.
+        menu.actor.add_style_class_name('spacewar-dock-menu');
         Main.uiGroup.add_child(menu.actor);
         this._menuManager.addMenu(menu);
         this._menu = menu;
