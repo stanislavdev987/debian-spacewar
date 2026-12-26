@@ -2697,6 +2697,210 @@ async function erase() {
         }
     }
     print('OK 1: erase');
+    // The same case: it already has real clients of GTK 4.
+    await lift();
+}
+
+// The focused window over the open keyboard, see _hookLift() in extension.js. A bar with a
+// strut at the bottom stands for a dock that keeps windows above itself.
+async function lift() {
+    const actor = Main.keyboard.keyboardActor;
+    const touch = Clutter.get_default_backend().get_default_seat().create_virtual_device(Clutter.InputDeviceType.TOUCHSCREEN_DEVICE);
+    const state = () => Main.extensionManager.lookup(UUID).stateObj;
+    const ours = () => ['_animateWindow', 'gestureProgress'].filter(name => Object.hasOwn(actor, name));
+    const screen = () => Main.layoutManager.primaryMonitor;
+    const floor = () => screen().y + screen().height;
+
+    let bar = null;
+    const dock = async high => {
+        if (bar) {
+            Main.layoutManager.removeChrome(bar);
+            bar.destroy();
+            bar = null;
+        }
+        if (high) {
+            bar = new St.Widget();
+            bar.set_position(screen().x, floor() - high);
+            bar.set_size(screen().width, high);
+            Main.layoutManager.addChrome(bar, {affectsStruts: true});
+        }
+        await sleep(1000 * PATIENCE);
+    };
+
+    const clients = [];
+    const client = async mode => {
+        const [, pid] = GLib.spawn_async(null, ['python3', '/home/tester/erase-client.py', 'gtk4-lift', mode],
+            GLib.get_environ().concat(['GDK_BACKEND=wayland']), GLib.SpawnFlags.SEARCH_PATH, null);
+        clients.push(pid);
+        const find = () => global.get_window_actors().find(a => a.meta_window.title === `lift ${mode}`);
+        await until(`window ${mode}`, find);
+        await sleep(1000 * PATIENCE);
+        const window = find().meta_window;
+        window.activate(global.get_current_time());
+        await sleep(500);
+        return window;
+    };
+    const closeClients = async () => {
+        clients.splice(0).forEach(pid => GLib.spawn_command_line_sync(`kill ${pid}`));
+        await until('no windows', () => !global.get_window_actors().some(a => a.meta_window.title?.startsWith('lift ')));
+        await sleep(300);
+    };
+
+    // Where the window is seen, not where Mutter is told it is.
+    const edges = window => {
+        const frame = window.get_frame_rect();
+        const top = window.get_compositor_private().y + frame.y - window.get_buffer_rect().y;
+        return [Math.round(top), Math.round(top + frame.height)];
+    };
+    const keysTop = () => Math.round(box(actor)[1]);
+    const near = (got, want, what) => must(Math.abs(got - want) <= 2, `${what}: ${got}, expected ${want}`);
+    const shown = async () => {
+        await until('keyboard', () => Main.keyboard.visible && actor.translation_y === -actor.height &&
+            !actor.get_transition('translation-y'));
+        await sleep(700 * PATIENCE);
+    };
+    const open = async () => {
+        Main.keyboard.open(Main.layoutManager.focusIndex);
+        await shown();
+    };
+    const close = async () => {
+        Main.keyboard.close();
+        await until('keyboard closed', () => !Main.keyboard.visible && !Main.layoutManager.keyboardBox.visible);
+        await sleep(500 * PATIENCE);
+    };
+    // A real touch of the field: the client sends its text cursor.
+    const tap = async window => {
+        const r = window.get_frame_rect();
+        touch.notify_touch_down(GLib.get_monotonic_time(), 0, r.x + r.width / 2, r.y + r.height - 33);
+        await sleep(80);
+        touch.notify_touch_up(GLib.get_monotonic_time(), 0);
+        await until('input method', () => Main.inputMethod.currentFocus);
+        await sleep(300);
+        await open();
+    };
+    // Open, close, open again without a tap or a letter: over the keyboard both times, and
+    // back to the very same place.
+    const twice = async (what, window, over) => {
+        const home = edges(window);
+        for (const [time, start] of [['first', () => tap(window)], ['again', open]]) {
+            await start();
+            near(edges(window)[1], over ? keysTop() : home[1], `${what}, ${time}: bottom of the window`);
+            await close();
+            must(`${edges(window)}` === `${home}`, `${what}, ${time}: the window is at ${edges(window)}, was ${home}`);
+        }
+        print(`  ${what}: ${over ? 'over the keyboard' : 'stays'}, again without typing`);
+    };
+
+    await display(2, 0);
+    // GNOME alone has both faults: a gap as high as the dock, and no lift the second time.
+    Main.extensionManager.disableExtension(UUID);
+    await until('disable', () => !state()?._active);
+    must(!ours().length, `disable(): ${ours()} stays`);
+    await dock(90);
+    let window = await client('max');
+    let home = edges(window);
+    near(home[1], floor() - 90, 'the maximized window ends at the dock');
+    await tap(window);
+    near(edges(window)[1], keysTop() - 90, 'GNOME: a gap as high as the dock');
+    await close();
+    await open();
+    must(`${edges(window)}` === `${home}`, `GNOME lifts the second time too: ${edges(window)}`);
+    await close();
+    await closeClients();
+    print('OK 2: GNOME alone leaves a gap and does not lift again');
+
+    must(Main.extensionManager.enableExtension(UUID), 'cannot enable the extension');
+    await until('own keyboard', () => state()?._keys);
+    await sleep(800 * PATIENCE);
+    window = await client('max');
+    await twice('maximized over a dock', window, true);
+
+    // While a finger pulls the keyboard up, the window goes with its edge.
+    home = edges(window);
+    const covered = actor.height - 90;
+    actor.setCursorLocation(window, screen().x, floor() - 100, 1, 20);
+    actor.gestureProgress(actor.height / 2);
+    near(edges(window)[1], home[1] - Math.max(0, covered - actor.height / 2), 'half way up');
+    actor.gestureProgress(actor.height);
+    near(edges(window)[1], home[1] - covered, 'all the way up');
+    actor.gestureCancel();
+    await until('gesture gone', () => !Main.layoutManager.keyboardBox.visible);
+    await sleep(500);
+    must(`${edges(window)}` === `${home}`, `cancelled gesture: the window is at ${edges(window)}`);
+    actor.setCursorLocation(null);
+
+    await dock(0);
+    near(edges(window)[1], floor(), 'the maximized window ends at the screen');
+    await twice('maximized, dock hidden', window, true);
+    await closeClients();
+
+    await dock(90);
+    await twice('full screen', await client('full'), true);
+    await closeClients();
+
+    window = await client('small');
+    let frame = window.get_frame_rect();
+    window.move_frame(true, 40, floor() - 100 - frame.height);
+    await sleep(500);
+    await twice('small window at the bottom', window, true);
+    window.move_frame(true, 40, 80);
+    await sleep(500);
+    await twice('small window high up', window, false);
+    await closeClients();
+
+    window = await client('none');
+    home = edges(window);
+    await open();
+    must(`${edges(window)}` === `${home}`, `no text cursor: the window moved to ${edges(window)}`);
+    await close();
+    await closeClients();
+    print('  no text cursor: stays');
+
+    await display(2, 1);
+    await dock(60);
+    await twice('landscape over a dock', await client('max'), true);
+    await closeClients();
+    await dock(0);
+    await twice('landscape, dock hidden', await client('max'), true);
+    await closeClients();
+    await display(2, 0);
+    print('OK 3: the window goes just over the keyboard and back');
+
+    // disable() with the keyboard open: the window goes where GNOME would have it.
+    await dock(90);
+    window = await client('max');
+    home = edges(window);
+    await tap(window);
+    near(edges(window)[1], keysTop(), 'before disable()');
+    Main.extensionManager.disableExtension(UUID);
+    await until('disable', () => !state()?._active);
+    await sleep(800 * PATIENCE);
+    must(!ours().length, `disable(): ${ours()} stays`);
+    near(edges(window)[1], home[1] - Main.layoutManager.keyboardBox.height, 'after disable()');
+    await close();
+    must(`${edges(window)}` === `${home}`, `after disable(): the window is at ${edges(window)}, was ${home}`);
+    await closeClients();
+    print('OK 4: disable() gives GNOME its lift back');
+
+    // A fault of ours: the stock keyboard and GNOME's own lift.
+    must(Main.extensionManager.enableExtension(UUID), 'cannot enable the extension');
+    await until('own keyboard', () => state()?._keys);
+    await sleep(800 * PATIENCE);
+    window = await client('max');
+    home = edges(window);
+    state()._overlap = () => {
+        throw new Error('SPACEWAR_INJECTED lift');
+    };
+    await tap(window);
+    await until('stock keyboard', () => !state()._keys && !ours().length);
+    await sleep(800 * PATIENCE);
+    near(edges(window)[1], home[1] - Main.layoutManager.keyboardBox.height, 'after a fault');
+    delete state()._overlap;
+    await close();
+    must(`${edges(window)}` === `${home}`, `after a fault: the window is at ${edges(window)}, was ${home}`);
+    await closeClients();
+    await dock(0);
+    print('OK 5: a fault leaves the stock keyboard and its lift');
 }
 
 // The dock and the genie, see dock.js and windows.js.

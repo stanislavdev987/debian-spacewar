@@ -224,6 +224,15 @@ export default class SpacewarTouch extends Extension {
         this._synthetic = false;
         this._overrideHardware = false;
         this._physicalNodes = new Set();
+        // The last text cursor each window has sent, to lift it when the keyboard opens.
+        this._carets = new WeakMap();
+        this._watchKeyboard(Main.inputMethod, 'cursor-location-changed', (_method, rect) => {
+            try {
+                this._rememberCaret(rect);
+            } catch (e) {
+                this._failKeyboard(e);
+            }
+        });
         // Patch only the instance in the user's Shell, never shell resources or GDM.
         this._watchKeyboard(Main.layoutManager.keyboardBox, 'child-added', () => this._queueAttach());
         this._watchKeyboard(Main.layoutManager.keyboardBox, 'child-removed', () => this._queueAttach());
@@ -254,7 +263,109 @@ export default class SpacewarTouch extends Extension {
         this._detach();
         this._gone = this._broken = null;
         this._physicalNodes.clear();
-        this._udev = this._seat = null;
+        this._udev = this._seat = this._carets = null;
+    }
+
+    // Kept relative to the window: it moves, and the keyboard itself lifts it. A cursor of
+    // the Shell's own fields, or of the lock screen, is nobody's.
+    _rememberCaret(rect) {
+        const window = global.display.focus_window;
+        const actor = window?.get_compositor_private();
+        if (!this._user || !actor || global.stage.key_focus)
+            return;
+        const frame = window.get_frame_rect();
+        const buffer = window.get_buffer_rect();
+        const x = rect.origin.x - actor.x, y = rect.origin.y - actor.y;
+        const width = Math.max(1, rect.size.width), height = Math.max(1, rect.size.height);
+        const left = x - (frame.x - buffer.x), top = y - (frame.y - buffer.y);
+        if (left < frame.width && left + width > 0 && top < frame.height && top + height > 0)
+            this._carets.set(window, {x, y, width, height, size: `${frame.width}x${frame.height}`});
+    }
+
+    // GNOME 48 forgets the window when the keyboard closes and hears of the cursor again
+    // only when it moves. So tell it the last place itself. A window that has sent none, or
+    // has changed its size since, stays where it is.
+    _liftToCaret(keyboard) {
+        const window = global.display.focus_window;
+        const actor = window?.get_compositor_private();
+        const caret = window && this._carets.get(window);
+        if (!this._user || !actor || !caret || keyboard._focusWindow === window ||
+            global.stage.key_focus || Main.overview.visible || Main.modalCount)
+            return;
+        const frame = window.get_frame_rect();
+        if (caret.size !== `${frame.width}x${frame.height}`)
+            return;
+        // A window on its way down from the last time gets to its place first.
+        actor.remove_transition('y');
+        keyboard.setCursorLocation(window, actor.x + caret.x, actor.y + caret.y, caret.width, caret.height);
+    }
+
+    // How much of the window the open keyboard covers, with the window at its own place
+    // "y". With a dock below the window it is less than the height of the keyboard.
+    _overlap(window, y) {
+        const monitor = Main.layoutManager.keyboardMonitor;
+        const height = Main.layoutManager.keyboardBox.height;
+        const frame = window.get_frame_rect();
+        const bottom = y + frame.y - window.get_buffer_rect().y + frame.height;
+        return Math.max(0, Math.min(height, bottom - (monitor.y + monitor.height - height)));
+    }
+
+    // GNOME lifts the focused window by the whole height of the keyboard. In the user's
+    // session it goes up only by what the keyboard covers.
+    _hookLift(actor) {
+        const animate = this._animateOrig = actor._animateWindow;
+        const gesture = this._gestureOrig = actor.gestureProgress;
+        if (typeof animate !== 'function' || typeof gesture !== 'function')
+            throw new Error('GNOME keyboard moves windows in another way');
+        // A fault here comes in the middle of GNOME's own change of windows, so the
+        // keyboard goes back to stock only after it.
+        const fail = error => this._once(() => {
+            if (actor === this._actor)
+                this._failKeyboard(error);
+        });
+        this._animateWrapper = (window, show) => {
+            const start = actor._focusWindowStartY;
+            let moved = start;
+            try {
+                if (show && this._user && start !== null)
+                    moved = start + Main.layoutManager.keyboardBox.height - this._overlap(window, start);
+            } catch (e) {
+                fail(e);
+            }
+            // GNOME's own animation takes the height off the start it keeps.
+            actor._focusWindowStartY = moved;
+            try {
+                animate.call(actor, window, show);
+            } finally {
+                actor._focusWindowStartY = start;
+            }
+        };
+        actor._animateWindow = this._animateWrapper;
+        // The same while the finger pulls the keyboard up.
+        this._gestureWrapper = delta => {
+            gesture.call(actor, delta);
+            try {
+                const window = actor._focusWindow;
+                const windowActor = window?.get_compositor_private();
+                const start = actor._focusWindowStartY;
+                if (!this._user || !windowActor || start === null)
+                    return;
+                const hidden = actor.height - Math.min(delta, actor.height);
+                windowActor.y = start - Math.max(0, this._overlap(window, start) - hidden);
+            } catch (e) {
+                fail(e);
+            }
+        };
+        actor.gestureProgress = this._gestureWrapper;
+    }
+
+    // True when the keyboard was ours to move windows.
+    _unhookLift(actor) {
+        const hooked = !!actor && actor._animateWindow === this._animateWrapper;
+        this._restoreIfOwned(actor, '_animateWindow', this._animateWrapper, this._animateOrig);
+        this._restoreIfOwned(actor, 'gestureProgress', this._gestureWrapper, this._gestureOrig);
+        this._animateWrapper = this._gestureWrapper = null;
+        return hooked;
     }
 
     // After a change between the session and the lock screen.
@@ -913,6 +1024,7 @@ export default class SpacewarTouch extends Extension {
         }
         this._restoreIfOwned(old, 'open', this._openWrapper, this._openOrig);
         this._restoreIfOwned(old, 'gestureActivate', this._activateWrapper, this._activateOrig);
+        const lifted = this._unhookLift(old);
         this._unwrapController(controller);
         const keys = this._keys;
         this._actor = this._controller = this._keys = null;
@@ -920,6 +1032,13 @@ export default class SpacewarTouch extends Extension {
             keys?.destroy();
         } catch (e) {
             console.warn(`Spacewar Touch: the keyboard was not fully restored: ${e.message}`);
+        }
+        // An open keyboard has lifted a window our way: it goes where GNOME would have it.
+        try {
+            if (lifted && old.visible && old._focusWindow)
+                old._animateWindow(old._focusWindow, true);
+        } catch (e) {
+            console.warn(`Spacewar Touch: the window was not moved back: ${e.message}`);
         }
         this._clear();
     }
@@ -964,6 +1083,12 @@ export default class SpacewarTouch extends Extension {
                 this._manual = false;
                 this._clear();
                 this._keys?.reset();
+                return;
+            }
+            try {
+                this._liftToCaret(actor);
+            } catch (e) {
+                this._failKeyboard(e);
             }
         });
 
@@ -980,6 +1105,7 @@ export default class SpacewarTouch extends Extension {
         };
         if (typeof activate === 'function')
             actor.gestureActivate = this._activateWrapper;
+        this._hookLift(actor);
 
         if (this._user)
             this._wrapController();
