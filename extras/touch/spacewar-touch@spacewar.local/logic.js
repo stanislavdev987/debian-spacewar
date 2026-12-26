@@ -347,6 +347,27 @@ export function dockWave(items, finger, strength, {gap, grow, reach} = DOCK) {
     };
 }
 
+// How far the row of the dock stands to the left of the middle. left, right: the ends of the
+// row with its wave, half: the room from the middle to an end of the plate, all on the screen.
+// The row covers the plate, or stays inside it when it is shorter. hot: {centre, size} of the
+// icon under the finger in a long dock, which stays whole. over: a pull past an end, apart.
+export function dockScroll({scroll, limit, left, right, half, strength = 0, hot = null}) {
+    const inside = Math.max(-limit, Math.min(limit, scroll));
+    const [a, b] = [left + half, right - half];
+    let offset = Math.max(Math.min(a, b), Math.min(Math.max(a, b), inside));
+    if (hot) {
+        const whole = Math.max(hot.centre + hot.size / 2 - half, Math.min(hot.centre - hot.size / 2 + half, offset));
+        offset += (whole - offset) * Math.min(1, strength);
+    }
+    return {offset, over: scroll - inside};
+}
+
+// Where the row is while the finger pulls it: past an end it follows a third of the way.
+export function rubber(at, limit) {
+    const inside = Math.max(-limit, Math.min(limit, at));
+    return inside + (at - inside) / 3;
+}
+
 // The gesture from the bottom edge, by how far the finger is up, logical pixels.
 export const PULL = {dock: 110, window: 130, run: 520, most: 0.8, commit: 300, peek: 60, fling: 500};
 

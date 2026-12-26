@@ -1083,9 +1083,10 @@
     border-radius: 28px;
 }
 
+/* "All applications" and the keyboard tile. */
 .spacewar-dock-apps {
     background-color: #4a2149;
-    border-radius: 27px;
+    border-radius: 24px;
     color: #ffffff;
 }
 

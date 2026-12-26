@@ -2,16 +2,20 @@
 // The dock of the approved sketch: favorite and running applications, a wave under the
 // finger, the gesture from the bottom edge. Other docks and effects take precedence.
 import Clutter from 'gi://Clutter';
+import Cogl from 'gi://Cogl';
 import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
+import Gettext from 'gettext';
 import * as AppFavorites from 'resource:///org/gnome/shell/ui/appFavorites.js';
 import {AppMenu} from 'resource:///org/gnome/shell/ui/appMenu.js';
 import * as EdgeDragAction from 'resource:///org/gnome/shell/ui/edgeDragAction.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
-import {DOCK, HOP_SPRING, PULL, dockAction, dockWave, pullDock, pullMinimizes, pullWindow} from './logic.js';
+import {DOCK, HOP_SPRING, PULL, SPRING, dockAction, dockScroll, dockWave, pullDock, pullMinimizes, pullWindow,
+    rubber} from './logic.js';
 import {Motion} from './spring.js';
 import {Genies} from './windows.js';
 
@@ -21,6 +25,9 @@ const LAMP = 'compiz-alike-magic-lamp-effect@hermes83.github.com';
 const ACTIVE = 1;
 // Icons are painted at this size and scaled down, so the wave does not blur them.
 const TEXTURE = 96;
+// Our own tiles, in shares of the texture: the icons of a theme have margins inside their
+// picture, so a tile of the full size looks larger than they do.
+const TILE = 84;
 // The dock slides this far down when it hides.
 const DROP = 160;
 const LONG_PRESS = 600;
@@ -28,15 +35,56 @@ const LONG_PRESS = 600;
 const STEADY = 12;
 // Above the dock by this much from its middle, a release opens nothing.
 const AWAY = 180;
-// A dock wider than the screen scrolls while the finger is this close to an end.
-const EDGE = 56;
-const SCROLL = 420;
+// Room above the plate for the wave and the hop, where the row of a long dock is clipped.
+const HEAD = 96;
+// The row of a long dock coasts for this long after the finger, seconds.
+const COAST = 0.18;
+// The finger rested: no coasting, microseconds.
+const REST = 80000;
 
 const clamp = v => Math.max(0, Math.min(1, v));
 
+// The row of a long dock, cut by the plate with its round lower corners, and fading over
+// 24 px towards a side where it goes on. Above the plate the sides run straight up.
+const DECLARATIONS = `
+uniform vec2 area;
+uniform vec2 sides;
+uniform vec2 fade;
+uniform float bottom;`;
+// Mutter paints an effect into a picture 3 px larger than the actor.
+const CODE = `
+vec2 at = cogl_tex_coord_in[0].st * (area + 3.0) - 1.5;
+float round_ = ${DOCK.radius}.0;
+vec2 q = vec2(max(sides.x + round_ - at.x, at.x - sides.y + round_), at.y - bottom + round_);
+float outside = length(max(q, vec2(0.0))) + min(max(q.x, q.y), 0.0) - round_;
+float alpha = clamp(0.5 - outside, 0.0, 1.0);
+alpha *= mix(1.0, clamp((at.x - sides.x) / 24.0, 0.0, 1.0), fade.x);
+alpha *= mix(1.0, clamp((sides.y - at.x) / 24.0, 0.0, 1.0), fade.y);
+cogl_color_out *= alpha;`;
+
+const FadeEffect = GObject.registerClass(
+class SpacewarDockFade extends Shell.GLSLEffect {
+    _init() {
+        this._at = {};
+        super._init();
+        for (const name of ['area', 'sides', 'fade', 'bottom'])
+            this._at[name] = this.get_uniform_location(name);
+    }
+
+    vfunc_build_pipeline() {
+        this.add_glsl_snippet(Cogl.SnippetHook.FRAGMENT, DECLARATIONS, CODE, false);
+    }
+
+    send(name, ...values) {
+        this.set_uniform_float(this._at[name], values.length, values);
+    }
+});
+
 // The part that decides what of ours may run, next to the extensions of the owner.
 export class DockArea {
-    constructor() {
+    // hooks: icon(name) of this extension, keyboard() opens or closes the keyboard.
+    constructor(hooks) {
+        this._hooks = hooks;
         this._dock = null;
         this._genies = null;
         this._reasons = '';
@@ -66,7 +114,7 @@ export class DockArea {
                 this._dock = null;
                 return;
             }
-            this._dock ??= new Dock(() => this._genies);
+            this._dock ??= new Dock(() => this._genies, this._hooks);
             if (!lamp)
                 this._genies ??= new Genies(this._dock.motion, {
                     target: window => this._dock.target(window),
@@ -99,11 +147,18 @@ export class DockArea {
 
 class Dock {
     // genies() is null when another effect takes their place.
-    constructor(genies) {
+    constructor(genies, hooks) {
         this._genies = genies;
+        this._hooks = hooks;
         this.motion = new Motion();
         this._signals = [];
+        // _items are the icons on the screen: _base, and before them _extra while the
+        // dock is called over a window.
         this._items = [];
+        this._base = [];
+        this._extra = [];
+        this._keys = false;
+        this._layout = null;
         this._running = [];
         this._scroll = 0;
         this._limit = 0;
@@ -113,12 +168,20 @@ class Dock {
         this._pull = null;
         this._later = 0;
         this._hot = -1;
+        // The last icon under the finger, kept whole while its wave goes down.
+        this._kept = -1;
 
         this.actor = new St.Widget({name: 'spacewarDock', reactive: true});
         this._plate = new St.Widget({style_class: 'spacewar-dock-plate'});
         this._row = new St.Widget();
+        // Clips and fades the row of a long dock.
+        this._window = new St.Widget();
+        this._window.add_child(this._row);
+        this._fade = new FadeEffect();
+        this._fade.enabled = false;
+        this._window.add_effect(this._fade);
         this._name = new St.Label({style_class: 'spacewar-dock-name', opacity: 0});
-        for (const child of [this._plate, this._row, this._name])
+        for (const child of [this._plate, this._window, this._name])
             this.actor.add_child(child);
         Main.layoutManager.addChrome(this.actor);
         Main.uiGroup.set_child_above_sibling(this.actor, global.window_group);
@@ -127,6 +190,10 @@ class Dock {
         this._menuManager = new PopupMenu.PopupMenuManager(this.actor);
         this._shown = this.motion.spring(0, d => this._drawShown(d));
         this._wave = this.motion.spring(0, () => this._draw());
+        this._roll = this.motion.spring(0, x => {
+            this._scroll = x;
+            this._draw();
+        }, SPRING, 100);
         this._drawShown(0);
 
         this._watch(this.actor, 'touch-event', (_a, event) => this._touch(event));
@@ -259,37 +326,70 @@ class Dock {
     _rebuild() {
         this._stale = false;
         const apps = this._apps();
-        const same = this._items.length === apps.length + 2 && apps.every((app, i) => this._items[i].app === app);
+        const same = this._base.length === apps.length + 2 && apps.every((app, i) => this._base[i].app === app);
         if (!same) {
             this._menu?.close();
             this._row.destroy_all_children();
-            this._items = apps.map(app => {
+            this._base = apps.map(app => {
                 const icon = app.create_icon_texture(TEXTURE);
                 // The theme's icon size would win over the one asked for.
                 if (icon instanceof St.Icon)
                     icon.style = `icon-size: ${TEXTURE}px;`;
                 return this._item({app, name: app.get_name(), child: icon});
             });
-            const line = new St.Widget({style_class: 'spacewar-dock-separator', width: 1, height: 44});
-            this._row.add_child(line);
-            this._items.push({kind: 'separator', actor: line, width: 1, zoom: false});
-            const grid = new St.Bin({style_class: 'spacewar-dock-apps',
-                width: TEXTURE, height: TEXTURE,
-                child: new St.Icon({icon_name: 'view-app-grid-symbolic', icon_size: 48})});
-            this._items.push(this._item({app: null, name: 'Все приложения', child: grid}));
+            this._base.push(this._separator());
+            // GNOME's own words, in the language of the session.
+            const shell = Gettext.domain('gnome-shell');
+            this._base.push(this._tile('apps', shell.gettext('Show Apps'), {icon_name: 'view-app-grid-symbolic'}));
+            this._extra = [
+                this._tile('keyboard', shell.gettext('Screen Keyboard'),
+                    {gicon: this._hooks.icon('spacewar-keyboard-symbolic')}),
+                this._separator(),
+            ];
         }
-        for (const item of this._items) {
+        for (const item of this._base) {
             if (item.dot)
                 item.dot.visible = item.app.state === Shell.AppState.RUNNING;
         }
+        this._compose();
         this._relayout();
     }
 
-    _item({app, name, child}) {
+    _compose() {
+        for (const item of this._extra)
+            item.actor.visible = this._keys;
+        this._items = this._keys ? [...this._extra, ...this._base] : this._base;
+    }
+
+    // The keyboard tile: there while the dock is called over a window. It is the first one,
+    // so a long dock shows its left end then.
+    _setKeys(keys) {
+        if (keys === this._keys || this._press || !this._extra.length)
+            return;
+        this._keys = keys;
+        this._hot = this._kept = -1;
+        this._compose();
+        this._relayout(keys);
+    }
+
+    _separator() {
+        const line = new St.Widget({style_class: 'spacewar-dock-separator', width: 1, height: 44});
+        this._row.add_child(line);
+        return {kind: 'separator', actor: line, width: 1, zoom: false};
+    }
+
+    _tile(kind, name, icon) {
+        const tile = new St.Bin({style_class: 'spacewar-dock-apps', width: TILE, height: TILE,
+            x_align: Clutter.ActorAlign.CENTER, y_align: Clutter.ActorAlign.CENTER,
+            child: new St.Icon({...icon, icon_size: 42})});
+        return this._item({kind, name, child: tile});
+    }
+
+    _item({kind = 'app', app = null, name, child}) {
         const actor = new St.Bin({width: TEXTURE, height: TEXTURE, child, accessible_name: name});
         actor.set_pivot_point(0.5, 1);
         this._row.add_child(actor);
-        const item = {kind: app ? 'app' : 'apps', app, name, actor, width: DOCK.icon, zoom: true};
+        const item = {kind, app, name, actor, width: DOCK.icon, zoom: true};
         if (app) {
             item.dot = new St.Widget({style_class: 'spacewar-dock-dot', width: DOCK.dot, height: DOCK.dot});
             this._row.add_child(item.dot);
@@ -302,34 +402,56 @@ class Dock {
         return Main.layoutManager.primaryMonitor;
     }
 
-    // At rest: the middle of the visible part, above its lower edge.
-    _relayout() {
-        if (!this._monitor)
-            return;
+    // The dock of these icons on this screen. The dock with its widest wave fits: smaller
+    // icons first. When even the smallest do not, it is long: they stay the smallest and
+    // the row scrolls.
+    _measure(items) {
         const area = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
-        const total = this._items.reduce((sum, item) => sum + item.width + DOCK.gap, 0);
+        const total = items.reduce((sum, item) => sum + item.width + DOCK.gap, 0);
         const room = area.width - 2 * DOCK.margin;
-        // The dock with its widest wave fits the screen: smaller icons first, then scrolling.
-        const {centres} = dockWave(this._items, 0, 0);
+        const {centres} = dockWave(items, 0, 0);
         const widest = Math.max(...centres.map(c => {
-            const wave = dockWave(this._items, c, 1);
+            const wave = dockWave(items, c, 1);
             return wave.right - wave.left;
         })) + 2 * DOCK.pad;
-        this._fit = room / widest >= DOCK.least ? Math.min(1, room / widest) : 1;
-        this._room = room;
-        const width = Math.min((total + 2 * DOCK.pad) * this._fit, room);
-        // Half of what does not fit. A long dock starts at its left end.
+        const long = room / widest < DOCK.least;
+        const fit = long ? DOCK.least : Math.min(1, room / widest);
+        // The plate of a long dock may grow with the wave up to the whole room.
+        const width = long ? room : Math.min((total + 2 * DOCK.pad) * fit, room);
+        // Half of what does not fit at rest.
+        const limit = long ? Math.max(0, (total * fit + 2 * DOCK.pad - room) / 2) : 0;
+        return {area, room, long, fit, width, limit, shown: long ? Math.min(total * fit + 2 * DOCK.pad, room) : width};
+    }
+
+    // At rest: the middle of the visible part, above its lower edge. A long dock starts at
+    // its left end, and goes back there with start.
+    _relayout(start = false) {
+        if (!this._monitor)
+            return;
+        const layout = this._layout = this._measure(this._items);
+        const {area, width, limit} = layout;
         const before = this._limit;
-        this._limit = this._fit < 1 ? 0 : Math.max(0, (total + 2 * DOCK.pad - width) / 2);
-        this._scroll = before ? Math.max(-this._limit, Math.min(this._limit, this._scroll)) : -this._limit;
+        this._fit = layout.fit;
+        this._room = layout.room;
+        this._limit = limit;
         this._width = width;
+        this._roll.stop();
+        // A row at its left end stays there when the dock gets longer.
+        this._scroll = start || !before || this._scroll < 1 - before ? -limit
+            : Math.max(-limit, Math.min(limit, this._scroll));
+        this._roll.x = this._roll.target = this._scroll;
         this.actor.set_size(width, DOCK.plate);
         this.actor.set_position(Math.round(area.x + (area.width - width) / 2),
             area.y + area.height - DOCK.bottom - DOCK.plate);
-        if (this._limit)
-            this._row.set_clip(0, -2 * DOCK.plate, width, 4 * DOCK.plate);
-        else
-            this._row.remove_clip();
+        this._window.set_position(0, -HEAD);
+        this._window.set_size(width, HEAD + DOCK.plate);
+        this._window.clip_to_allocation = layout.long;
+        this._row.set_position(0, HEAD);
+        this._fade.enabled = layout.long;
+        if (layout.long) {
+            this._fade.send('area', width, HEAD + DOCK.plate);
+            this._fade.send('bottom', HEAD + DOCK.plate);
+        }
         this._grip.set_position(Math.round(area.x + (area.width - 150) / 2), area.y + area.height - 16);
         this._draw();
     }
@@ -338,13 +460,21 @@ class Dock {
     _draw() {
         if (!this._width)
             return;
-        const wave = dockWave(this._items, this._finger, Math.max(0, this._wave.x));
+        const strength = Math.max(0, this._wave.x);
+        const wave = dockWave(this._items, this._finger, strength);
         const middle = this._width / 2;
         const k = this._fit;
+        const hot = this._items[this._hot];
+        const kept = this._layout.long && this._items[this._kept];
         // Near an end of the dock the row gives way, so that the plate stays on the screen.
-        const half = this._room / 2 - DOCK.pad;
-        const shift = this._limit ? 0 : Math.max(0, -half - wave.left * k) - Math.max(0, wave.right * k - half);
-        const x = centre => middle + centre * k + shift - this._scroll;
+        const {offset, over} = dockScroll({
+            scroll: this._scroll, limit: this._limit, left: wave.left * k, right: wave.right * k,
+            half: this._room / 2 - DOCK.pad, strength,
+            hot: kept && {
+                centre: wave.centres[this._kept] * k, size: kept.width * wave.scales[this._kept] * k,
+            },
+        });
+        const x = centre => middle + centre * k - offset - over;
         const centreY = DOCK.plate / 2;
         this._items.forEach((item, i) => {
             const cx = x(wave.centres[i]);
@@ -362,15 +492,22 @@ class Dock {
                 item.dot.translation_y = centreY + 36;
             }
         });
-        const left = this._limit ? 0 : x(wave.left) - DOCK.pad;
-        const right = this._limit ? this._width : x(wave.right) + DOCK.pad;
+        // The plate does not follow the row where it is pulled past its end.
+        let left = middle + wave.left * k - offset - DOCK.pad;
+        let right = middle + wave.right * k - offset + DOCK.pad;
+        if (this._layout.long) {
+            left = Math.max(left, middle - this._room / 2);
+            right = Math.min(right, middle + this._room / 2);
+            this._fade.send('sides', left, right);
+            this._fade.send('fade', clamp((left - x(wave.left) + DOCK.pad) / 24),
+                clamp((x(wave.right) + DOCK.pad - right) / 24));
+        }
         this._plate.set_position(left, 0);
         this._plate.set_size(right - left, DOCK.plate);
-        const item = this._items[this._hot];
-        this._name.opacity = item ? Math.round(255 * clamp(this._wave.x * 1.6 - 0.4)) : 0;
-        if (item) {
-            if (this._name.text !== item.name)
-                this._name.text = item.name;
+        this._name.opacity = hot ? Math.round(255 * clamp(this._wave.x * 1.6 - 0.4)) : 0;
+        if (hot) {
+            if (this._name.text !== hot.name)
+                this._name.text = hot.name;
             const [, width] = this._name.get_preferred_width(-1);
             const at = this.actor.x - this._monitor.x;
             const min = 8 - at;
@@ -403,6 +540,11 @@ class Dock {
     _sync() {
         const covered = this._covered();
         const wanted = this.wanted;
+        // A dock that is on its way down keeps its icons.
+        if (this._peek)
+            this._setKeys(true);
+        else if (wanted || !this.actor.visible)
+            this._setKeys(false);
         this.actor.reactive = wanted;
         this._grip.visible = !Main.overview.visible && !Main.keyboard.visible && covered.length > 0 &&
             !covered.some(w => w.is_fullscreen());
@@ -414,21 +556,26 @@ class Dock {
             this._shown.to(show);
     }
 
-    // Where the window of an application flows to, on the monitor, with the dock at rest.
+    // Where the window of an application flows to, on the monitor, with the dock at rest
+    // and without the keyboard tile: a window on its way leaves that dock behind.
     target(window) {
         const app = Shell.WindowTracker.get_default().get_window_app(window);
         if (!app || !this._monitor || window.get_monitor() !== Main.layoutManager.primaryIndex)
             return null;
-        if (!this._items.some(item => item.app === app))
+        if (!this._base.some(item => item.app === app))
             this._rebuild();
-        const index = this._items.findIndex(item => item.app === app);
+        const index = this._base.findIndex(item => item.app === app);
         if (index < 0)
             return null;
-        const {centres} = dockWave(this._items, 0, 0);
-        const cx = Math.max(24, Math.min(this._width - 24, this._width / 2 + centres[index] * this._fit - this._scroll));
+        const {area, fit, limit, shown} = this._measure(this._base);
+        const scroll = !this._limit || this._scroll < 1 - this._limit ? -limit
+            : Math.max(-limit, Math.min(limit, this._scroll));
+        const {centres} = dockWave(this._base, 0, 0);
+        const half = shown / 2 - 24;
+        const cx = Math.max(-half, Math.min(half, centres[index] * fit - scroll));
         return {
-            x: this.actor.x + cx - 24 - this._monitor.x,
-            y: this.actor.y + DOCK.plate / 2 - 6 - this._monitor.y,
+            x: area.x + area.width / 2 + cx - 24 - this._monitor.x,
+            y: area.y + area.height - DOCK.bottom - DOCK.plate / 2 - 6 - this._monitor.y,
             width: 48, height: 48,
         };
     }
@@ -457,6 +604,8 @@ class Dock {
         pull.speed = pull.speed * 0.4 + 0.6 * (far - pull.far) / dt;
         pull.far = far;
         pull.time = now;
+        // Further up the window leaves, and the desktop dock has no keyboard tile.
+        this._setKeys(far <= PULL.window);
         this._shown.set(Math.max(pull.from, pullDock(far)));
         const progress = pullWindow(far);
         if (progress && !pull.session)
@@ -509,7 +658,14 @@ class Dock {
         if (!this.actor.reactive || this._press)
             return;
         const point = this._point(event);
-        this._press = {slot, at: point.at, timer: 0};
+        // A finger on a row that is still coasting only stops it.
+        const caught = this._roll.moving && Math.abs(this._roll.v) > 60;
+        this._roll.stop();
+        this._press = {slot, at: point.at, timer: 0, caught, roll: null};
+        if (caught) {
+            this._press.x = point.x;
+            return;
+        }
         this._aim(point);
         this._press.timer = GLib.timeout_add(GLib.PRIORITY_DEFAULT, LONG_PRESS, () => {
             this._press.timer = 0;
@@ -517,8 +673,6 @@ class Dock {
             return GLib.SOURCE_REMOVE;
         });
         this._wave.to(1);
-        if (this._limit)
-            this._press.stop = this.motion.every(dt => this._autoScroll(dt));
     }
 
     _aim(point) {
@@ -528,18 +682,9 @@ class Dock {
         const {under} = dockWave(this._items, this._finger, 0);
         this._press.away = point.y < -AWAY;
         this._hot = this._press.away || this._items[under]?.kind === 'separator' ? -1 : under;
+        if (this._hot >= 0)
+            this._kept = this._hot;
         this._draw();
-    }
-
-    _autoScroll(dt) {
-        const press = this._press;
-        const near = Math.abs(press.x) - (this._width / 2 - EDGE);
-        if (near <= 0 || press.away)
-            return;
-        const before = this._scroll;
-        this._scroll = Math.max(-this._limit, Math.min(this._limit, before + Math.sign(press.x) * SCROLL * dt));
-        if (before !== this._scroll)
-            this._aim({x: press.x, y: press.y});
     }
 
     _move(event) {
@@ -547,13 +692,51 @@ class Dock {
         if (!press)
             return;
         const point = this._point(event);
-        if (press.timer && Math.hypot(point.at[0] - press.at[0], point.at[1] - press.at[1]) > STEADY) {
+        const dx = point.at[0] - press.at[0], dy = point.at[1] - press.at[1];
+        if (press.timer && Math.hypot(dx, dy) > STEADY) {
             GLib.source_remove(press.timer);
             press.timer = 0;
         }
-        this._aim(point);
+        // Sideways on a long dock the finger takes the row.
+        if (!press.roll && this._limit && Math.abs(dx) > STEADY && Math.abs(dx) > Math.abs(dy)) {
+            if (press.timer)
+                GLib.source_remove(press.timer);
+            press.timer = 0;
+            press.roll = {x: point.at[0], from: this._scroll, speed: 0, time: GLib.get_monotonic_time()};
+            this._wave.to(0, undefined, () => {
+                this._hot = -1;
+                this._draw();
+            });
+        }
+        if (press.roll)
+            this._drag(point);
+        else if (!press.caught)
+            this._aim(point);
     }
 
+    _drag(point) {
+        const roll = this._press.roll;
+        const now = GLib.get_monotonic_time();
+        const before = this._scroll;
+        // Past an end the row follows a third of the way.
+        const at = rubber(roll.from - (point.at[0] - roll.x), this._limit);
+        const dt = Math.max(1000, now - roll.time) / 1e6;
+        roll.speed = roll.speed * 0.4 + 0.6 * (at - before) / dt;
+        roll.time = now;
+        this._roll.set(at);
+    }
+
+    // The row goes on for a moment and comes to rest inside its ends.
+    _coast(roll) {
+        const rested = !roll || GLib.get_monotonic_time() - roll.time > REST;
+        const speed = rested ? 0 : Math.max(-3000, Math.min(3000, roll.speed));
+        const to = Math.max(-this._limit, Math.min(this._limit, this._scroll + speed * COAST));
+        this._roll.x = this._scroll;
+        if (to !== this._scroll || speed)
+            this._roll.to(to, speed);
+    }
+
+    // Whether the finger was still choosing an icon.
     _endPress() {
         const press = this._press;
         this._press = null;
@@ -561,14 +744,18 @@ class Dock {
             return false;
         if (press.timer)
             GLib.source_remove(press.timer);
-        press.stop?.();
-        this._wave.to(0, undefined, () => {
-            this._hot = -1;
-            this._draw();
-        });
-        if (this._stale)
-            this._queue(true);
-        return true;
+        const chose = !press.roll && !press.caught;
+        if (chose) {
+            this._wave.to(0, undefined, () => {
+                this._hot = -1;
+                this._draw();
+            });
+        } else {
+            this._coast(press.roll);
+        }
+        if (this._stale || this._keys !== this._peek)
+            this._queue(this._stale);
+        return chose;
     }
 
     _cancelPress() {
@@ -588,6 +775,12 @@ class Dock {
         if (item.kind === 'apps') {
             this._peek = false;
             Main.overview.showApps();
+            return;
+        }
+        if (item.kind === 'keyboard') {
+            this._peek = false;
+            this._hooks.keyboard();
+            this._sync();
             return;
         }
         const {app} = item;

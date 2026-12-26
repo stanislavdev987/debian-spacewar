@@ -10,6 +10,7 @@ import Gio from 'gi://Gio';
 import Meta from 'gi://Meta';
 import Shell from 'gi://Shell';
 import St from 'gi://St';
+import Gettext from 'gettext';
 import * as Calendar from 'resource:///org/gnome/shell/ui/calendar.js';
 import * as DND from 'resource:///org/gnome/shell/ui/dnd.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
@@ -2745,13 +2746,16 @@ async function dockRig() {
         const [x, y, w, h] = box(actor);
         return [x + w / 2, y + h / 2];
     };
-    rig.icon = i => middle(rig.dock()._items.at(i).actor);
+    // The icons by their place in the dock without the keyboard tile.
+    rig.icon = i => middle(rig.dock()._base.at(i).actor);
     // The full wave on the first, a middle and the last icon: the plate is on the screen.
-    rig.wholeWave = async (where, pictures = false) => {
+    // only: the ends a long dock has on the screen, the other ones are scrolled away.
+    rig.wholeWave = async (where, pictures = false, only = ['first', 'middle', 'last']) => {
         const d = rig.dock();
-        for (const [tag, i, name] of [['first', 0, 'Файлы'], ['middle', 2, 'Камера'], ['last', -1, 'Все приложения']]) {
+        for (const [tag, i, name] of [['first', 0, 'Файлы'], ['middle', 2, 'Камера'], ['last', -1, shellText('Show Apps')]].filter(([tag]) => only.includes(tag))) {
             const [x, y] = rig.icon(i);
-            rig.down(x - 14, y);
+            // Up and down: sideways takes the row of a long dock.
+            rig.down(x, y - 14);
             await sleep(60);
             rig.move(x, y);
             await until(`${where}: wave on the ${tag}`, () => d._wave.x === 1, () => `${d._wave.x}`);
@@ -2805,6 +2809,7 @@ async function dockRig() {
 }
 
 const near = (a, b, d = 1.5) => Math.abs(a - b) <= d;
+const shellText = text => Gettext.domain('gnome-shell').gettext(text);
 const full = name => shot(name, global.screen_height);
 
 async function dock() {
@@ -2830,8 +2835,12 @@ async function dock() {
         must(near(w, 64 * k) && near(y, plate[1] + 46 - 32 * k) && (!i || near(x - box(items[i - 1].actor)[0], 80 * k)),
             `icon ${i}: ${box(items[i].actor)}`);
     }
+    // The tile is smaller than the icons, which have margins inside their pictures.
     const tile = box(items.at(-1).actor.get_child());
-    must(near(tile[2], 64 * k) && near(tile[3], 64 * k), `all applications: ${tile}, an icon is ${64 * k}`);
+    must(near(tile[2], 56 * k) && near(tile[3], 56 * k), `all applications: ${tile}, an icon is ${64 * k}`);
+    must(items.at(-1).name === shellText('Show Apps') && items.at(-1).name !== 'Show Apps',
+        `the tile is called "${items.at(-1).name}" in Russian`);
+    print(`  the tile is called "${items.at(-1).name}"`);
     must(rig.stockGesture.get_actor() === null, 'GNOME still opens the keyboard from the bottom edge');
     await full('dock-desktop');
     print('OK 1: sizes of the dock, the keyboard swipe gives way');
@@ -3030,26 +3039,88 @@ async function dock() {
     await sleep(800);
     print('OK 8: camera right and left: the dock clears the camera strip');
 
-    // More than fits: the dock scrolls under the finger near an end.
+    // Eight icons: still the smallest size, not back to the full one.
     const settings = new Gio.Settings({schema_id: 'org.gnome.shell'});
-    settings.set_strv('favorite-apps', [...DOCK_APPS, ...[1, 2, 3, 4].map(n => `org.spacewar.Extra${n}.desktop`)]);
-    await until('ten items', () => rig.dock()._items.length === 11);
+    const extra = n => Array.from({length: n}, (_, i) => `org.spacewar.Extra${i + 1}.desktop`);
+    settings.set_strv('favorite-apps', [...DOCK_APPS, ...extra(3)]);
+    await until('eight icons', () => rig.dock()._base.length === 10);
     await sleep(500);
     const d3 = rig.dock();
-    const p = box(d3._plate);
-    must(near(p[2], width - 16) && d3._limit > 100 && d3._scroll === -d3._limit, `plate ${p}, limit ${d3._limit}`);
-    rig.down(width - 44, p[1] + 46);
-    await sleep(60);
-    rig.move(width - 30, p[1] + 46);
-    await until('scrolled to the end', () => d3._scroll === d3._limit);
-    await sleep(800);
-    must(d3._name.text === 'Все приложения', `under the finger at the end: ${d3._name.text}`);
-    await full('dock-scroll');
-    rig.move(width - 30, p[1] - 250);
+    must(d3._layout.long && d3._fit === 0.8, `eight icons: fit ${d3._fit}`);
+    settings.set_strv('favorite-apps', [...DOCK_APPS, ...extra(4)]);
+    await until('nine icons', () => d3._base.length === 11);
+    await sleep(500);
+    let p = box(d3._plate);
+    const limit = d3._limit;
+    must(d3._fit === 0.8 && near(p[2], width - 16) && limit > 40 && d3._scroll === -limit, `plate ${p}, limit ${limit}`);
+    must(d3._window.clip_to_allocation && d3._fade.enabled, 'the row of a long dock is not cut by the plate');
+    must(box(d3._items[0].actor)[0] >= p[0], `the first icon is cut at the start: ${box(d3._items[0].actor)}`);
+    await rig.wholeWave('long dock', false, ['first', 'middle']);
+    await sleep(500);
+    must(d3._scroll === -limit, `the wave moved the row: ${d3._scroll}`);
+    await full('dock-long-start');
+
+    // The finger takes the row: no wave, no application, the row follows and coasts.
+    const py = p[1] + 46;
+    const slide = async (from, by, {steps = 4, rest = false} = {}) => {
+        rig.down(from, py);
+        await sleep(40);
+        for (let i = 1; i <= steps; i++) {
+            rig.move(from + by * i / steps, py);
+            await sleep(16);
+        }
+        if (rest)
+            await sleep(400);
+    };
+    await slide(width / 2 + 60, -50, {rest: true});
+    // The first 12 px and the step that crosses them only decide that it is a swipe.
+    must(d3._press.roll && near(d3._scroll, -limit + 37.5, 2) && d3._press.timer === 0,
+        `the row does not follow: ${d3._scroll}, ${d3._press.roll}`);
+    await sleep(300);
+    must(d3._hot === -1 && d3._wave.x === 0 && d3._name.opacity === 0, 'the wave stays during a swipe');
+    await full('dock-long-middle');
+    const held = d3._scroll;
     rig.up();
+    await sleep(600);
+    must(d3._scroll === held, `a finger that rested flings the row: ${held} -> ${d3._scroll}`);
+    // A quick swipe goes on by itself, as far as the end.
+    await slide(width / 2 + 100, -40, {steps: 3});
+    const let_go = d3._scroll;
+    rig.up();
+    await sleep(50);
+    must(d3._roll.moving, 'no coasting');
+    await until('at the end', () => !d3._roll.moving);
+    must(d3._scroll > let_go && d3._scroll === limit, `coasted from ${let_go} to ${d3._scroll}, the end is ${limit}`);
+    p = box(d3._plate);
+    const [ax, , aw] = box(d3._items.at(-1).actor);
+    must(near(p[2], width - 16) && ax + aw <= p[0] + p[2], `the last icon is cut at the end: ${[ax, aw]}, plate ${p}`);
+    await full('dock-long-end');
+    await rig.wholeWave('long dock', false, ['last']);
+    await sleep(500);
+    // Past the end it follows a third of the way and comes back.
+    await slide(width / 2 + 60, -100, {rest: true});
+    must(d3._scroll > limit && d3._scroll < limit + 40 && near(box(d3._plate)[0], p[0], 0.1),
+        `past the end: ${d3._scroll}, plate ${box(d3._plate)}`);
+    rig.up();
+    await sleep(100);
+    await until('back to the end', () => !d3._roll.moving);
+    must(d3._scroll === limit, `stayed past the end: ${d3._scroll}`);
+    // A finger on a coasting row only stops it.
+    await slide(width / 2 - 100, 40, {steps: 3});
+    rig.up();
+    await sleep(30);
+    rig.down(width / 2, py);
+    await sleep(80);
+    rig.up();
+    await sleep(600);
+    must(!d3._roll.moving && d3._scroll < limit, `did not stop: ${d3._scroll}`);
+    must(!Main.overview.visible && d3.motion._live.size === 0 &&
+        Shell.AppSystem.get_default().get_running().length === 0, 'a swipe started something');
+    await until('the dock rests again', () => !d3.motion._timeline);
     settings.set_strv('favorite-apps', DOCK_APPS);
     await until('seven items', () => rig.dock()._items.length === 7);
-    print('OK 9: a long dock scrolls');
+    must(!d3._window.clip_to_allocation && !d3._fade.enabled, 'a short dock is still cut');
+    print('OK 9: eight icons keep the smallest size, a long dock is swiped with inertia');
 
     // The keyboard: from a text field and from the panel. The dock gets out of its way.
     // The last step with a window: a headless GNOME on llvmpipe may crash when it goes.
@@ -3068,15 +3139,106 @@ async function dock() {
     await until('keyboard closed', () => !Main.keyboard.visible);
     print('OK 10: the keyboard opens from a field and from the panel');
 
+    // A program that does not ask for the keyboard: the dock called over it has a tile.
+    await sleep(500);
+    const sources = new Gio.Settings({schema_id: 'org.gnome.desktop.input-sources'});
+    sources.set_value('sources', new GLib.Variant('a(ss)', [['xkb', 'us'], ['xkb', 'ru']]));
+    GLib.file_set_contents('/tmp/erase-value', 'loading');
+    const [, client] = GLib.spawn_async(null, ['python3', '/home/tester/erase-client.py', 'gtk3-text'],
+        GLib.get_environ().concat(['GDK_BACKEND=wayland', 'GTK_IM_MODULE=gtk-im-context-simple']),
+        GLib.SpawnFlags.SEARCH_PATH, null);
+    const value = () => new TextDecoder().decode(GLib.file_get_contents('/tmp/erase-value')[1]);
+    const plain = () => global.get_window_actors().map(a => a.meta_window).find(w => w.title === 'erase gtk3-text');
+    await until('plain client', () => plain() && value() === '');
+    await sleep(1000 * PATIENCE);
+    plain().maximize(Meta.MaximizeFlags.BOTH);
+    plain().activate(global.get_current_time());
+    await until('covered', () => plain().has_focus() && rig.hidden());
+    const inside = plain().get_frame_rect();
+    await rig.tap(inside.x + inside.width / 2, inside.y + inside.height / 2);
+    await sleep(800);
+    must(!Main.keyboard.visible, 'the client asked for the keyboard by itself');
+    // Latin first, whatever was used last.
+    const manager = Main.keyboard.keyboardActor._keyboardController._inputSourceManager;
+    Object.values(manager.inputSources).find(i => i.xkbId === 'us').activate(false);
+    await until('English', () => manager.currentSource.xkbId === 'us');
+    const d4 = rig.dock();
+    await rig.pull(100);
+    await until('dock called', rig.shown);
+    // The five favorites and the client itself, which runs.
+    must(d4._items.map(i => i.kind).join() === 'keyboard,separator,app,app,app,app,app,app,separator,apps',
+        `items ${d4._items.map(i => i.kind)}`);
+    const key = d4._items[0];
+    const keyBox = box(key.actor.get_child());
+    must(key.actor.visible && near(keyBox[2], 56 * d4._fit) && box(key.actor)[0] < box(d4._items[2].actor)[0],
+        `keyboard tile ${keyBox}`);
+    await sleep(500);
+    await full('dock-keys');
+    {
+        const [kx, ky, kw, kh] = box(key.actor);
+        await rig.tap(kx + kw / 2, ky + kh / 2);
+    }
+    await until('keyboard from the tile', () => Main.keyboard.visible);
+    await until('dock away', rig.hidden);
+    await sleep(1200);
+    const actor = Main.keyboard.keyboardActor;
+    const under = (a, ok) => a.visible ? [...ok(a) ? [a] : [], ...a.get_children().flatMap(c => under(c, ok))] : [];
+    const keys = () => under(actor, a => a instanceof St.Button && a.has_style_class_name('keyboard-key'));
+    const texts = b => under(b, a => a instanceof St.Label || a instanceof Clutter.Text).map(a => a.text);
+    const press = async found => {
+        const [x, y, w, h] = box(found);
+        await rig.tap(x + w / 2, y + h / 2);
+        await sleep(200);
+    };
+    const type = async name => {
+        const found = keys().find(b => texts(b)[0] === name);
+        must(found, `no key ${name} among ${keys().map(b => texts(b)[0])}`);
+        await press(found);
+    };
+    for (const letter of 'asd')
+        await type(letter);
+    await until('typed', () => value() === 'asd', () => `"${value()}"`);
+    const globe = keys().find(b => b.child instanceof St.Icon &&
+        b.child.gicon?.get_file?.().get_basename() === 'spacewar-globe-symbolic.svg');
+    must(globe, 'no globe key');
+    await press(globe);
+    await sleep(500);
+    const rows = under(Main.layoutManager.uiGroup, a => a.constructor.name === 'PopupMenuItem' && a.mapped)
+        .filter(a => under(a, l => l instanceof St.Label && /Russian|Русск/.test(l.text)).length);
+    must(rows.length === 1, `${rows.length} rows for Russian in the list of languages`);
+    await press(rows[0]);
+    await until('Russian keys', () => keys().some(b => texts(b)[0] === 'ы'));
+    await sleep(300);
+    await type('ы');
+    await until('typed in Russian', () => value() === 'asdы', () => `"${value()}"`);
+    Main.keyboard.close();
+    await until('keyboard closed', () => !Main.keyboard.visible);
+    await until('covered again', rig.hidden);
+    // Over a window the tile is there again, on the desktop it is not.
+    await rig.pull(100);
+    await until('dock called', rig.shown);
+    must(d4._items[0].kind === 'keyboard', 'no keyboard tile the second time');
+    rig.window(0).minimize();
+    await sleep(500);
+    plain().minimize();
+    await until('desktop dock', () => rig.shown() && rig.still() && d4._items[0].kind === 'app');
+    must(d4._items.length === 8 && d4._extra.every(i => !i.actor.visible), 'the keyboard tile stays on the desktop');
+    GLib.spawn_command_line_sync(`kill ${client}`);
+    print('OK 11: the dock called over a window opens the keyboard, "asd" and "ы" are typed');
+
     Main.extensionManager.disableExtension(UUID);
     await until('disable', () => !rig.ext()?._active);
     await sleep(500);
     must(rig.stockGesture.get_actor() === global.stage, 'the keyboard swipe was not given back');
-    print('OK 11: disable() gives the swipe back');
+    print('OK 12: disable() gives the swipe back');
 }
 
 async function genie() {
     const rig = await dockRig();
+    // compiz-alike-magic-lamp-effect leaves its own copy of this method on Main.wm when
+    // it goes: taken before we are there, so it hides whatever we put on the prototype.
+    must(!Object.hasOwn(Main.wm, '_shouldAnimateActor'), 'Main.wm already has a copy');
+    Main.wm._shouldAnimateActor = Object.getPrototypeOf(Main.wm)._shouldAnimateActor;
     await rig.enable();
     const [width, height] = PATH_OF_STAGE();
     const cycle = async (i, name) => {
@@ -3109,6 +3271,10 @@ async function genie() {
         await sleep(400);
         await full(`${tag}-100`);
     };
+    await cycle(0, 'with the copy of magic lamp');
+    delete Main.wm._shouldAnimateActor;
+    await cycle(0, 'without the copy');
+    Main.wm._shouldAnimateActor = Object.getPrototypeOf(Main.wm)._shouldAnimateActor;
     await at(0, 'genie');
     rig.window(0).unminimize();
     await sleep(300);
