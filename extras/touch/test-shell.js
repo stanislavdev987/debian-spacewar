@@ -2727,14 +2727,6 @@ async function lift() {
         await sleep(1000 * PATIENCE);
     };
 
-    // What each client has said of its cursor, for the log of a failed run.
-    const heard = Main.inputMethod.connect('cursor-location-changed', (_method, r) => {
-        const w = global.display.focus_window;
-        const a = w?.get_compositor_private();
-        const f = w?.get_frame_rect();
-        print(`  cursor ${w?.title}: ${[r.origin.x, r.origin.y, r.size.width, r.size.height].map(Math.round)}, ` +
-            `actor ${a && [a.x, a.y, a.scale_x.toFixed(2)]}, frame ${f && [f.x, f.y, f.width, f.height]}`);
-    });
     const clients = [];
     const client = async mode => {
         const [, pid] = GLib.spawn_async(null, ['python3', '/home/tester/erase-client.py', 'gtk4-lift', mode],
@@ -2792,12 +2784,6 @@ async function lift() {
         const home = edges(window);
         for (const [time, start] of [['first', () => tap(window)], ['again', open]]) {
             await start();
-            const a = window.get_compositor_private();
-            const f = window.get_frame_rect();
-            print(`  state ${what}, ${time}: caret ${JSON.stringify(state()?._carets?.get(window))}, actor ${[a.x, a.y]}, ` +
-                `frame ${[f.x, f.y, f.width, f.height]}, focus ${global.display.focus_window?.title}, ` +
-                `lifted ${actor._focusWindow?.title}, start ${actor._focusWindowStartY}, box ${Main.layoutManager.keyboardBox.height}, ` +
-                `keys ${actor.height}, key focus ${global.stage.key_focus}, modal ${Main.modalCount}`);
             near(edges(window)[1], over ? keysTop() : home[1], `${what}, ${time}: bottom of the window`);
             await close();
             must(`${edges(window)}` === `${home}`, `${what}, ${time}: the window is at ${edges(window)}, was ${home}`);
@@ -2855,6 +2841,16 @@ async function lift() {
     await twice('full screen', await client('full'), true);
     await closeClients();
 
+    // Our dock shows over a small window and would take the touch. The phone has dash-to-dock,
+    // to which it gives way.
+    const other = async on => {
+        const uuid = 'dash-to-dock@micxgx.gmail.com';
+        must(on ? Main.extensionManager.enableExtension(uuid) : Main.extensionManager.disableExtension(uuid),
+            `cannot switch ${uuid}`);
+        await until(uuid, () => (Main.extensionManager.lookup(uuid).state === 1) === on && !state()._dockArea?.dock === on);
+        await sleep(1200 * PATIENCE);
+    };
+    await other(true);
     window = await client('small');
     let frame = window.get_frame_rect();
     window.move_frame(true, 40, floor() - 100 - frame.height);
@@ -2864,6 +2860,7 @@ async function lift() {
     await sleep(500);
     await twice('small window high up', window, false);
     await closeClients();
+    await other(false);
 
     window = await client('none');
     home = edges(window);
@@ -2917,7 +2914,6 @@ async function lift() {
     must(`${edges(window)}` === `${home}`, `after a fault: the window is at ${edges(window)}, was ${home}`);
     await closeClients();
     await dock(0);
-    Main.inputMethod.disconnect(heard);
     print('OK 5: a fault leaves the stock keyboard and its lift');
 }
 
