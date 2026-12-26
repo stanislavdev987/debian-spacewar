@@ -1,6 +1,6 @@
 #!/usr/bin/python3
 # SPDX-License-Identifier: MIT
-# A small application for the dock case of test-shell.js: dock-client.py ID TITLE [small]
+# A small application for the dock case of test-shell.js: dock-client.py ID TITLE [small|dialog]
 # A second start of the same ID opens a second window.
 import sys
 
@@ -9,7 +9,8 @@ gi.require_version('Gtk', '4.0')
 from gi.repository import Gio, Gtk  # noqa: E402
 
 ident, title = sys.argv[1], sys.argv[2]
-small = len(sys.argv) > 3
+mode = sys.argv[3] if len(sys.argv) > 3 else ''
+small = mode == 'small'
 app = Gtk.Application(application_id=ident, flags=Gio.ApplicationFlags.DEFAULT_FLAGS)
 
 
@@ -32,6 +33,11 @@ def activate(app):
         window.maximize()
     window.present()
     window.set_focus(None)
+    if mode == 'dialog':
+        dialog = Gtk.Window(application=app, title=f'{title}: диалог', transient_for=window)
+        dialog.set_default_size(320, 220)
+        dialog.set_child(Gtk.Label(label='Диалог'))
+        dialog.present()
 
 
 app.connect('activate', activate)

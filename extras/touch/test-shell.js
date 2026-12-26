@@ -3131,6 +3131,34 @@ async function genie() {
     await until('out', () => rig.still() && !rig.window(1).minimized);
     print('OK 3: a small window with a shadow');
 
+    // A dialog of an application goes to the same icon, and with its parent.
+    GLib.spawn_async(null, ['python3', '/home/tester/dock-client.py', 'org.spacewar.Browser', 'Браузер', 'dialog'],
+        GLib.get_environ().concat(['GDK_BACKEND=wayland']), GLib.SpawnFlags.SEARCH_PATH, null);
+    const all = () => rig.app(3).get_windows();
+    const dialog = () => all().find(w => w.title.endsWith('диалог'));
+    const parent = () => all().find(w => w.title === 'Браузер');
+    await until('dialog', () => dialog() && parent() && dialog().get_compositor_private()?.width > 100);
+    await sleep(1500 * PATIENCE);
+    for (const [name, window] of [['dialog', dialog()], ['parent of a dialog', parent()]]) {
+        if (!window.can_minimize())
+            continue;
+        window.minimize();
+        await until(`${name} goes in`, () => rig.layers().length === 1);
+        await until(`${name} is in`, () => rig.still() && window.minimized);
+        window.unminimize();
+        await until(`${name} comes out`, () => rig.layers().length === 1);
+        await until(`${name} is out`, () => rig.still() && !window.minimized);
+        await sleep(800);
+        for (const w of all()) {
+            const actor = w.get_compositor_private();
+            must(actor.visible && actor.opacity === 255, `${name}: ${w.title} opacity ${actor.opacity}`);
+        }
+        print(`  ${name}: in and out`);
+    }
+    all().forEach(w => w.delete(global.get_current_time()));
+    await until('closed', () => all().length === 0);
+    print('OK 4: a dialog and its parent');
+
     const interrupted = async (name, action) => {
         rig.window(0).unminimize();
         rig.window(0).activate(global.get_current_time());
@@ -3146,7 +3174,7 @@ async function genie() {
     await interrupted('rotation', () => display(2, 1));
     must(rig.actor(0).opacity === 255, 'rotated: the window stays transparent');
     await display(2, 0);
-    print('OK 4: rotation in the middle of the way');
+    print('OK 5: rotation in the middle of the way');
 
     await interrupted('disable', async () => {
         Main.extensionManager.disableExtension(UUID);
@@ -3157,12 +3185,12 @@ async function genie() {
     await sleep(800);
     rig.restored(0);
     await rig.enable();
-    print('OK 5: disable() in the middle of the way');
+    print('OK 6: disable() in the middle of the way');
 
     await interrupted('close', () => rig.window(0).delete(global.get_current_time()));
     await until('closed', () => !rig.window(0));
     must(rig.genies().running === 0, 'a session of a closed window');
-    print('OK 6: the application closes in the middle of the way');
+    print('OK 7: the application closes in the middle of the way');
 
     // Another dock or effect of the owner takes precedence.
     const manager = Main.extensionManager;
@@ -3187,7 +3215,7 @@ async function genie() {
     must(!rig.dock() && !rig.genies() && rig.stockGesture.get_actor() === global.stage, 'we do not give way to dash-to-dock');
     await fake('dash-to-dock@micxgx.gmail.com', false);
     must(rig.dock() && rig.genies() && rig.stockGesture.get_actor() === null, 'the dock did not come back');
-    print('OK 7: gives way to magic lamp and dash-to-dock and comes back');
+    print('OK 8: gives way to magic lamp and dash-to-dock and comes back');
 
     St.Settings.get().inhibit_animations();
     rig.window(0).activate(global.get_current_time());
@@ -3198,7 +3226,7 @@ async function genie() {
     St.Settings.get().uninhibit_animations();
     GLib.spawn_command_line_sync(`kill ${pid}`);
     await rig.closeAll();
-    print('OK 8: no motion with animations off');
+    print('OK 9: no motion with animations off');
 }
 
 export const METRICS = {};

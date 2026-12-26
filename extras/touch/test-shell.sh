@@ -16,7 +16,7 @@ if ! command -v gnome-shell >/dev/null; then
     sed -i 's/value\.conjugate()/value/' /usr/lib/python3/dist-packages/dbusmock/mockobject.py
 fi
 # The menu case needs a sound server with two outputs and the Russian language.
-if [[ " ${SPACEWAR_ONLY:-look} " == *" "@(look|menu|dates)" "* ]] && ! command -v pulseaudio >/dev/null; then
+if [[ " ${SPACEWAR_ONLY:-look} " == *" "@(look|menu|dates|dock|genie)" "* ]] && ! command -v pulseaudio >/dev/null; then
     apt-get -qq update
     # The slim image drops translations.
     rm -f /etc/dpkg/dpkg.cfg.d/docker
@@ -190,7 +190,9 @@ check() {
 run() {
     case $1 in
         layout) check layout ;;
-        transitions | keyboard | seam | drag | lock | erase | dock | genie) check "$1" SPACEWAR_CASE="$1" ANIMATIONS=true ;;
+        transitions | keyboard | seam | drag | lock | erase) check "$1" SPACEWAR_CASE="$1" ANIMATIONS=true ;;
+        # In Russian, as on the phone.
+        dock | genie) check "$1" SPACEWAR_CASE="$1" ANIMATIONS=true LANG=ru_RU.UTF-8 LC_ALL=ru_RU.UTF-8 ;;
         look)
             # The seam has no CI job of its own, it runs with the look.
             local rc=0
