@@ -3077,12 +3077,14 @@ async function genie() {
     };
     await at(0, 'genie');
     rig.window(0).unminimize();
+    await sleep(300);
     await until('out', () => rig.still() && !rig.window(0).minimized);
     print('OK 1: a maximized window flows in and out');
 
     // Fifty times: nothing is left behind.
     await sleep(800);
-    const counts = () => [Main.uiGroup.get_n_children(), global.window_group.get_n_children()].join();
+    // GNOME's own passing actors may go meanwhile, none may be added.
+    const counts = () => [Main.uiGroup.get_n_children(), global.window_group.get_n_children()];
     const before = counts();
     for (let n = 0; n < 50; n++) {
         rig.window(0).minimize();
@@ -3093,11 +3095,14 @@ async function genie() {
         else
             await sleep(30 + n % 7 * 25);
         rig.window(0).unminimize();
+        // Shell hears of it a moment later.
+        await sleep(100);
         await until('out', () => rig.still() && !rig.window(0).minimized, () => `${n}: ${rig.genies().running}`);
     }
     await sleep(1000);
     rig.restored(0);
-    must(counts() === before && rig.genies().running === 0, `actors ${before} became ${counts()}`);
+    must(counts().every((n, i) => n <= before[i]) && rig.layers().length === 0 && rig.genies().running === 0,
+        `actors ${before} became ${counts()}`);
     print('OK 2: 50 times in and out, no actor left, the window is visible');
 
     // A window that is not maximized, with its shadow, and a second window.
@@ -3113,10 +3118,12 @@ async function genie() {
     must(near(clone.x, small.x) && near(clone.width, small.width), `copy ${clone.x} ${clone.width}, window ${small.x} ${small.width}`);
     await until('in', () => rig.still());
     rig.window(1).unminimize();
+    await sleep(300);
     await until('out', () => rig.still() && !rig.window(1).minimized);
     await sleep(500);
     await at(1, 'genie-small');
     rig.window(1).unminimize();
+    await sleep(300);
     await until('out', () => rig.still() && !rig.window(1).minimized);
     print('OK 3: a small window with a shadow');
 

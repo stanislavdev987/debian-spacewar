@@ -195,8 +195,10 @@ class Session {
         }
     }
 
+    // The gesture may still hold a session that a rotation or the window has ended.
     follow(progress) {
-        this._spring.set(progress);
+        if (this._layer)
+            this._spring.set(progress);
     }
 
     commit(speed) {
@@ -208,6 +210,8 @@ class Session {
     }
 
     go(target, speed = this._speed) {
+        if (!this._layer)
+            return;
         this._speed = undefined;
         this._count(true);
         this._spring.to(target, speed, () => this.finish());
