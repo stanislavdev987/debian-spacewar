@@ -324,7 +324,7 @@ export default class SpacewarTouch extends Extension {
     // The dock belongs to the user session. Should it fail, the rest stays.
     _enableDock() {
         try {
-            this._dockArea = new DockArea();
+            this._dockArea = new DockArea({icon: name => this._icon(name), keyboard: () => this._toggle()});
         } catch (e) {
             console.warn(`Spacewar Touch: the dock is off: ${e.message}\n${e.stack}`);
         }
