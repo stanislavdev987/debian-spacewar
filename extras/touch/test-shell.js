@@ -2699,6 +2699,589 @@ async function erase() {
     print('OK 1: erase');
 }
 
+// The dock and the genie, see dock.js and windows.js.
+const DOCK_APPS = ['Files', 'Terminal', 'Camera', 'Browser', 'Music'].map(n => `org.spacewar.${n}.desktop`);
+const PATH_OF_STAGE = () => [global.screen_width, global.screen_height];
+
+async function dockRig() {
+    Main.overview.hide();
+    await until('desktop', () => !Main.overview.visible);
+    Main.extensionManager.disableExtension(UUID);
+    await until('disable', () => !Main.extensionManager.lookup(UUID).stateObj?._active);
+    new Gio.Settings({schema_id: 'org.gnome.shell'}).set_strv('favorite-apps', DOCK_APPS);
+    await sleep(500);
+    const stockGesture = Main.keyboard._bottomDragAction;
+    const before = stock();
+    const system = Shell.AppSystem.get_default();
+    const touch = Clutter.get_default_backend().get_default_seat()
+        .create_virtual_device(Clutter.InputDeviceType.TOUCHSCREEN_DEVICE);
+    const rig = {stockGesture, before};
+    const now = () => GLib.get_monotonic_time();
+    rig.ext = () => Main.extensionManager.lookup(UUID).stateObj;
+    rig.dock = () => rig.ext()._dockArea?.dock;
+    rig.genies = () => rig.ext()._dockArea?.genies;
+    rig.enable = async () => {
+        must(Main.extensionManager.enableExtension(UUID), 'cannot enable the extension');
+        await until('dock', () => rig.ext()?._dockArea?.dock && rig.ext()._layoutKey);
+        await sleep(800 * PATIENCE);
+    };
+    rig.app = i => system.lookup_app(DOCK_APPS[i]);
+    rig.window = i => rig.app(i).get_windows()[0];
+    rig.actor = i => rig.window(i)?.get_compositor_private();
+    rig.layers = () => Main.uiGroup.get_children().filter(c => c.constructor.$gtype.name.includes('GenieLayer'));
+    rig.shown = () => rig.dock()._shown.target === 1 && !rig.dock()._shown.moving;
+    rig.hidden = () => !rig.dock().actor.visible;
+    rig.still = () => rig.layers().length === 0 && rig.genies()?.running === 0;
+    rig.down = (x, y) => touch.notify_touch_down(now(), 0, x, y);
+    rig.move = (x, y) => touch.notify_touch_motion(now(), 0, x, y);
+    rig.up = () => touch.notify_touch_up(now(), 0);
+    rig.tap = async (x, y) => {
+        rig.down(x, y);
+        await sleep(80);
+        rig.up();
+        await sleep(100);
+    };
+    const middle = actor => {
+        const [x, y, w, h] = box(actor);
+        return [x + w / 2, y + h / 2];
+    };
+    rig.icon = i => middle(rig.dock()._items.at(i).actor);
+    // The full wave on the first, a middle and the last icon: the plate is on the screen.
+    rig.wholeWave = async (where, pictures = false) => {
+        const d = rig.dock();
+        for (const [tag, i, name] of [['first', 0, 'Файлы'], ['middle', 2, 'Камера'], ['last', -1, 'Все приложения']]) {
+            const [x, y] = rig.icon(i);
+            rig.down(x - 14, y);
+            await sleep(60);
+            rig.move(x, y);
+            await until(`${where}: wave on the ${tag}`, () => d._wave.x === 1, () => `${d._wave.x}`);
+            await sleep(300);
+            const [px, , pw] = box(d._plate);
+            const area = workArea();
+            print(`  ${where}, ${tag}: plate from ${px} to ${px + pw}, fit ${d._fit.toFixed(3)}`);
+            must(px >= area[0] && px + pw <= area[0] + area[2], `${where}, ${tag}: plate ${[px, pw]} leaves ${area}`);
+            must(d._name.text === name, `${where}, ${tag}: ${d._name.text} under the finger`);
+            if (pictures)
+                await full(`dock-wave-${tag}`);
+            rig.move(x, y - 250);
+            rig.up();
+            await until(`${where}: wave gone`, () => d._wave.x === 0);
+        }
+    };
+    rig.tapIcon = i => rig.tap(...rig.icon(i));
+    // Up from the bottom edge by far. rest: the finger stops before it leaves.
+    rig.pull = async (far, {steps = 12, rest = true, release = true} = {}) => {
+        const [width, height] = PATH_OF_STAGE();
+        rig.down(width / 2, height - 4);
+        await sleep(40);
+        for (let i = 1; i <= steps; i++) {
+            rig.move(width / 2, height - 4 - far * i / steps);
+            await sleep(16);
+        }
+        if (rest)
+            await sleep(250);
+        if (release) {
+            rig.up();
+            await sleep(100);
+        }
+    };
+    rig.open = async i => {
+        rig.app(i).activate();
+        await until(`window of ${DOCK_APPS[i]}`, () => rig.actor(i)?.width > 100 && rig.window(i).has_focus());
+        await sleep(1200 * PATIENCE);
+    };
+    rig.closeAll = async () => {
+        for (let i = 0; i < DOCK_APPS.length; i++)
+            rig.app(i).get_windows().forEach(w => w.delete(global.get_current_time()));
+        await until('no windows', () => global.get_window_actors().length === 0);
+        await sleep(500);
+    };
+    rig.restored = i => {
+        const actor = rig.actor(i);
+        must(!rig.window(i).minimized && actor.visible && actor.opacity === 255 && actor.scale_x === 1,
+            `window ${i}: minimized ${rig.window(i).minimized}, visible ${actor.visible}, opacity ${actor.opacity}`);
+    };
+    return rig;
+}
+
+const near = (a, b, d = 1.5) => Math.abs(a - b) <= d;
+const full = name => shot(name, global.screen_height);
+
+async function dock() {
+    const rig = await dockRig();
+    await rig.enable();
+    const d = rig.dock();
+    const items = d._items;
+    await until('dock shown', rig.shown);
+    const [width, height] = PATH_OF_STAGE();
+    must(width === 540 && height === 1200, `the screen is ${width}x${height}`);
+
+    // Sizes of the sketch: icons 64 at 80, plate 92, 34 above the lower edge, centred. The
+    // whole dock shrinks so that its widest wave fits this narrow screen.
+    must(items.map(i => i.kind).join() === 'app,app,app,app,app,separator,apps', `items ${items.map(i => i.kind)}`);
+    const k = d._fit;
+    const plate = box(d._plate);
+    must(k > 0.88 && k < 0.95, `the dock shrinks by ${k}`);
+    // The ends of the plate keep their 10 px.
+    must(near(plate[2], 497 * k + 20) && near(plate[3], 92) && near(plate[1] + plate[3], height - 34) &&
+        near(plate[0] + plate[2] / 2, width / 2), `plate ${plate}`);
+    for (let i = 0; i < 5; i++) {
+        const [x, y, w] = box(items[i].actor);
+        must(near(w, 64 * k) && near(y, plate[1] + 46 - 32 * k) && (!i || near(x - box(items[i - 1].actor)[0], 80 * k)),
+            `icon ${i}: ${box(items[i].actor)}`);
+    }
+    const tile = box(items.at(-1).actor.get_child());
+    must(near(tile[2], 64 * k) && near(tile[3], 64 * k), `all applications: ${tile}, an icon is ${64 * k}`);
+    must(rig.stockGesture.get_actor() === null, 'GNOME still opens the keyboard from the bottom edge');
+    await full('dock-desktop');
+    print('OK 1: sizes of the dock, the keyboard swipe gives way');
+
+    // The wave: the icon under the finger grows, the place under it stays.
+    const [x, y] = rig.icon(2);
+    // A finger that moves does not ask for the menu.
+    rig.down(x - 14, y);
+    await sleep(60);
+    rig.move(x, y);
+    await sleep(900 * PATIENCE);
+    let [ix, , iw] = box(items[2].actor);
+    must(near(iw, 64 * 1.52 * k, 2) && ix < x && x < ix + iw, `waved icon ${box(items[2].actor)}, finger ${x}`);
+    must(d._name.opacity === 255 && d._name.text === 'Камера', `name ${d._name.text} ${d._name.opacity}`);
+    await full('dock-wave');
+    rig.move(x + 57 * k + 6, y);
+    await sleep(500);
+    [ix, , iw] = box(items[3].actor);
+    must(d._name.text === 'Браузер' && ix < x + 57 * k + 6 && x + 57 * k + 6 < ix + iw, `${d._name.text} ${box(items[3].actor)}`);
+    rig.move(x, y - 250);
+    await sleep(300);
+    must(d._hot === -1, 'a finger far above the dock still aims');
+    rig.up();
+    await sleep(800);
+    must(rig.app(2).state === Shell.AppState.STOPPED, 'a cancelled wave started an application');
+    must(near(box(items[2].actor)[2], 64 * k), 'the wave stays');
+    await rig.wholeWave('portrait', true);
+    print('OK 2: wave, name, cancel upwards, the whole plate stays on the screen');
+
+    // A tap starts with a hop. The maximized window takes the whole height.
+    await rig.tapIcon(0);
+    let hop = 0;
+    for (let i = 0; i < 12; i++) {
+        hop = Math.max(hop, Math.abs(items[0].hop.x));
+        await sleep(40);
+    }
+    must(hop > 8, `no hop: ${hop}`);
+    await until('window', () => rig.window(0)?.has_focus());
+    await until('dock hidden', rig.hidden);
+    await until('genie over', rig.still);
+    await sleep(1200);
+    rig.restored(0);
+    // No frame is asked for at rest.
+    await until('the dock rests', () => !d.motion._timeline,
+        () => `${d.motion._live.size} springs, ${d.motion._tickers.size} tickers`);
+    const area = workArea();
+    must(near(area[1] + area[3], height), `the dock reserves space: ${area}`);
+    await full('dock-window');
+    print('OK 3: tap starts the application with a hop, the dock gives the window its place');
+
+    // The gesture: 110 brings the dock, further the window follows the finger.
+    await rig.pull(40);
+    await until('dock hidden again', rig.hidden);
+    await rig.pull(100);
+    await until('dock called', rig.shown);
+    rig.restored(0);
+    await rig.tap(width / 2, 400);
+    await until('a touch elsewhere puts it away', rig.hidden);
+    await rig.pull(250, {release: false});
+    await sleep(300);
+    const [layer] = rig.layers();
+    must(layer && near(layer.progress, (250 - 130) / 520 * 0.8, 0.02) && rig.actor(0).opacity === 0,
+        `no window under the finger: ${layer?.progress}`);
+    await full('genie-pull');
+    rig.up();
+    await until('window back', () => rig.still() && rig.shown());
+    rig.restored(0);
+    await rig.tap(width / 2, 400);
+    await until('dock away', rig.hidden);
+    await rig.pull(380);
+    await until('minimized', () => rig.window(0).minimized && rig.still() && rig.shown());
+    must(rig.actor(0).opacity === 255 && items[0].dot.visible, 'no dot or the window stays transparent');
+    await full('dock-minimized');
+    print('OK 4: pull: 40 nothing, 100 the dock, 250 the window follows and returns, 380 minimizes');
+
+    // A tap restores out of the icon, a tap on the one in front minimizes.
+    await rig.tapIcon(0);
+    await until('genie out', () => rig.layers().length === 1);
+    await until('restored', () => !rig.window(0).minimized && rig.still());
+    rig.restored(0);
+    await rig.pull(150, {rest: false});
+    // A quick flick minimizes before 300.
+    await until('flick', () => rig.window(0).minimized && rig.still());
+    await rig.tapIcon(0);
+    await until('restored again', () => !rig.window(0).minimized && rig.still() && rig.hidden());
+    await rig.pull(100);
+    await until('dock called', rig.shown);
+    await rig.tapIcon(0);
+    await until('minimized by its icon', () => rig.window(0).minimized && rig.still());
+    print('OK 5: restore, a quick flick, a tap on the front application minimizes');
+
+    // A second window, another workspace, two applications.
+    await rig.open(1);
+    await rig.pull(100);
+    await until('dock called', rig.shown);
+    await rig.tapIcon(0);
+    await until('restored', () => !rig.window(0).minimized && rig.window(0).has_focus() && rig.still());
+    await rig.pull(100);
+    await until('dock called', rig.shown);
+    await rig.tapIcon(1);
+    await until('raised', () => rig.window(1).has_focus() && !rig.window(0).minimized);
+    rig.app(1).open_new_window(-1);
+    await until('second window', () => rig.app(1).get_windows().length === 2);
+    await sleep(1500 * PATIENCE);
+    const [last] = rig.app(1).get_windows();
+    await rig.pull(100);
+    await until('dock called', rig.shown);
+    await rig.tapIcon(1);
+    await until('the last window minimizes', () => last.minimized && rig.still());
+    must(rig.app(1).get_windows().filter(w => w.minimized).length === 1, 'both windows are gone');
+    const spaces = global.workspace_manager;
+    rig.window(0).change_workspace_by_index(1, true);
+    await sleep(800);
+    await rig.pull(100);
+    if (!rig.shown())
+        await until('dock', rig.shown);
+    await rig.tapIcon(0);
+    await until('to its workspace', () => spaces.get_active_workspace_index() === rig.window(0).get_workspace().index() &&
+        rig.window(0).has_focus());
+    print('OK 6: second window, another workspace');
+
+    await rig.closeAll();
+    await until('desktop dock', rig.shown);
+    await rig.pull(380);
+    await sleep(500);
+    must(rig.shown() && rig.still(), 'the gesture did something on the desktop');
+    const [mx, my] = rig.icon(1);
+    rig.down(mx, my);
+    await sleep(1000);
+    rig.up();
+    await until('menu', () => d._menu?.isOpen);
+    await sleep(700);
+    must(rig.app(1).state === Shell.AppState.STOPPED, 'a long press started the application');
+    await full('dock-menu');
+    d._menu.close();
+    await until('menu closed', () => !d._menu);
+    await sleep(500);
+    must(Main.modalCount === 0, `modalCount ${Main.modalCount}`);
+    await rig.tapIcon(-1);
+    await until('all applications', () => Main.overview.visible && !Main.overview.animationInProgress);
+    await sleep(800);
+    must(rig.hidden(), 'the dock stays over the overview');
+    Main.overview.hide();
+    await until('desktop', () => !Main.overview.visible);
+    await until('dock back', rig.shown);
+    print('OK 7: desktop gesture does nothing, long press menu, all applications');
+
+    // Locking removes all of it and gives GNOME its swipe back.
+    // Without the fade: it would blank the screen again after the unlock.
+    Main.screenShield.lock(false);
+    await until('lock', () => Main.sessionMode.isLocked);
+    await sleep(500);
+    must(!rig.dock() && rig.stockGesture.get_actor() === global.stage, 'the dock stays on the lock screen');
+    Main.screenShield.deactivate(true);
+    await until('unlock', () => !Main.sessionMode.isLocked && !Main.screenShield.active && rig.dock(),
+        () => `locked ${Main.sessionMode.isLocked}, shield ${Main.screenShield.active}`);
+    await sleep(800);
+
+    // Turned: below, in the middle of what is left beside the camera.
+    for (const [rotation, side] of [[1, 'right'], [3, 'left']]) {
+        await display(2, rotation);
+        await sleep(800);
+        const d2 = rig.dock();
+        await until('shown', rig.shown);
+        const [sw, sh] = PATH_OF_STAGE();
+        const area2 = workArea();
+        const p = box(d2._plate);
+        must(sw === 1200 && area2[2] < sw && near(p[0] + p[2] / 2, area2[0] + area2[2] / 2) &&
+            near(p[1] + p[3], sh - 34) && p[0] >= area2[0] && p[0] + p[2] <= area2[0] + area2[2],
+            `camera ${side}: plate ${p}, work area ${area2}`);
+        must(d2._fit === 1, `camera ${side}: the dock shrinks by ${d2._fit}`);
+        await rig.wholeWave(`camera ${side}`);
+        await full(`dock-camera-${side}-desktop`);
+        const [wx, wy] = rig.icon(2);
+        rig.down(wx - 14, wy);
+        await sleep(60);
+        rig.move(wx, wy);
+        await sleep(900);
+        await full(`dock-camera-${side}-wave`);
+        rig.move(wx, wy - 250);
+        rig.up();
+        await rig.open(0);
+        await full(`dock-camera-${side}-window`);
+        await rig.pull(300, {release: false});
+        await sleep(300);
+        await full(`dock-camera-${side}-pull`);
+        rig.up();
+        await until('back', rig.still);
+        await sleep(500);
+        await rig.pull(380);
+        await until('minimized', () => rig.window(0).minimized && rig.still() && rig.shown());
+        await full(`dock-camera-${side}-minimized`);
+        await rig.closeAll();
+    }
+    await display(2, 0);
+    await sleep(800);
+    print('OK 8: camera right and left: the dock clears the camera strip');
+
+    // More than fits: the dock scrolls under the finger near an end.
+    const settings = new Gio.Settings({schema_id: 'org.gnome.shell'});
+    settings.set_strv('favorite-apps', [...DOCK_APPS, ...[1, 2, 3, 4].map(n => `org.spacewar.Extra${n}.desktop`)]);
+    await until('ten items', () => rig.dock()._items.length === 11);
+    await sleep(500);
+    const d3 = rig.dock();
+    const p = box(d3._plate);
+    must(near(p[2], width - 16) && d3._limit > 100 && d3._scroll === -d3._limit, `plate ${p}, limit ${d3._limit}`);
+    rig.down(width - 44, p[1] + 46);
+    await sleep(60);
+    rig.move(width - 30, p[1] + 46);
+    await until('scrolled to the end', () => d3._scroll === d3._limit);
+    await sleep(800);
+    must(d3._name.text === 'Все приложения', `under the finger at the end: ${d3._name.text}`);
+    await full('dock-scroll');
+    rig.move(width - 30, p[1] - 250);
+    rig.up();
+    settings.set_strv('favorite-apps', DOCK_APPS);
+    await until('seven items', () => rig.dock()._items.length === 7);
+    print('OK 9: a long dock scrolls');
+
+    // The keyboard: from a text field and from the panel. The dock gets out of its way.
+    // The last step with a window: a headless GNOME on llvmpipe may crash when it goes.
+    await rig.open(0);
+    const field = rig.window(0).get_frame_rect();
+    await rig.tap(field.x + field.width / 2, field.y + 90);
+    await until('keyboard from the field', () => Main.keyboard.visible);
+    await sleep(800);
+    must(rig.hidden() && !rig.dock()._gesture.enabled, 'the dock or its gesture is over the keyboard');
+    Main.keyboard.close();
+    await until('keyboard closed', () => !Main.keyboard.visible);
+    await sleep(500);
+    rig.ext()._toggle();
+    await until('keyboard from the panel', () => Main.keyboard.visible);
+    Main.keyboard.close();
+    await until('keyboard closed', () => !Main.keyboard.visible);
+    print('OK 10: the keyboard opens from a field and from the panel');
+
+    Main.extensionManager.disableExtension(UUID);
+    await until('disable', () => !rig.ext()?._active);
+    await sleep(500);
+    must(rig.stockGesture.get_actor() === global.stage, 'the keyboard swipe was not given back');
+    print('OK 11: disable() gives the swipe back');
+}
+
+async function genie() {
+    const rig = await dockRig();
+    await rig.enable();
+    const [width, height] = PATH_OF_STAGE();
+    const cycle = async (i, name) => {
+        rig.window(i).minimize();
+        await until(`${name} goes in`, () => rig.layers().length === 1, () => `${rig.genies().running}`);
+        must(rig.actor(i).opacity === 0, `${name}: the window is painted twice`);
+        await until(`${name} is in`, () => rig.still() && rig.window(i).minimized);
+        must(rig.actor(i).opacity === 255, `${name}: opacity ${rig.actor(i).opacity}`);
+        rig.window(i).unminimize();
+        await until(`${name} comes out`, () => rig.layers().length === 1);
+        await until(`${name} is out`, () => rig.still() && !rig.window(i).minimized);
+        await sleep(300);
+        rig.restored(i);
+    };
+
+    // A maximized window, step by step.
+    await rig.open(0);
+    await cycle(0, 'maximized');
+    const at = async (i, tag) => {
+        rig.window(i).minimize();
+        await until('layer', () => rig.layers().length === 1);
+        const [session] = rig.genies()._sessions.values();
+        for (const p of [0, 0.25, 0.5, 0.75]) {
+            session._spring.set(p);
+            await sleep(400 * PATIENCE);
+            await full(`${tag}-${String(p * 100).padStart(2, '0')}`);
+        }
+        session.go(1);
+        await until('in', () => rig.still());
+        await sleep(400);
+        await full(`${tag}-100`);
+    };
+    await at(0, 'genie');
+    rig.window(0).unminimize();
+    await sleep(300);
+    await until('out', () => rig.still() && !rig.window(0).minimized);
+    print('OK 1: a maximized window flows in and out');
+
+    // Fifty times: nothing is left behind.
+    await sleep(800);
+    // GNOME makes some actors of its own when it first needs them. Nothing of ours may stay,
+    // and nothing may grow with the number of rounds.
+    const actors = () => [...Main.uiGroup.get_children(), ...global.window_group.get_children()];
+    const kind = a => `${a.constructor.$gtype.name} ${a.name ?? ''} ${a.style_class ?? ''}`.trim();
+    const before = actors();
+    for (let n = 0; n < 50; n++) {
+        rig.window(0).minimize();
+        await until('layer', () => rig.layers().length === 1);
+        // Some in the middle of the way, some at its end.
+        if (n % 5 === 0)
+            await until('in', () => rig.still());
+        else
+            await sleep(30 + n % 7 * 25);
+        rig.window(0).unminimize();
+        // Shell hears of it a moment later.
+        await sleep(100);
+        await until('out', () => rig.still() && !rig.window(0).minimized, () => `${n}: ${rig.genies().running}`);
+    }
+    await sleep(1000);
+    rig.restored(0);
+    const added = actors().filter(a => !before.includes(a)).map(kind);
+    print(`  new actors after 50 rounds: ${added.length} ${added.join(', ')}`);
+    must(added.length < 10 && !added.some(name => /Genie|spacewar/i.test(name)) &&
+        rig.layers().length === 0 && rig.genies().running === 0, `left behind: ${added.join(', ')}`);
+    print('OK 2: 50 times in and out, no actor left, the window is visible');
+
+    // A window that is not maximized, with its shadow, and a second window.
+    const [, pid] = GLib.spawn_async(null, ['python3', '/home/tester/dock-client.py', 'org.spacewar.Terminal', 'Терминал', 'small'],
+        GLib.get_environ().concat(['GDK_BACKEND=wayland']), GLib.SpawnFlags.SEARCH_PATH, null);
+    await until('small window', () => rig.actor(1)?.width > 100 && rig.window(1).has_focus());
+    await sleep(1500 * PATIENCE);
+    const small = rig.actor(1), frame = rig.window(1).get_frame_rect();
+    must(!rig.window(1).get_maximized() && small.width > frame.width, `frame ${frame.width}, actor ${small.width}`);
+    // rounded-window-corners keeps the shadow of a window in an actor of its own.
+    const shadow = new St.Widget();
+    global.window_group.insert_child_below(shadow, small);
+    small.rwcCustomData = {shadow};
+    rig.window(1).minimize();
+    await until('layer', () => rig.layers().length === 1);
+    must(shadow.opacity === 0, `the shadow stays on the way in: ${shadow.opacity}`);
+    const clone = rig.layers()[0].get_first_child();
+    must(near(clone.x, small.x) && near(clone.width, small.width), `copy ${clone.x} ${clone.width}, window ${small.x} ${small.width}`);
+    // The maximized window behind hides the dock, the icon comes up to take this one.
+    await until('dock for the genie', () => rig.dock()._shown.target === 1);
+    await until('in', () => rig.still());
+    must(shadow.opacity === 255, `the shadow after the way in: ${shadow.opacity}`);
+    rig.window(1).unminimize();
+    await until('layer', () => rig.layers().length === 1);
+    must(shadow.opacity === 0, `the shadow stays on the way out: ${shadow.opacity}`);
+    await until('out', () => rig.still() && !rig.window(1).minimized);
+    must(shadow.opacity === 255, `the shadow after the way out: ${shadow.opacity}`);
+    delete small.rwcCustomData;
+    shadow.destroy();
+    await sleep(500);
+    await at(1, 'genie-small');
+    rig.window(1).unminimize();
+    await sleep(300);
+    await until('out', () => rig.still() && !rig.window(1).minimized);
+    print('OK 3: a small window with a shadow');
+
+    // A dialog of an application goes to the same icon, and with its parent.
+    GLib.spawn_async(null, ['python3', '/home/tester/dock-client.py', 'org.spacewar.Browser', 'Браузер', 'dialog'],
+        GLib.get_environ().concat(['GDK_BACKEND=wayland']), GLib.SpawnFlags.SEARCH_PATH, null);
+    const all = () => rig.app(3).get_windows();
+    const dialog = () => all().find(w => w.title.endsWith('диалог'));
+    const parent = () => all().find(w => w.title === 'Браузер');
+    await until('dialog', () => dialog() && parent() && dialog().get_compositor_private()?.width > 100);
+    await sleep(1500 * PATIENCE);
+    for (const [name, window] of [['dialog', dialog()], ['parent of a dialog', parent()]]) {
+        if (!window.can_minimize())
+            continue;
+        window.minimize();
+        await until(`${name} goes in`, () => rig.layers().length === 1);
+        await until(`${name} is in`, () => rig.still() && window.minimized);
+        window.unminimize();
+        await until(`${name} comes out`, () => rig.layers().length === 1);
+        await until(`${name} is out`, () => rig.still() && !window.minimized);
+        await sleep(800);
+        for (const w of all()) {
+            const actor = w.get_compositor_private();
+            must(actor.visible && actor.opacity === 255, `${name}: ${w.title} opacity ${actor.opacity}`);
+        }
+        print(`  ${name}: in and out`);
+    }
+    all().forEach(w => w.delete(global.get_current_time()));
+    await until('closed', () => all().length === 0);
+    print('OK 4: a dialog and its parent');
+
+    const interrupted = async (name, action) => {
+        rig.window(0).unminimize();
+        rig.window(0).activate(global.get_current_time());
+        await until('front', () => rig.still() && rig.window(0).has_focus());
+        await sleep(600);
+        rig.window(0).minimize();
+        await until('layer', () => rig.layers().length === 1);
+        await sleep(80);
+        await action();
+        await until(`${name}: no layer`, () => rig.layers().length === 0);
+        await sleep(500);
+    };
+    await interrupted('rotation', () => display(2, 1));
+    must(rig.actor(0).opacity === 255, 'rotated: the window stays transparent');
+    await display(2, 0);
+    print('OK 5: rotation in the middle of the way');
+
+    const left = new St.Widget();
+    global.window_group.add_child(left);
+    rig.actor(0).rwcCustomData = {shadow: left};
+    await interrupted('disable', async () => {
+        must(left.opacity === 0, `the shadow stays on the way: ${left.opacity}`);
+        Main.extensionManager.disableExtension(UUID);
+        await until('disable', () => !rig.ext()?._active);
+    });
+    must(rig.actor(0).opacity === 255 && rig.stockGesture.get_actor() === global.stage, 'disable: not restored');
+    must(left.opacity === 255, `disable(): the shadow is ${left.opacity}`);
+    delete rig.actor(0).rwcCustomData;
+    left.destroy();
+    rig.window(0).unminimize();
+    await sleep(800);
+    rig.restored(0);
+    await rig.enable();
+    print('OK 6: disable() in the middle of the way');
+
+    await interrupted('close', () => rig.window(0).delete(global.get_current_time()));
+    await until('closed', () => !rig.window(0));
+    must(rig.genies().running === 0, 'a session of a closed window');
+    print('OK 7: the application closes in the middle of the way');
+
+    // Another dock or effect of the owner takes precedence.
+    const manager = Main.extensionManager;
+    const fake = async (uuid, on) => {
+        must(on ? manager.enableExtension(uuid) : manager.disableExtension(uuid), `cannot switch ${uuid}`);
+        await until(uuid, () => (manager.lookup(uuid).state === 1) === on && rig.ext()?._active);
+        await sleep(1200);
+    };
+    await rig.open(0);
+    await fake('compiz-alike-magic-lamp-effect@hermes83.github.com', true);
+    must(rig.dock() && !rig.genies(), 'the genie does not give way to magic lamp');
+    rig.window(0).minimize();
+    await sleep(150);
+    must(rig.layers().length === 0, 'two effects at once');
+    await sleep(600);
+    rig.window(0).unminimize();
+    await sleep(800);
+    rig.restored(0);
+    await fake('compiz-alike-magic-lamp-effect@hermes83.github.com', false);
+    must(rig.genies(), 'the genie did not come back');
+    await fake('dash-to-dock@micxgx.gmail.com', true);
+    must(!rig.dock() && !rig.genies() && rig.stockGesture.get_actor() === global.stage, 'we do not give way to dash-to-dock');
+    await fake('dash-to-dock@micxgx.gmail.com', false);
+    must(rig.dock() && rig.genies() && rig.stockGesture.get_actor() === null, 'the dock did not come back');
+    print('OK 8: gives way to magic lamp and dash-to-dock and comes back');
+
+    St.Settings.get().inhibit_animations();
+    rig.window(0).activate(global.get_current_time());
+    await sleep(500);
+    rig.window(0).minimize();
+    await sleep(100);
+    must(rig.layers().length === 0, 'the genie runs with animations off');
+    St.Settings.get().uninhibit_animations();
+    GLib.spawn_command_line_sync(`kill ${pid}`);
+    await rig.closeAll();
+    print('OK 9: no motion with animations off');
+}
+
 export const METRICS = {};
 
 export function init() {}
@@ -2721,7 +3304,7 @@ export async function run() {
         return;
     }
     try {
-        await ({transitions, look, keyboard, oldCopy, seam, menu, dates, drag, lock: lockLook, erase}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
+        await ({transitions, look, keyboard, oldCopy, seam, menu, dates, drag, lock: lockLook, erase, dock, genie}[GLib.getenv('SPACEWAR_CASE')] ?? test)();
         print('SPACEWAR_SHELL_FIT_OK');
     } catch (e) {
         print(`FAIL: ${e.message}\n${e.stack}`);

@@ -284,3 +284,83 @@ export function physicalKeyboard(info) {
     return info.bus === 'bluetooth' &&
         /^\/sys\/devices\/virtual\/misc\/uhid\/0005:[0-9a-f]{4}:[0-9a-f]{4}\.[0-9a-f]+\/input\/input[0-9]+\/event[0-9]+$/i.test(info.path);
 }
+
+// Motion, as in the approved sketch. Every spring is a = -k·(x - target) - 2·z·√k·v.
+export const SPRING = {k: 150, z: 0.74};
+export const GENIE_SPRING = {k: 78, z: 0.86};
+export const HOP_SPRING = {k: 230, z: 0.42};
+// A late frame moves the spring by no more than this, seconds.
+export const MAX_STEP = 0.034;
+
+// One frame of a spring. Returns the new position and velocity.
+export function springStep(x, v, target, dt, {k, z} = SPRING) {
+    const h = Math.min(Math.max(dt, 0), MAX_STEP) / 4;
+    const c = 2 * z * Math.sqrt(k);
+    for (let i = 0; i < 4; i++) {
+        v += (-k * (x - target) - c * v) * h;
+        x += v * h;
+    }
+    return [x, v];
+}
+
+// size: what one unit of x stands for, so that pixels and shares come to rest alike.
+export function springAtRest(x, v, target, size = 1) {
+    return Math.abs(x - target) < 0.0008 * size && Math.abs(v) < 0.01 * size;
+}
+
+// The dock of the sketch, logical pixels.
+export const DOCK = {
+    icon: 64, gap: 16, plate: 92, pad: 10, radius: 28, bottom: 34, dot: 6,
+    grow: 0.52, reach: 82,
+    // Free space at each side of a plate as wide as the screen.
+    margin: 8,
+    // The icons shrink to no less than this share before a long dock scrolls.
+    least: 0.8,
+};
+
+// The wave under the finger. items: [{width, zoom}] from left to right, finger: from the
+// middle of the dock, strength: 0 to 1. The icons move apart, but the place under the
+// finger does not move. All positions are from the middle of the dock.
+export function dockWave(items, finger, strength, {gap, grow, reach} = DOCK) {
+    const total = items.reduce((sum, item) => sum + item.width + gap, 0);
+    const at = Math.max(-total / 2, Math.min(total / 2 - 1e-3, finger));
+    let start = -total / 2;
+    let under = 0;
+    let part = 0;
+    const scales = items.map((item, i) => {
+        const slot = item.width + gap;
+        if (at >= start && at < start + slot) {
+            under = i;
+            part = (at - start) / slot;
+        }
+        const centre = start + slot / 2;
+        start += slot;
+        return item.zoom ? 1 + grow * strength * Math.exp(-(((centre - at) / reach) ** 2)) : 1;
+    });
+    const edges = [0];
+    items.forEach((item, i) => edges.push(edges[i] + item.width * scales[i] + gap));
+    const shift = items.length ? at - (edges[under] + (edges[under + 1] - edges[under]) * part) : 0;
+    const moved = edges.map(e => e + shift);
+    return {
+        scales, centres: items.map((_item, i) => (moved[i] + moved[i + 1]) / 2),
+        left: moved[0], right: moved[items.length], under: items.length ? under : -1,
+    };
+}
+
+// The gesture from the bottom edge, by how far the finger is up, logical pixels.
+export const PULL = {dock: 110, window: 130, run: 520, most: 0.8, commit: 300, peek: 60, fling: 500};
+
+export const pullDock = far => Math.max(0, Math.min(1, far / PULL.dock));
+export const pullWindow = far => Math.max(0, Math.min(1, (far - PULL.window) / PULL.run)) * PULL.most;
+// speed: upwards, pixels per second.
+export const pullMinimizes = (far, speed) => far > PULL.commit || far > PULL.window && speed > PULL.fling;
+
+// What a tap on a dock icon does. windows: the windows of the application, the last used
+// one first, as {minimized, front}.
+export function dockAction(running, windows) {
+    if (!running || !windows.length)
+        return 'launch';
+    if (windows.some(w => w.front && !w.minimized))
+        return 'minimize';
+    return windows[0].minimized ? 'restore' : 'raise';
+}
