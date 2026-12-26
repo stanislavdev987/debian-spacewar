@@ -2727,6 +2727,14 @@ async function lift() {
         await sleep(1000 * PATIENCE);
     };
 
+    // What each client has said of its cursor, for the log of a failed run.
+    const heard = Main.inputMethod.connect('cursor-location-changed', (_method, r) => {
+        const w = global.display.focus_window;
+        const a = w?.get_compositor_private();
+        const f = w?.get_frame_rect();
+        print(`  cursor ${w?.title}: ${[r.origin.x, r.origin.y, r.size.width, r.size.height].map(Math.round)}, ` +
+            `actor ${a && [a.x, a.y, a.scale_x.toFixed(2)]}, frame ${f && [f.x, f.y, f.width, f.height]}`);
+    });
     const clients = [];
     const client = async mode => {
         const [, pid] = GLib.spawn_async(null, ['python3', '/home/tester/erase-client.py', 'gtk4-lift', mode],
@@ -2903,6 +2911,7 @@ async function lift() {
     must(`${edges(window)}` === `${home}`, `after a fault: the window is at ${edges(window)}, was ${home}`);
     await closeClients();
     await dock(0);
+    Main.inputMethod.disconnect(heard);
     print('OK 5: a fault leaves the stock keyboard and its lift');
 }
 
