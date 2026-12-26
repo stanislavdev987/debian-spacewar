@@ -333,10 +333,15 @@ export default class SpacewarTouch extends Extension {
         const gesture = this._gestureOrig = actor.gestureProgress;
         if (typeof animate !== 'function' || typeof gesture !== 'function')
             throw new Error('GNOME keyboard moves windows in another way');
-        // A fault here comes in the middle of GNOME's own change of windows, so the
-        // keyboard goes back to stock only after it.
+        // A fault here comes in the middle of GNOME's own change of windows, and often of
+        // the slide of the keyboard: it goes back to stock only after both.
         const fail = error => this._once(() => {
-            if (actor === this._actor)
+            if (actor !== this._actor)
+                return;
+            const sliding = actor.get_transition('translation-y');
+            if (sliding)
+                sliding.connect('stopped', () => fail(error));
+            else
                 this._failKeyboard(error);
         });
         this._animateWrapper = (window, show) => {
