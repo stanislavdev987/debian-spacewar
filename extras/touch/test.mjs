@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const code = readFileSync(new URL('./spacewar-touch@spacewar.local/logic.js', import.meta.url), 'utf8');
-const {PAD, OWN_LAYOUTS, ROW, keyRows, MODS, MOD_KEYS, batteryIcon, cornerGap, mergedKeys, chord, networkText, wifiLevel, panelFit, menuGap, menuText, ageText, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
+const {DOCK, GENIE_SPRING, MAX_STEP, dockAction, dockWave, pullDock, pullMinimizes, pullWindow, springAtRest, springStep, PAD, OWN_LAYOUTS, ROW, keyRows, MODS, MOD_KEYS, batteryIcon, cornerGap, mergedKeys, chord, networkText, wifiLevel, panelFit, menuGap, menuText, ageText, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
     await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 
 const spec = ['DSI-1', '', '', ''];
@@ -219,4 +219,53 @@ test('меню: отступ от панели, а не от кнопки, и с
     assert.equal(menuText('ru_RU.UTF-8').mobile, 'Мобильная');
     assert.equal(menuText('C').mobile, 'Mobile');
     assert.deepEqual(Object.keys(menuText('ru')), Object.keys(menuText('en')));
+});
+test('пружина: приходит в цель, перелёт по затуханию, долгий кадр не больше 34 мс', () => {
+    const run = params => {
+        let [x, v, max, frames] = [0, 0, 0, 0];
+        while (!springAtRest(x, v, 1) && frames < 600) {
+            [x, v] = springStep(x, v, 1, 1 / 120, params);
+            max = Math.max(max, x);
+            frames++;
+        }
+        return {x, max, seconds: frames / 120};
+    };
+    const soft = run();
+    assert(Math.abs(soft.x - 1) < 0.001 && soft.seconds < 1.2, `${soft.seconds}`);
+    assert(soft.max > 1.01 && soft.max < 1.05, `${soft.max}`);      // z = 0.74
+    assert(run(GENIE_SPRING).max < 1.01);                           // z = 0.86
+    assert.deepEqual(springStep(0, 0, 1, 5), springStep(0, 0, 1, MAX_STEP));
+    // Скорость пальца остаётся у пружины: перехват на середине не обрывает движение.
+    assert(springStep(0.5, 3, 0, 1 / 120)[0] > 0.5);
+});
+test('волна дока: место под пальцем не уезжает, растут только значки', () => {
+    const items = [1, 2, 3, 4, 5].map(() => ({width: DOCK.icon, zoom: true}));
+    const rest = dockWave(items, 0, 0);
+    assert.deepEqual(rest.centres, [-160, -80, 0, 80, 160]);
+    assert.equal(rest.right - rest.left + 2 * DOCK.pad, 420);       // плашка из эскиза
+    for (let finger = -199; finger <= 199; finger += 7) {
+        const wave = dockWave(items, finger, 1);
+        const i = wave.under;
+        assert.equal(i, Math.floor((finger + 200) / 80));
+        const slot = items[i].width * wave.scales[i] + DOCK.gap;
+        const part = (finger - (wave.centres[i] - slot / 2)) / slot;
+        assert(Math.abs(part - (finger + 200 - 80 * i) / 80) < 1e-9, `${finger}: ${part}`);
+    }
+    const middle = dockWave(items, 0, 1);
+    assert.equal(middle.scales[2], 1.52);
+    assert(middle.scales[1] > 1.1 && middle.scales[1] < middle.scales[2]);
+    const line = dockWave([...items, {width: 1, zoom: false}], 250, 1);
+    assert.equal(line.scales[5], 1);
+});
+test('жест снизу: 110 док, со 130 окно, свернуть дальше 300 или быстрым движением', () => {
+    assert.deepEqual([0, 55, 110, 400].map(pullDock), [0, 0.5, 1, 1]);
+    assert.deepEqual([100, 130, 390, 900].map(pullWindow), [0, 0, 0.4, 0.8]);
+    assert(!pullMinimizes(300, 0) && pullMinimizes(301, 0));
+    assert(pullMinimizes(140, 600) && !pullMinimizes(120, 600) && !pullMinimizes(140, -600));
+});
+test('нажатие на значок: запуск, развернуть, вперёд, свернуть', () => {
+    assert.equal(dockAction(false, []), 'launch');
+    assert.equal(dockAction(true, [{minimized: true, front: false}]), 'restore');
+    assert.equal(dockAction(true, [{minimized: false, front: false}]), 'raise');
+    assert.equal(dockAction(true, [{minimized: false, front: false}, {minimized: false, front: true}]), 'minimize');
 });

@@ -1075,3 +1075,38 @@
     font-size: 15px;
     padding: 0 5px;
 }
+
+/* The dock, as in the sketch. */
+.spacewar-dock-plate {
+    background-color: rgba(44, 20, 51, 0.9);
+    border: 1px solid #672f61;
+    border-radius: 28px;
+}
+
+.spacewar-dock-apps {
+    background-color: #4a2149;
+    border-radius: 27px;
+    color: #ffffff;
+}
+
+.spacewar-dock-dot {
+    background-color: #ff8cc4;
+    border-radius: 3px;
+}
+
+.spacewar-dock-separator {
+    background-color: #672f61;
+}
+
+.spacewar-dock-name {
+    background-color: #170b1c;
+    color: #ffffff;
+    border-radius: 12px;
+    padding: 7px 14px;
+    font-size: 16px;
+}
+
+.spacewar-dock-grip {
+    background-color: #ffffff;
+    border-radius: 3px;
+}

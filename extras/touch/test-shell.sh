@@ -24,7 +24,7 @@ if [[ " ${SPACEWAR_ONLY:-look} " == *" "@(look|menu|dates)" "* ]] && ! command -
     apt-get -qq install -y --reinstall --no-install-recommends gnome-shell-common >/dev/null
 fi
 # The erase case types into real clients of GTK 3, GTK 4 and WebKitGTK.
-if [[ " ${SPACEWAR_ONLY:-erase} " == *" erase "* ]]; then
+if [[ " ${SPACEWAR_ONLY:-erase} " == *@( erase | dock | genie )* ]]; then
     apt-get -qq update
     apt-get -qq install -y --no-install-recommends gir1.2-gtk-3.0 gir1.2-gtk-4.0 gir1.2-webkit2-4.1 >/dev/null
 fi
@@ -65,7 +65,44 @@ glib-compile-schemas --strict /usr/share/glib-2.0/schemas
     { echo 'FAIL the chosen wallpaper is lost'; exit 1; }
 test -f "$rassvet"
 rm -rf "${profile:?}"
-cp "$src/extras/touch/test-shell.js" "$src/extras/touch/test-menu-mocks.py" "$src/extras/touch/erase-client.py" /home/tester/
+cp "$src/extras/touch/test-shell.js" "$src/extras/touch/test-menu-mocks.py" "$src/extras/touch/erase-client.py" \
+    "$src/extras/touch/dock-client.py" /home/tester/
+# The applications of the dock, and empty stand-ins for the extensions it gives way to.
+apps=/home/tester/.local/share/applications
+rm -rf "$apps" && mkdir -p "$apps"
+while read -r id icon title; do
+    printf '[Desktop Entry]\nType=Application\nName=%s\nIcon=%s\nExec=python3 /home/tester/dock-client.py org.spacewar.%s "%s"\n' \
+        "$title" "$icon" "$id" "$title" > "$apps/org.spacewar.$id.desktop"
+done <<'APPS'
+Files spacewar-test-files Файлы
+Terminal spacewar-test-terminal Терминал
+Camera spacewar-test-camera Камера
+Browser spacewar-test-browser Браузер
+Music spacewar-test-music Музыка
+Extra1 spacewar-test-other Калькулятор
+Extra2 spacewar-test-other Заметки
+Extra3 spacewar-test-other Календарь
+Extra4 spacewar-test-other Видео
+APPS
+# Tiles like those of the sketch: the applications of the test have no icons of their own.
+icons=/home/tester/.local/share/icons/hicolor/scalable/apps
+rm -rf /home/tester/.local/share/icons && mkdir -p "$icons"
+while read -r name fill ink glyph; do
+    printf '<svg xmlns="http://www.w3.org/2000/svg" width="128" height="128"><rect width="128" height="128" rx="36" fill="%s"/><path transform="translate(32 32) scale(2.667)" d="%s" fill="none" stroke="%s" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>\n' \
+        "$fill" "$glyph" "$ink" > "$icons/spacewar-test-$name.svg"
+done <<'ICONS'
+files #ff8cc4 #2a0f2b M3 6h6l2 2h10v11H3z
+terminal #4a2149 #ffffff M4 5h16v14H4zM8 10l3 2-3 2M13 15h3
+camera #4a2149 #ffffff M3 8h4l2-3h6l2 3h4v11H3zM12 10a3.5 3.5 0 1 0 0 7 3.5 3.5 0 0 0 0-7
+browser #4a2149 #ffffff M12 3a9 9 0 1 0 0 18 9 9 0 0 0 0-18M3 12h18M12 3c5 5 5 13 0 18M12 3c-5 5-5 13 0 18
+music #4a2149 #ffffff M9 18V5l11-2v13M9 18a3 3 0 1 1-6 0 3 3 0 0 1 6 0M20 16a3 3 0 1 1-6 0 3 3 0 0 1 6 0
+other #7b3a71 #ffffff M8 8h11v11H8zM5 15V5h10
+ICONS
+for other in dash-to-dock@micxgx.gmail.com compiz-alike-magic-lamp-effect@hermes83.github.com; do
+    mkdir -p "$home/$other"
+    printf '{"uuid": "%s", "name": "%s", "description": "test", "shell-version": ["48"]}\n' "$other" "$other" > "$home/$other/metadata.json"
+    echo 'export default class { enable() {} disable() {} }' > "$home/$other/extension.js"
+done
 chown -R tester: /home/tester
 install -d -o tester -m700 /run/user/test
 mkdir -p /run/systemd/seats # "systemd is present" for the lock screen
@@ -153,7 +190,7 @@ check() {
 run() {
     case $1 in
         layout) check layout ;;
-        transitions | keyboard | seam | drag | lock | erase) check "$1" SPACEWAR_CASE="$1" ANIMATIONS=true ;;
+        transitions | keyboard | seam | drag | lock | erase | dock | genie) check "$1" SPACEWAR_CASE="$1" ANIMATIONS=true ;;
         look)
             # The seam has no CI job of its own, it runs with the look.
             local rc=0
@@ -188,7 +225,7 @@ run() {
 }
 # Run every case, so that one run shows all problems. CI gives each case its own job.
 failed=0
-for name in ${SPACEWAR_ONLY:-layout transitions look keyboard old-copy drag lock erase}; do
+for name in ${SPACEWAR_ONLY:-layout transitions look keyboard old-copy drag lock erase dock genie}; do
     run "$name" || failed=1
 done
 ((failed == 0))

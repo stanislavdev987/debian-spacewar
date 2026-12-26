@@ -21,6 +21,7 @@ import {DateMenu} from './datemenu.js';
 import {barHeight, Menu} from './menu.js';
 import {Keys} from './keys.js';
 import {LockScreen} from './lockscreen.js';
+import {DockArea} from './dock.js';
 
 const KBSETTING = 'screen-keyboard-enabled';
 const KEYBOARD = Clutter.InputDeviceType.KEYBOARD_DEVICE;
@@ -317,6 +318,26 @@ export default class SpacewarTouch extends Extension {
             this._dateMenu.setLayout(!this._layout.portrait);
         }
         this._os.set_boolean(KBSETTING, true);
+        this._enableDock();
+    }
+
+    // The dock belongs to the user session. Should it fail, the rest stays.
+    _enableDock() {
+        try {
+            this._dockArea = new DockArea();
+        } catch (e) {
+            console.warn(`Spacewar Touch: the dock is off: ${e.message}\n${e.stack}`);
+        }
+    }
+
+    _disableDock() {
+        const area = this._dockArea;
+        this._dockArea = null;
+        try {
+            area?.destroy();
+        } catch (e) {
+            console.warn(`Spacewar Touch: the dock was not fully removed: ${e.message}`);
+        }
     }
 
     _icon(name) {
@@ -412,6 +433,7 @@ export default class SpacewarTouch extends Extension {
         for (const [obj, id] of this._signals)
             obj.disconnect(id);
         this._signals = [];
+        this._disableDock();
         this._removeHandle();
         this._quickMenu.destroy();
         this._quickMenu = null;
