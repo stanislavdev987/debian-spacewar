@@ -2792,6 +2792,12 @@ async function lift() {
         const home = edges(window);
         for (const [time, start] of [['first', () => tap(window)], ['again', open]]) {
             await start();
+            const a = window.get_compositor_private();
+            const f = window.get_frame_rect();
+            print(`  state ${what}, ${time}: caret ${JSON.stringify(state()?._carets?.get(window))}, actor ${[a.x, a.y]}, ` +
+                `frame ${[f.x, f.y, f.width, f.height]}, focus ${global.display.focus_window?.title}, ` +
+                `lifted ${actor._focusWindow?.title}, start ${actor._focusWindowStartY}, box ${Main.layoutManager.keyboardBox.height}, ` +
+                `keys ${actor.height}, key focus ${global.stage.key_focus}, modal ${Main.modalCount}`);
             near(edges(window)[1], over ? keysTop() : home[1], `${what}, ${time}: bottom of the window`);
             await close();
             must(`${edges(window)}` === `${home}`, `${what}, ${time}: the window is at ${edges(window)}, was ${home}`);
