@@ -20,7 +20,8 @@ const LAUNCH = 15e6;
 const clamp = v => Math.max(0, Math.min(1, v));
 
 export class Genies {
-    // hooks: target(window) with the icon on the monitor, or null when there is none.
+    // hooks: target(window) with the icon on the monitor or null when there is none,
+    // changed() when a window starts or ends its way.
     constructor(motion, hooks) {
         this._motion = motion;
         this._hooks = hooks;
@@ -124,6 +125,7 @@ export class Genies {
             return null;
         const session = new Session(this, actor, monitor, icon, progress);
         this._sessions.set(actor, session);
+        this._hooks.changed();
         return session;
     }
 
@@ -231,6 +233,7 @@ class Session {
         }
         this._layer.destroy();
         this._layer = null;
+        this._owner._hooks.changed();
         if (this._actor) {
             this._actor.disconnect(this._destroyId);
             this._actor.opacity = 255;

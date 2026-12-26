@@ -68,7 +68,10 @@ export class DockArea {
             }
             this._dock ??= new Dock(() => this._genies);
             if (!lamp)
-                this._genies ??= new Genies(this._dock.motion, {target: window => this._dock.target(window)});
+                this._genies ??= new Genies(this._dock.motion, {
+                    target: window => this._dock.target(window),
+                    changed: () => this._dock?.refresh(),
+                });
         } catch (e) {
             console.warn(`Spacewar Touch: the dock is off: ${e.message}\n${e.stack}`);
             this.destroy();
@@ -220,6 +223,11 @@ class Dock {
         this._stock = null;
     }
 
+    // A window started or stopped its way into the dock.
+    refresh() {
+        this._queue(false);
+    }
+
     // Changes of windows and applications are handled once, after they are over.
     _queue(rebuild) {
         this._stale ||= rebuild;
@@ -265,8 +273,8 @@ class Dock {
             const line = new St.Widget({style_class: 'spacewar-dock-separator', width: 1, height: 44});
             this._row.add_child(line);
             this._items.push({kind: 'separator', actor: line, width: 1, zoom: false});
-            const grid = new St.Icon({style_class: 'spacewar-dock-apps', icon_name: 'view-app-grid-symbolic',
-                style: 'icon-size: 48px;'});
+            const grid = new St.Bin({style_class: 'spacewar-dock-apps',
+                child: new St.Icon({icon_name: 'view-app-grid-symbolic', icon_size: 48})});
             this._items.push(this._item({app: null, name: 'Все приложения', child: grid}));
         }
         for (const item of this._items) {
@@ -372,8 +380,10 @@ class Dock {
             (w.is_fullscreen() || w.get_maximized() === Meta.MaximizeFlags.BOTH));
     }
 
+    // Also while a window is on its way to its icon or back, so that the icon is there.
     get wanted() {
-        return !Main.overview.visible && !Main.keyboard.visible && (this._peek || !this._covered().length);
+        return !Main.overview.visible && !Main.keyboard.visible &&
+            (this._peek || this._genies()?.running > 0 || !this._covered().length);
     }
 
     _sync() {

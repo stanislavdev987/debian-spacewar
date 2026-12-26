@@ -2845,6 +2845,8 @@ async function dock() {
     await until('genie over', rig.still);
     await sleep(1200);
     rig.restored(0);
+    // No frame is asked for at rest.
+    must(!d.motion._timeline, 'the dock still runs frames at rest');
     const area = workArea();
     must(near(area[1] + area[3], height), `the dock reserves space: ${area}`);
     await full('dock-window');
@@ -3116,6 +3118,8 @@ async function genie() {
     await until('layer', () => rig.layers().length === 1);
     const clone = rig.layers()[0].get_first_child();
     must(near(clone.x, small.x) && near(clone.width, small.width), `copy ${clone.x} ${clone.width}, window ${small.x} ${small.width}`);
+    // The maximized window behind hides the dock, the icon comes up to take this one.
+    await until('dock for the genie', () => rig.dock()._shown.target === 1);
     await until('in', () => rig.still());
     rig.window(1).unminimize();
     await sleep(300);
