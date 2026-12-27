@@ -316,7 +316,24 @@ export const DOCK = {
     margin: 8,
     // The icons shrink to no less than this share before a long dock scrolls.
     least: 0.8,
+    // A row that is over by a few pixels, such as seven favorites and the keyboard tile,
+    // gives up a little more size, down to this, and stands still.
+    squeeze: 0.77,
 };
+
+// The size of a dock and whether it scrolls. total: its row with the gaps, widest: its row
+// with the widest wave and the ends of the plate, room: what the screen leaves for it.
+export function dockSize(total, widest, room, {pad, least, squeeze} = DOCK) {
+    const long = room / widest < least;
+    // The share at which the resting plate is just as wide as the room.
+    const still = (room - 2 * pad) / total;
+    let fit = Math.min(1, room / widest);
+    if (long)
+        fit = still >= squeeze ? Math.min(least, still) : least;
+    // What does not fit at rest; a rounding error is not a scroll.
+    const over = total * fit + 2 * pad - room;
+    return {long, fit, limit: long && over > 0.5 ? over / 2 : 0};
+}
 
 // The wave under the finger. items: [{width, zoom}] from left to right, finger: from the
 // middle of the dock, strength: 0 to 1. The icons move apart, but the place under the

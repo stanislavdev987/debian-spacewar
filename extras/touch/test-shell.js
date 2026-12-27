@@ -3122,6 +3122,30 @@ async function dock() {
     must(!d3._window.clip_to_allocation && !d3._fade.enabled, 'a short dock is still cut');
     print('OK 9: eight icons keep the smallest size, a long dock is swiped with inertia');
 
+    // The phone: 174 %, seven favorites and the keyboard tile stand without a scroll.
+    settings.set_strv('favorite-apps', [...DOCK_APPS, ...extra(2)]);
+    await display(1.74, 0);
+    await sleep(800);
+    await rig.open(0);
+    await until('covered at 174 %', rig.hidden);
+    await rig.pull(100);
+    await until('dock called at 174 %', rig.shown);
+    await sleep(500);
+    const d7 = rig.dock();
+    must(d7._items.length === 11 && d7._items[0].kind === 'keyboard', `items ${d7._items.map(i => i.kind)}`);
+    const whole = box(d7._plate);
+    const [fx] = box(d7._items[0].actor);
+    const [lx, , lw] = box(d7._items.at(-1).actor);
+    print(`  174 %, seven favorites and the keyboard: fit ${d7._fit.toFixed(3)}, limit ${d7._limit}, plate ${whole}`);
+    must(d7._limit === 0 && d7._fit >= 0.77 && fx >= whole[0] && lx + lw <= whole[0] + whole[2],
+        `the dock does not fit: fit ${d7._fit}, limit ${d7._limit}, plate ${whole}, icons ${fx}..${lx + lw}`);
+    await full('dock-keys-174');
+    await rig.closeAll();
+    settings.set_strv('favorite-apps', DOCK_APPS);
+    await display(2, 0);
+    await sleep(800);
+    print('OK 10: seven favorites and the keyboard tile fit at 174 %');
+
     // The keyboard: from a text field and from the panel. The dock gets out of its way.
     // The last step with a window: a headless GNOME on llvmpipe may crash when it goes.
     await rig.open(0);
@@ -3137,7 +3161,7 @@ async function dock() {
     await until('keyboard from the panel', () => Main.keyboard.visible);
     Main.keyboard.close();
     await until('keyboard closed', () => !Main.keyboard.visible);
-    print('OK 10: the keyboard opens from a field and from the panel');
+    print('OK 11: the keyboard opens from a field and from the panel');
 
     // A program that does not ask for the keyboard: the dock called over it has a tile.
     await sleep(500);
@@ -3213,6 +3237,7 @@ async function dock() {
     await until('typed in Russian', () => value() === 'asdы', () => `"${value()}"`);
     Main.keyboard.close();
     await until('keyboard closed', () => !Main.keyboard.visible);
+    must(d4._gesture.enabled, 'the swipe is still off right after the keyboard');
     await until('covered again', rig.hidden);
     // Over a window the tile is there again, on the desktop it is not.
     await rig.pull(100);
@@ -3224,13 +3249,13 @@ async function dock() {
     await until('desktop dock', () => rig.shown() && rig.still() && d4._items[0].kind === 'app');
     must(d4._items.length === 8 && d4._extra.every(i => !i.actor.visible), 'the keyboard tile stays on the desktop');
     GLib.spawn_command_line_sync(`kill ${client}`);
-    print('OK 11: the dock called over a window opens the keyboard, "asd" and "ы" are typed');
+    print('OK 12: the dock called over a window opens the keyboard, "asd" and "ы" are typed');
 
     Main.extensionManager.disableExtension(UUID);
     await until('disable', () => !rig.ext()?._active);
     await sleep(500);
     must(rig.stockGesture.get_actor() === global.stage, 'the keyboard swipe was not given back');
-    print('OK 12: disable() gives the swipe back');
+    print('OK 13: disable() gives the swipe back');
 }
 
 async function genie() {

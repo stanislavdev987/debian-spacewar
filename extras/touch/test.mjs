@@ -3,7 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {readFileSync} from 'node:fs';
 const code = readFileSync(new URL('./spacewar-touch@spacewar.local/logic.js', import.meta.url), 'utf8');
-const {DOCK, GENIE_SPRING, MAX_STEP, dockAction, dockScroll, dockWave, rubber, pullDock, pullMinimizes, pullWindow, springAtRest, springStep, PAD, OWN_LAYOUTS, ROW, keyRows, MODS, MOD_KEYS, batteryIcon, cornerGap, mergedKeys, chord, networkText, wifiLevel, panelFit, menuGap, menuText, ageText, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
+const {DOCK, GENIE_SPRING, MAX_STEP, dockAction, dockScroll, dockSize, dockWave, rubber, pullDock, pullMinimizes, pullWindow, springAtRest, springStep, PAD, OWN_LAYOUTS, ROW, keyRows, MODS, MOD_KEYS, batteryIcon, cornerGap, mergedKeys, chord, networkText, wifiLevel, panelFit, menuGap, menuText, ageText, panelInset, panelLayout, physicalKeyboard, shortcutCharacters} =
     await import('data:text/javascript;base64,' + Buffer.from(code).toString('base64'));
 
 const spec = ['DSI-1', '', '', ''];
@@ -276,6 +276,20 @@ test('длинный док: ряд кончается вместе с плаш�
     assert.equal(rubber(80, 50), 60);
     assert.equal(rubber(-80, 50), -60);
     assert.deepEqual(dockScroll({scroll: -70, limit: 50, left: -300, right: 300, half}), {offset: -50, over: -20});
+});
+test('семь избранных с плиткой клавиатуры на 174 % стоят без прокрутки', () => {
+    const room = 621 - 2 * DOCK.margin;
+    // Плитка, разделитель, семь значков, разделитель, все приложения: 754.
+    const seven = dockSize(754, 830, room);
+    assert(seven.long && seven.limit === 0 && seven.fit >= DOCK.squeeze && seven.fit < DOCK.least, `${seven.fit}`);
+    assert(Math.abs(754 * seven.fit + 2 * DOCK.pad - room) < 1e-9);
+    // Помещается в покое и при 0,8: размер 0,8.
+    assert.deepEqual(dockSize(700, 800, room), {long: true, fit: DOCK.least, limit: 0});
+    // Ещё один значок: снова 0,8 и ряд листается.
+    const eight = dockSize(834, 910, room);
+    assert(eight.fit === DOCK.least && Math.abs(eight.limit - (834 * 0.8 + 20 - room) / 2) < 1e-9);
+    // Помещается и с волной: без прокрутки.
+    assert.deepEqual(dockSize(497, 560, room), {long: false, fit: 1, limit: 0});
 });
 test('жест снизу: 110 док, со 130 окно, свернуть дальше 300 или быстрым движением', () => {
     assert.deepEqual([0, 55, 110, 400].map(pullDock), [0, 0.5, 1, 1]);

@@ -14,8 +14,8 @@ import {AppMenu} from 'resource:///org/gnome/shell/ui/appMenu.js';
 import * as EdgeDragAction from 'resource:///org/gnome/shell/ui/edgeDragAction.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import * as PopupMenu from 'resource:///org/gnome/shell/ui/popupMenu.js';
-import {DOCK, HOP_SPRING, PULL, SPRING, dockAction, dockScroll, dockWave, pullDock, pullMinimizes, pullWindow,
-    rubber} from './logic.js';
+import {DOCK, HOP_SPRING, PULL, SPRING, dockAction, dockScroll, dockSize, dockWave, pullDock, pullMinimizes,
+    pullWindow, rubber} from './logic.js';
 import {Motion} from './spring.js';
 import {Genies} from './windows.js';
 
@@ -222,11 +222,15 @@ class Dock {
             [global.display, ['restacked', 'in-fullscreen-changed']],
             [global.window_manager, ['size-changed', 'minimize', 'unminimize', 'destroy', 'map']],
             [Main.overview, ['hidden']],
-            [Main.keyboard, ['visibility-changed']],
         ]) {
             for (const signal of signals)
                 this._watch(obj, signal, sync);
         }
+        // The swipe comes back at once, not with the idle: a finger may follow the keyboard.
+        this._watch(Main.keyboard, 'visibility-changed', () => {
+            this._gesture.enabled = !Main.keyboard.visible;
+            sync();
+        });
         this._watch(Main.overview, 'showing', () => {
             this._genies()?.finishAll();
             this._cancelPress();
@@ -403,8 +407,8 @@ class Dock {
     }
 
     // The dock of these icons on this screen. The dock with its widest wave fits: smaller
-    // icons first. When even the smallest do not, it is long: they stay the smallest and
-    // the row scrolls.
+    // icons first. When even the smallest do not, it is long: they stay small and the row
+    // scrolls, see dockSize().
     _measure(items) {
         const area = Main.layoutManager.getWorkAreaForMonitor(Main.layoutManager.primaryIndex);
         const total = items.reduce((sum, item) => sum + item.width + DOCK.gap, 0);
@@ -414,12 +418,10 @@ class Dock {
             const wave = dockWave(items, c, 1);
             return wave.right - wave.left;
         })) + 2 * DOCK.pad;
-        const long = room / widest < DOCK.least;
-        const fit = long ? DOCK.least : Math.min(1, room / widest);
+        // limit: half of what does not fit at rest.
+        const {long, fit, limit} = dockSize(total, widest, room);
         // The plate of a long dock may grow with the wave up to the whole room.
         const width = long ? room : Math.min((total + 2 * DOCK.pad) * fit, room);
-        // Half of what does not fit at rest.
-        const limit = long ? Math.max(0, (total * fit + 2 * DOCK.pad - room) / 2) : 0;
         return {area, room, long, fit, width, limit, shown: long ? Math.min(total * fit + 2 * DOCK.pad, room) : width};
     }
 
