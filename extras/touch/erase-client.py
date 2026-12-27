@@ -2,6 +2,8 @@
 # SPDX-License-Identifier: MIT
 # Test client of the "erase" case: one text field, its value is written to a file.
 # Argument: toolkit-purpose, for example web-password, gtk3-text or gtk4-text.
+# gtk4-lift max|full|small|none: a window with its field at the bottom (none: no field),
+# for the place of the window over the keyboard.
 import sys
 
 import gi
@@ -17,7 +19,24 @@ def save(text):
 
 window = Gtk.Window(title=f'erase {sys.argv[1]}')
 window.set_default_size(500, 300)
-if toolkit == 'web':
+if purpose == 'lift':
+    mode = sys.argv[2]
+    window.set_title(f'lift {mode}')
+    window.set_default_size(340, 320)
+    box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+    box.append(Gtk.Label(label=mode, vexpand=True))
+    if mode != 'none':
+        entry = Gtk.Entry(height_request=50, margin_bottom=8)
+        box.append(entry)
+    window.set_child(box)
+    if mode in ('max', 'none'):
+        window.maximize()
+    elif mode == 'full':
+        window.fullscreen()
+    window.present()
+    if mode != 'none':
+        entry.grab_focus()
+elif toolkit == 'web':
     gi.require_version('WebKit2', '4.1')
     from gi.repository import WebKit2
 
