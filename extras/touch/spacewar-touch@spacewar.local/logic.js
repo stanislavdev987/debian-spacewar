@@ -316,7 +316,24 @@ export const DOCK = {
     margin: 8,
     // The icons shrink to no less than this share before a long dock scrolls.
     least: 0.8,
+    // A row that is over by a few pixels, such as seven favorites and the keyboard tile,
+    // gives up a little more size, down to this, and stands still.
+    squeeze: 0.77,
 };
+
+// The size of a dock and whether it scrolls. total: its row with the gaps, widest: its row
+// with the widest wave and the ends of the plate, room: what the screen leaves for it.
+export function dockSize(total, widest, room, {pad, least, squeeze} = DOCK) {
+    const long = room / widest < least;
+    // The share at which the resting plate is just as wide as the room.
+    const still = (room - 2 * pad) / total;
+    let fit = Math.min(1, room / widest);
+    if (long)
+        fit = still >= squeeze ? Math.min(least, still) : least;
+    // What does not fit at rest; a rounding error is not a scroll.
+    const over = total * fit + 2 * pad - room;
+    return {long, fit, limit: long && over > 0.5 ? over / 2 : 0};
+}
 
 // The wave under the finger. items: [{width, zoom}] from left to right, finger: from the
 // middle of the dock, strength: 0 to 1. The icons move apart, but the place under the
@@ -345,6 +362,27 @@ export function dockWave(items, finger, strength, {gap, grow, reach} = DOCK) {
         scales, centres: items.map((_item, i) => (moved[i] + moved[i + 1]) / 2),
         left: moved[0], right: moved[items.length], under: items.length ? under : -1,
     };
+}
+
+// How far the row of the dock stands to the left of the middle. left, right: the ends of the
+// row with its wave, half: the room from the middle to an end of the plate, all on the screen.
+// The row covers the plate, or stays inside it when it is shorter. hot: {centre, size} of the
+// icon under the finger in a long dock, which stays whole. over: a pull past an end, apart.
+export function dockScroll({scroll, limit, left, right, half, strength = 0, hot = null}) {
+    const inside = Math.max(-limit, Math.min(limit, scroll));
+    const [a, b] = [left + half, right - half];
+    let offset = Math.max(Math.min(a, b), Math.min(Math.max(a, b), inside));
+    if (hot) {
+        const whole = Math.max(hot.centre + hot.size / 2 - half, Math.min(hot.centre - hot.size / 2 + half, offset));
+        offset += (whole - offset) * Math.min(1, strength);
+    }
+    return {offset, over: scroll - inside};
+}
+
+// Where the row is while the finger pulls it: past an end it follows a third of the way.
+export function rubber(at, limit) {
+    const inside = Math.max(-limit, Math.min(limit, at));
+    return inside + (at - inside) / 3;
 }
 
 // The gesture from the bottom edge, by how far the finger is up, logical pixels.
