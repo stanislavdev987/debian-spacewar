@@ -1,0 +1,52 @@
+Subject: [PATCH] drm/msm/a6xx: unwind failed power and clock requests on GMU resume
+
+Check both runtime PM references and both boot rates before touching GMU
+registers. Use resume_and_get so a failed request drops its own reference.
+Only release domains that were acquired.
+
+--- a/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
++++ b/drivers/gpu/drm/msm/adreno/a6xx_gmu.c
+@@ -1278,5 +1278,5 @@
+ 	 * case we need to bring down the GX after a GMU failure
+ 	 */
+-	return pm_runtime_get_sync(gmu->gxpd);
++	return pm_runtime_resume_and_get(gmu->gxpd);
+ }
+
+@@ -1321,12 +1321,22 @@
+
+ 	/* Turn on the resources */
+-	pm_runtime_get_sync(gmu->dev);
++	ret = pm_runtime_resume_and_get(gmu->dev);
++	if (ret)
++		return ret;
+
+-	a6xx_gmu_gxpd_get(gmu);
++	ret = a6xx_gmu_gxpd_get(gmu);
++	if (ret)
++		goto put_cx;
+
+ 	/* Use a known rate to bring up the GMU */
+-	clk_set_rate(gmu->core_clk, 200000000);
+-	clk_set_rate(gmu->hub_clk, adreno_is_a740_family(adreno_gpu) ?
+-		     200000000 : 150000000);
++	ret = clk_set_rate(gmu->core_clk, 200000000);
++	if (ret)
++		goto rpm_put;
++
++	ret = clk_set_rate(gmu->hub_clk, adreno_is_a740_family(adreno_gpu) ?
++			   200000000 : 150000000);
++	if (ret)
++		goto rpm_put;
++
+ 	ret = clk_bulk_prepare_enable(gmu->nr_clocks, gmu->clocks);
+ 	if (ret)
+@@ -1394,7 +1404,7 @@
+ rpm_put:
+ 	a6xx_gmu_gxpd_put(gmu);
+-
++put_cx:
+ 	pm_runtime_put(gmu->dev);
+
+ 	return ret;
+ }

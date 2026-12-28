@@ -80,12 +80,33 @@ def verify_usb_module(mux,mods,depfiles):
     need(FSA_ALIASES <= aliases,'USB-C: нет OF/I²C автозагрузки fsa4480')
 
 
+def verify_voice(devs):
+    apr = '/soc@0/remoteproc@3700000/glink-edge/apr'
+    for service, number in [('q6mvm', 9), ('q6cvs', 10), ('q6cvp', 11)]:
+        node = devs.get(f'{apr}/apr-service@{number:x}', {})
+        need(node.get('compatible') == f'qcom,{service}\0'.encode() and
+             node.get('reg') == struct.pack('>I', number) and
+             node.get('qcom,protection-domain') == b'avs/audio\0msm/adsp/audio_pd\0',
+             'CS-Voice: недоступна служба ADSP ' + service)
+    dais = devs.get(apr + '/apr-service@9/dais', {})
+    handle = dais.get('phandle', b'')
+    link = '/sound/cs-voice-dai-link'
+    need(dais.get('compatible') == b'qcom,q6voice-dais\0' and
+         dais.get('#sound-dai-cells') == struct.pack('>I', 1) and
+         len(handle) == 4 and int.from_bytes(handle, 'big') not in (0, 0xffffffff) and
+         sum(node.get('phandle') == handle for node in devs.values()) == 1 and
+         devs.get(link, {}).get('link-name') == b'CS-Voice\0' and
+         devs.get(link + '/cpu', {}).get('sound-dai') == handle + bytes(4),
+         'CS-Voice: ожидается связь NP1 с портом CS_VOICE на Q6MVM')
+
+
 def verify_device(tree):
     devs={name:v for name,v in tree.items() if K['enabled'](tree,name)}
     need(devs['']['compatible'].split(b'\x00')[:2]==[b'nothing,spacewar',b'qcom,sm7325'],'Модель')
     def typed(name):
         return [v for v in devs.values() if name.encode() in v.get('compatible',b'').split(b'\0')]
     need([v.get('model') for v in typed('qcom,sm7325-sndcard')]==[b'NP1\0'],'Несовпадение имени ALSA NP1')
+    verify_voice(devs)
     amps=[(v['sound-name-prefix'].rstrip(b'\0'),struct.unpack('>I',v['sound-channel'])[0]) for v in typed('nxp,tfa9873')]
     need(sorted(amps)==[(b'Earpiece',0),(b'Speaker',1)],'Два различных канала TFA9873')
     def single(name):
@@ -95,6 +116,29 @@ def verify_device(tree):
     def reference(src,field,dst):
         ph=dst.get('phandle',b'')
         need(len(ph)==4 and src.get(field)==ph,'Неверная связь '+field)
+    gpu = single('qcom,adreno-635.0')
+    gmu = single('qcom,adreno-gmu-635.0')
+    gpucc = single('qcom,sc7280-gpucc')['phandle']
+    reference(gpu, 'qcom,gmu', gmu)
+    need(devs.get('/soc@0/gpu@3d00000') is gpu and
+         gpu.get('reg', b'')[:16] == struct.pack('>QQ', 0x3d00000, 0x40000) and
+         gpu.get('interrupts') == struct.pack('>III', 0, 300, 4),
+         'Adreno 635: регистры или IRQ не соответствуют Yupik')
+    need(devs.get('/soc@0/gmu@3d6a000') is gmu and
+         gmu.get('reg', b'')[:16] == struct.pack('>QQ', 0x3d6a000, 0x34000) and
+         gmu.get('interrupt-names') == b'hfi\0gmu\0' and
+         gmu.get('interrupts') == struct.pack('>6I', 0, 304, 4, 0, 305, 4) and
+         gmu.get('power-domain-names') == b'cx\0gx\0' and
+         gmu.get('power-domains') == gpucc + bytes(4) + gpucc + struct.pack('>I', 1),
+         'GMU: регистры, IRQ HFI/GMU или домены CX/GX не соответствуют Yupik')
+    names = gmu.get('clock-names', b'').rstrip(b'\0').split(b'\0')
+    clocks = gmu.get('clocks', b'')
+    need(len(clocks) == len(names) * 8, 'GMU: число тактовых сигналов')
+    for name, number in [(b'gmu', 5), (b'hub', 15)]:
+        need(names.count(name) == 1, 'GMU: отсутствует или повторяется ' + name.decode())
+        offset = names.index(name) * 8
+        need(clocks[offset:offset+8] == gpucc + struct.pack('>I', number),
+             'GMU: неверный источник ' + name.decode())
     wifi=single('qcom,wcn6750-wifi')
     need(wifi.get('reg')==struct.pack('>QQ',0x17a10040,0) and
          wifi.get('interrupts')==b''.join(struct.pack('>III',0,n,1) for n in range(768,800)),
@@ -106,6 +150,31 @@ def verify_device(tree):
     need('qcom,local-bd-address-broken' in bt,'Изменилось условие локального адреса WCN6750')
     need(devs.get('/soc@0/geniqup@9c0000/serial@99c000/bluetooth') is bt,'WCN6750: нужен UART SE7')
     tlmm=single('qcom,sc7280-pinctrl')['phandle']
+    panel = single('visionox,rm692e5')
+    need(panel.get('reset-gpios') == tlmm + struct.pack('>II', 44, 1),
+         'RM692E5: ожидается активный низкий уровень reset на GPIO44')
+    touch = single('focaltech,fts_ts')
+    need(touch.get('reset-gpios') == tlmm + struct.pack('>II', 105, 0) and
+         touch.get('interrupt-parent') == tlmm and
+         touch.get('interrupts') == struct.pack('>II', 81, 0x2008) and
+         touch.get('focaltech,irq-gpio') == tlmm + touch['interrupts'],
+         'FTS: неверные линии reset/IRQ')
+    nfc = single('nxp,nxp-nci-i2c')
+    i2c = '/soc@0/geniqup@ac0000/i2c@a84000'
+    need(devs.get(i2c + '/nfc@28') is nfc and nfc.get('reg') == struct.pack('>I', 0x28) and
+         devs[i2c].get('clock-frequency') == struct.pack('>I', 1000000) and
+         nfc.get('interrupt-parent') == tlmm and nfc.get('interrupts') == struct.pack('>II', 41, 1),
+         'NFC: ожидается SE9, адрес 0x28, IRQ на GPIO41')
+    for field, pin in [('enable-gpios', 38), ('firmware-gpios', 40)]:
+        need(nfc.get(field) == tlmm + struct.pack('>II', pin, 0), 'NFC: неверный ' + field)
+    pins = nfc.get('pinctrl-0', b'')
+    need(nfc.get('pinctrl-names') == b'default\0' and len(pins) == 16,
+         'NFC: нет четырёх состояний GPIO')
+    handles = {pins[i:i+4] for i in range(0, len(pins), 4)}
+    need({node.get('pins') for node in devs.values()
+          if node.get('phandle') in handles and node.get('function') == b'gpio\0'} ==
+         {b'gpio38\0', b'gpio39\0', b'gpio40\0', b'gpio41\0'},
+         'NFC: ожидаются GPIO38–41 (VEN, CLKREQ, FIRM, IRQ)')
     for field,pin in [('enable-gpios',85),('swctrl-gpios',86)]:
         need(bt.get(field)==tlmm+struct.pack('>II',pin,0),'WCN6750: неверный '+field)
     single('qcom,sc7280-mpss-pas')
@@ -119,6 +188,9 @@ def verify_device(tree):
     va=single('qcom,sc7280-lpass-va-macro')
     need(devs.get('/soc@0/codec@3370000') is va,'Несовпадение адреса va_macro')
     codec=single('qcom,wcd9385-codec')
+    for index, mv in enumerate((2750, 2700, 2750, 2750), 1):
+        field = f'qcom,micbias{index}-microvolt'
+        need(codec.get(field) == struct.pack('>I', mv * 1000), 'WCD9385: ' + field)
     for direction,n in (('tx',4),('rx',5)):
         field='qcom,'+direction+'-port-mapping'
         link=[v for v in typed('sdw20217010d00') if field in v]
@@ -147,6 +219,7 @@ def verify_config(config):
         'QCOM_IPA','QRTR_SMD','QCOM_QMI_HELPERS','THERMAL_OF','QCOM_TSENS','QCOM_Q6V5_PAS'}
     symbols.update('''CFG80211_REQUIRE_SIGNED_REGDB CFG80211_USE_KERNEL_REGDB_KEYS ATH11K MAC80211
         QRTR QCOM_PD_MAPPER RMNET BT_BNEP BT_HCIUART_SERDEV HID_GENERIC SND_SOC_SM8250
+        QCOM_APR QCOM_PDR_HELPERS SND_SOC_QDSP6_Q6VOICE SND_SOC_QDSP6_Q6VOICE_DAI
         SND_SOC_WCD938X SND_SOC_WCN_BT_SLIM SND_SOC_LPASS_TX_MACRO SND_SOC_LPASS_VA_MACRO
         SND_SOC_LPASS_RX_MACRO SOUNDWIRE_QCOM SND_USB_AUDIO USB_DWC3_DUAL_ROLE USB_CONFIGFS_NCM
         USB_CONFIGFS_RNDIS USB_NET_CDCETHER USB_NET_RNDIS_HOST USB_RTL8152
@@ -168,7 +241,7 @@ def check(p):
     verify_usb_module(mux,mods,depfiles)
     deps={Path(s).stem.replace('-','_') for s in depfiles}
     need(scripts and scripts <= deps, 'Нет модулей: '+str(sorted(scripts-deps)))
-    print(f'{kver}: 2 усилителя, NP1, SoundWire, WCN6750, OTG, RMTFS id=1, UFS и IPA, {fw} firmware-name, {len(scripts)} модуля, {symbols} параметров CONFIG согласованы.')
+    print(f'{kver}: Adreno/GMU, RM692E5, FTS, NFC, 2 усилителя, NP1 CS-Voice, SoundWire, WCN6750, OTG, RMTFS id=1, UFS и IPA, {fw} firmware-name, {len(scripts)} модуля, {symbols} параметров CONFIG согласованы.')
 
 if __name__=='__main__':
     ap=argparse.ArgumentParser(description=__doc__)

@@ -13,8 +13,10 @@ def section(path, first, after):
 
 
 kernel = Path(sys.argv[1]) / 'drivers'
-panel = section(kernel / 'gpu/drm/panel/panel-visionox-rm692e5.c',
-                'static int visionox_rm692e5_bl_update_status(',
+driver = kernel / 'gpu/drm/panel/panel-visionox-rm692e5.c'
+prepare = section(driver, 'static int visionox_rm692e5_prepare(',
+                  'static int visionox_rm692e5_unprepare(')
+panel = section(driver, 'static int visionox_rm692e5_bl_update_status(',
                 'static const struct backlight_ops')
 touch = section(kernel / 'input/touchscreen/focaltech_touch/focaltech_core.c',
                 'static int fts_read_touchdata(', 'static int fts_irq_read_report(')
@@ -29,7 +31,26 @@ source = r'''
 #include <sys/types.h>
 typedef uint8_t u8;
 typedef uint16_t u16;
-struct visionox_rm692e5 { int bl_lock; bool bl_ready; };
+struct visionox_rm692e5 {
+    int bl_lock, supplies, reset_gpio;
+    bool bl_ready;
+    struct mipi_dsi_device *dsi;
+    int dsc;
+};
+struct drm_panel { struct visionox_rm692e5 *ctx; };
+struct drm_dsc_picture_parameter_set { int unused; };
+struct mipi_dsi_multi_context { struct mipi_dsi_device *dsi; int accum_err; };
+static int on_error, dsc_error, powered, reset;
+#define to_visionox_rm692e5(panel) ((panel)->ctx)
+#define regulator_bulk_enable(n, s) (powered = 1, 0)
+#define visionox_rm692e5_reset(ctx) (reset = 0)
+#define visionox_rm692e5_on(ctx) (on_error)
+#define drm_dsc_pps_payload_pack(pps, dsc) ((void)(pps))
+#define mipi_dsi_picture_parameter_set_multi(ctx, pps) ((ctx)->accum_err = dsc_error)
+#define mipi_dsi_compression_mode_ext_multi(...) ((void)0)
+#define mipi_dsi_msleep(...) ((void)0)
+#define gpiod_set_value_cansleep(pin, value) (reset = (value))
+#define regulator_bulk_disable(n, s) do { assert(powered && reset); powered = 0; } while (0)
 struct mipi_dsi_device { unsigned long mode_flags; struct visionox_rm692e5 *ctx; };
 struct backlight_device {
     struct mipi_dsi_device *dsi;
@@ -52,6 +73,7 @@ static ssize_t mipi_dsi_dcs_read(struct mipi_dsi_device *dsi, int cmd, u8 *buf, 
     assert(!(dsi->mode_flags & MIPI_DSI_MODE_LPM));
     assert(cmd == 0x52 && len == 2);
     ++calls;
+    memset(buf, 0xff, len);
     if (read_status >= 1) buf[0] = (u8)(value >> 8);
     if (read_status >= 2) buf[1] = (u8)value;
     return read_status;
@@ -88,10 +110,19 @@ static int fts_read(u8 *addr, int len, u8 *buf, u16 size) {
     memset(buf, spi_case == 3 ? 0xef : 0x2a, size);
     return 0;
 }
-''' + panel + touch + r'''
+''' + prepare + panel + touch + r'''
 int main(void) {
     struct visionox_rm692e5 ctx = {0};
     struct mipi_dsi_device dsi = {.ctx = &ctx};
+    struct drm_panel panel = {.ctx = &ctx};
+    ctx.dsi = &dsi;
+    on_error = -EIO;
+    assert(visionox_rm692e5_prepare(&panel) == -EIO && !powered && !ctx.bl_ready);
+    on_error = 0;
+    dsc_error = -ETIMEDOUT;
+    assert(visionox_rm692e5_prepare(&panel) == -ETIMEDOUT && !powered && !ctx.bl_ready);
+    dsc_error = 0;
+    assert(!visionox_rm692e5_prepare(&panel) && powered && !reset && ctx.bl_ready);
     struct backlight_device bl = {.dsi = &dsi, .props = {4095, 2047}};
     for (int lpm=0; lpm < 2; ++lpm) {
         const unsigned long flags = 0x63ul | (lpm ? MIPI_DSI_MODE_LPM : 0);

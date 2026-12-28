@@ -5,6 +5,7 @@ from pathlib import Path
 import re
 
 MM = 'org.freedesktop.ModemManager1'
+AUDIO_STATES = (1, 2, 4)  # MMCallState: dialing, ringing-out, active
 
 
 def device(card=Path('/proc/asound/NP1')):
@@ -20,18 +21,17 @@ def device(card=Path('/proc/asound/NP1')):
     return 'hw:NP1,' + matches[0]
 
 
-def active(manager):
-    def prop(iface, name):
-        value = iface and iface.get_cached_property(name)
-        return value.unpack() if value is not None else None
+def prop(iface, name):
+    value = iface and iface.get_cached_property(name)
+    return value.unpack() if value is not None else None
 
+
+def call_paths(manager):
+    paths = set()
     for obj in manager.get_objects():
-        if prop(obj.get_interface(MM+'.Modem'), 'Plugin') != 'qcom-soc':
-            continue
-        for path in prop(obj.get_interface(MM+'.Modem.Voice'), 'Calls') or ():
-            if prop(manager.get_interface(path, MM+'.Call'), 'State') in (1, 2, 4):
-                return True
-    return False
+        if prop(obj.get_interface(MM+'.Modem'), 'Plugin') == 'qcom-soc':
+            paths.update(prop(obj.get_interface(MM+'.Modem.Voice'), 'Calls') or ())
+    return paths
 
 
 def main():
@@ -40,26 +40,62 @@ def main():
     manager = Gio.DBusObjectManagerClient.new_for_bus_sync(
         Gio.BusType.SYSTEM, Gio.DBusObjectManagerClientFlags.DO_NOT_AUTO_START,
         MM, '/org/freedesktop/ModemManager1', None, None, None)
+    calls = {}
     streams = []
-    wanted = False
+    timer = 0
+    delay = 250
+
+    def close():
+        while streams:
+            streams.pop().close()
+
+    def retry():
+        nonlocal timer
+        timer = 0
+        update()
+        return False
 
     def update(*_):
-        nonlocal wanted
-        now = active(manager)
-        if wanted == now:
-            return
-        wanted = now
+        nonlocal timer, delay
+        # ModemManager exports Call objects outside its ObjectManager.
+        paths = call_paths(manager)
+        for path in calls.keys() - paths:
+            proxy, handler = calls.pop(path)
+            proxy.disconnect(handler)
+        for path in paths - calls.keys():
+            try:
+                proxy = Gio.DBusProxy.new_sync(
+                    manager.get_connection(), Gio.DBusProxyFlags.DO_NOT_AUTO_START,
+                    None, MM, path, MM+'.Call', None)
+            except GLib.Error:
+                continue
+            if prop(proxy, 'State') is not None:
+                calls[path] = proxy, proxy.connect('g-properties-changed', update)
+
+        wanted = any(prop(proxy, 'State') in AUDIO_STATES for proxy, _ in calls.values())
         if not wanted:
-            while streams:
-                streams.pop().close()
-        elif not streams:
+            close()
+        elif not streams and not timer:
             try:
                 pcm = device()
-                streams.extend([alsa.PCM(side, alsa.PCM_NONBLOCK, device=pcm, channels=1,
-                                         rate=8000, format=alsa.PCM_FORMAT_S16_LE, periodsize=1000)
-                                for side in (alsa.PCM_CAPTURE, alsa.PCM_PLAYBACK)])
+                # q6voice-dai requires at least 2048 bytes per mono S16 period.
+                for side in (alsa.PCM_CAPTURE, alsa.PCM_PLAYBACK):
+                    streams.append(alsa.PCM(side, alsa.PCM_NONBLOCK, device=pcm, channels=1,
+                                            rate=8000, format=alsa.PCM_FORMAT_S16_LE, periodsize=1024))
             except (OSError, RuntimeError, alsa.ALSAAudioError) as exc:
-                print('NP1 CS-Voice:', exc, flush=True)
+                close()
+                if delay == 250:
+                    print('NP1 CS-Voice:', exc, flush=True)
+
+        if len(calls) < len(paths) or (wanted and not streams):
+            if not timer:
+                timer = GLib.timeout_add(delay, retry)
+                delay = min(delay * 2, 5000)
+        else:
+            if timer:
+                GLib.source_remove(timer)
+                timer = 0
+            delay = 250
 
     for signal in ('object-added', 'object-removed', 'interface-added', 'interface-removed',
                    'interface-proxy-properties-changed'):

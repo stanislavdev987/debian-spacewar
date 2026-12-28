@@ -268,7 +268,6 @@ class Runtime(unittest.TestCase):
         AUDIO['run'](self.r,lambda _:self.fail('Карта уже обнаружена'))
         self.assertFalse(probe.read_text())
     def test_voice(self):
-        from unittest.mock import Mock
         voice=runpy.run_path(HERE/'files/usr/lib/spacewar/voice')
         self.write('pcm0p/info','id: MultiMedia1 (*)\n')
         for n in (6,3):
@@ -278,17 +277,82 @@ class Runtime(unittest.TestCase):
                 self.assertEqual(voice['device'](self.r),'hw:NP1,6')
         with self.assertRaises(RuntimeError):
             voice['device'](self.r)
-        manager=Mock()
-        modem=Mock()
-        manager.get_objects.return_value=[modem]
-        props={'Plugin':'qcom-soc','Calls':['call1','call2']}
-        modem.get_interface.return_value.get_cached_property.side_effect=lambda k: Mock(unpack=lambda:props[k])
-        manager.get_interface.side_effect=lambda path,_: Mock(get_cached_property=lambda k: Mock(unpack=lambda:props[path]))
-        for a,b,on in [(3,0,False),(1,6,True),(2,7,True),(5,4,True),(7,7,False)]:
-            props.update(call1=a,call2=b)
-            self.assertEqual(voice['active'](manager),on)
-        props.update(Plugin='other',call1=4)
-        self.assertFalse(voice['active'](manager))
+
+    def test_voice_dbus(self):
+        from unittest.mock import Mock, patch
+        voice = runpy.run_path(HERE/'files/usr/lib/spacewar/voice')
+        gio, glib, alsa = Mock(), Mock(), Mock()
+        glib.Error = RuntimeError
+        alsa.ALSAAudioError = OSError
+        manager = gio.DBusObjectManagerClient.new_for_bus_sync.return_value
+        manager.get_interface.return_value = None  # Calls are exported separately.
+        signals = {}
+        manager.connect.side_effect = lambda name, cb: signals.update({name: cb})
+        modem = Mock()
+        manager.get_objects.return_value = [modem]
+        props = {'Plugin': 'other', 'Calls': ['/call1']}
+        modem.get_interface.return_value.get_cached_property.side_effect = (
+            lambda key: Mock(unpack=lambda: props[key]))
+        states = {'/call1': 3, '/call2': 1}
+        callbacks = {}
+        def proxy(bus, flags, info, name, path, iface, cancellable):
+            self.assertEqual(iface, voice['MM']+'.Call')
+            if path not in states:
+                raise glib.Error('Call not exported yet')
+            obj = Mock()
+            obj.get_cached_property.side_effect = lambda key: Mock(unpack=lambda: states[path])
+            obj.connect.side_effect = lambda event, cb: callbacks.update({path: cb})
+            return obj
+        gio.DBusProxy.new_sync.side_effect = proxy
+        first, capture, playback = Mock(), Mock(), Mock()
+        alsa.PCM.side_effect = [first, OSError('busy'), capture, playback]
+        with patch.dict('sys.modules', {'alsaaudio': alsa, 'gi.repository': Mock(Gio=gio, GLib=glib)}), \
+             patch.dict(voice['main'].__globals__, device=lambda: 'hw:NP1,6'):
+            voice['main']()
+            self.assertFalse(callbacks)
+            update = signals['interface-proxy-properties-changed']
+            props['Plugin'] = 'qcom-soc'
+            update()
+            self.assertIn('/call1', callbacks)
+            alsa.PCM.assert_not_called()  # звонит, ответа ещё нет
+            states['/call1'] = 4
+            callbacks['/call1']()
+            first.close.assert_called_once()
+            update()
+            glib.timeout_add.assert_called_once()
+            glib.timeout_add.call_args.args[1]()
+            self.assertEqual(alsa.PCM.call_count, 4)
+            for opened in alsa.PCM.call_args_list:
+                self.assertEqual(opened.kwargs['periodsize'], 1024)
+                self.assertEqual(opened.kwargs['device'], 'hw:NP1,6')
+            props['Calls'].append('/call2')
+            update()
+            states['/call1'] = 5
+            callbacks['/call1']()
+            states['/call2'] = 2
+            callbacks['/call2']()
+            capture.close.assert_not_called()
+            states['/call2'] = 7
+            callbacks['/call2']()
+            capture.close.assert_called_once()
+            playback.close.assert_called_once()
+            alsa.PCM.side_effect = OSError('busy')
+            states['/call1'] = 4
+            callbacks['/call1']()
+            manager.get_objects.return_value = []
+            signals['object-removed']()
+            glib.source_remove.assert_called_once_with(glib.timeout_add.return_value)
+            self.assertEqual(alsa.PCM.call_count, 5)
+
+            manager.get_objects.return_value = [modem]
+            props['Calls'] = ['/call3']
+            update()
+            self.assertNotIn('/call3', callbacks)
+            states['/call3'] = 6  # ожидающий звонок
+            glib.timeout_add.call_args.args[1]()
+            self.assertIn('/call3', callbacks)
+            self.assertEqual(alsa.PCM.call_count, 5)
+
     def hotswap(self,**kw):
         """Watch на поддельном qmicli: qmi — ответы, modem — (State, есть звонок)."""
         self.qmi_text={UIM['STATUS']:EMPTY+CARD.format(n=2),UIM['SLOTS']:self.slots('absent','present')}
@@ -654,12 +718,43 @@ esac
         self.assertEqual(out['wifi'],[])
         self.assertTrue(all(v is None for v in out['automatic_restarts'].values()))
 
-USB=runpy.run_path(HERE/'verify-kernel.py')
+KERNEL=runpy.run_path(HERE/'verify-kernel.py')
+
+
+class VoiceIntegrity(unittest.TestCase):
+    def test_voice_services_and_dai(self):
+        apr = '/soc@0/remoteproc@3700000/glink-edge/apr'
+        services = {}
+        for number, name in enumerate(('q6mvm', 'q6cvs', 'q6cvp'), 9):
+            services[f'{apr}/apr-service@{number:x}'] = {
+                'compatible': f'qcom,{name}\0'.encode(),
+                'reg': number.to_bytes(4, 'big'),
+                'qcom,protection-domain': b'avs/audio\0msm/adsp/audio_pd\0',
+            }
+        link = '/sound/cs-voice-dai-link'
+        handle = (123).to_bytes(4, 'big')
+        tree = {
+            **services,
+            apr + '/apr-service@9/dais': {
+                'compatible': b'qcom,q6voice-dais\0', 'phandle': handle,
+                '#sound-dai-cells': (1).to_bytes(4, 'big'),
+            },
+            link: {'link-name': b'CS-Voice\0'},
+            link + '/cpu': {'sound-dai': handle + bytes(4)},
+        }
+        check = KERNEL['verify_voice']
+        check(tree)
+        for path in services:
+            with self.subTest(service=path), self.assertRaisesRegex(ValueError, 'ADSP'):
+                check({key: node for key, node in tree.items() if key != path})
+        for dai in (bytes(8), handle, handle + (1).to_bytes(4, 'big')):
+            with self.subTest(dai=dai), self.assertRaisesRegex(ValueError, 'CS_VOICE'):
+                check({**tree, link + '/cpu': {'sound-dai': dai}})
 
 
 class UsbIntegrity(unittest.TestCase):
     def setUp(self):
-        dwc,phy,pmic,port,mux=[USB[k] for k in ('USB_DWC3','USB2_PHY','USB_PMIC','USB_C','USB_MUX')]
+        dwc,phy,pmic,port,mux=[KERNEL[k] for k in ('USB_DWC3','USB2_PHY','USB_PMIC','USB_C','USB_MUX')]
         self.tree={}
         def node(path,**props):
             parent=''
@@ -679,25 +774,25 @@ class UsbIntegrity(unittest.TestCase):
              **{'power-role':b'dual\0','data-role':b'dual\0'})
         node(mux,compatible=b'fcs,fsa4480\0',reg=self.cell(0x42),
              **{'mode-switch':b'','orientation-switch':b''})
-        for n,(a,b) in enumerate(USB['USB_EDGES'],20):
+        for n,(a,b) in enumerate(KERNEL['USB_EDGES'],20):
             node(a,phandle=self.cell(2*n),**{'remote-endpoint':self.cell(2*n+1)})
             node(b,phandle=self.cell(2*n+1),**{'remote-endpoint':self.cell(2*n)})
-        self.config='\n'.join('CONFIG_'+name+'=y' for name in sorted(USB['USB_REQUIRED_Y']))+'\n'
+        self.config='\n'.join('CONFIG_'+name+'=y' for name in sorted(KERNEL['USB_REQUIRED_Y']))+'\n'
 
     def test_closed_graph(self):
-        USB['verify_usb_device'](self.tree)
+        KERNEL['verify_usb_device'](self.tree)
 
     def test_otg_links_must_be_reciprocal(self):
-        for a,b in USB['USB_EDGES']:
+        for a,b in KERNEL['USB_EDGES']:
             for path in (a,b):
                 with self.subTest(path=path):
                     changed={n:props.copy() for n,props in self.tree.items()}
                     changed[path]['remote-endpoint']=self.cell(999)
                     with self.assertRaisesRegex(ValueError,'remote-endpoint'):
-                        USB['verify_usb_device'](changed)
+                        KERNEL['verify_usb_device'](changed)
 
     def test_reject_disabled_provider_wrong_phy_and_ambiguous_link(self):
-        dwc,phy,pmic,mux=[USB[k] for k in ('USB_DWC3','USB2_PHY','USB_PMIC','USB_MUX')]
+        dwc,phy,pmic,mux=[KERNEL[k] for k in ('USB_DWC3','USB2_PHY','USB_PMIC','USB_MUX')]
         for path,key,value in ((mux,'status',b'disabled\0'),(pmic,'status',b'disabled\0'),
                                (dwc,'phys',self.cell(99)),(dwc,'dr_mode',b'peripheral\0'),
                                (mux,'orientation-switch',b'bad')):
@@ -705,13 +800,13 @@ class UsbIntegrity(unittest.TestCase):
                 changed={n:props.copy() for n,props in self.tree.items()}
                 changed[path][key]=value
                 with self.assertRaises(ValueError):
-                    USB['verify_usb_device'](changed)
+                    KERNEL['verify_usb_device'](changed)
         self.tree['/bogus']={'phandle':self.tree[phy]['phandle']}
         with self.assertRaisesRegex(ValueError,'phys'):
-            USB['verify_usb_device'](self.tree)
+            KERNEL['verify_usb_device'](self.tree)
 
     def test_usb_configuration_and_module_aliases(self):
-        check,loaded=USB['verify_usb_config'],USB['verify_usb_module']
+        check,loaded=KERNEL['verify_usb_config'],KERNEL['verify_usb_module']
         self.assertEqual(check(self.config+'CONFIG_TYPEC_MUX_FSA4480=y\n'),'y')
         self.assertEqual(check(self.config+'CONFIG_TYPEC_MUX_FSA4480=m\n'),'m')
         for bad in (self.config,self.config.replace('CONFIG_USB_ROLE_SWITCH=y','CONFIG_USB_ROLE_SWITCH=m')
@@ -721,7 +816,7 @@ class UsbIntegrity(unittest.TestCase):
         with tempfile.TemporaryDirectory() as d:
             p=Path(d)
             loaded('y',p,set())  # A future built-in mux has no .ko or module alias.
-            rel=USB['FSA_MODULE']
+            rel=KERNEL['FSA_MODULE']
             with self.assertRaisesRegex(ValueError,'fsa4480.ko'):
                 loaded('m',p,{rel})
             mod=p/rel
@@ -730,7 +825,7 @@ class UsbIntegrity(unittest.TestCase):
             (p/'modules.alias').write_text('alias i2c:fsa4480 fsa4480\n')
             with self.assertRaisesRegex(ValueError,'OF/I²C'):
                 loaded('m',p,{rel})
-            (p/'modules.alias').write_text(''.join(f'alias {name} fsa4480\n' for name in USB['FSA_ALIASES']))
+            (p/'modules.alias').write_text(''.join(f'alias {name} fsa4480\n' for name in KERNEL['FSA_ALIASES']))
             with self.assertRaisesRegex(ValueError,'modules.dep'):
                 loaded('m',p,set())
             loaded('m',p,{rel})

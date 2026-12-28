@@ -65,3 +65,6 @@ e77f2a8470c818f58341eed60b3cff3dc1699ca2adbff7eeba7487350de1fda3  0069-arm64-dts
 3b8b83aaafeff577c8e2232ba56a02cea65468528bae622a749abea33f7f6e9b  0070-arm64-dts-qcom-spacewar-bob-minimum.patch
 91e6a61b10623de6c8a4a52ecf42f0b4618e43b0e5b25c0b643f97ff4440f833  0071-drm-msm-a6xx-mask-the-HFI-interrupt-before-booting.patch
 f022bf39b1c3dcc79390e40970d0fd95f11466a06b19c96aeff3dfaeb8242dc6  0072-drm-msm-a6xx-the-HFI-IRQ-clears-only-the-CM3-fault-bit.patch
+58d26224596eb0e4fe2ae6a8a4f87d4a42d12d8e93e24fdf0fc9a6b621f00410  0073-arm64-dts-qcom-spacewar-enable-voice-services.patch
+02acea6e02b65bc9f18d5b40a7177acbb25c1626bbc37fddee69c67e25190a51  0074-drm-msm-a6xx-check-gmu-resources.patch
+bd5fe07be83123a075f3ad7e243688b59c3e1f41bf0caf77c53b6fe037adaaac  0075-drm-panel-visionox-reset-on-dsc-failure.patch

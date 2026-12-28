@@ -14,6 +14,7 @@ scripts/config --disable LOCALVERSION_AUTO --set-str LOCALVERSION "-spacewar1" \
  --enable NETFILTER --module NETFILTER_XT_TARGET_MARK --module NETFILTER_XT_MATCH_CGROUP \
  --module NETFILTER_XT_MATCH_PHYSDEV --module NETFILTER_XT_MATCH_STATE --module NF_TABLES_BRIDGE \
  --module VXLAN --module MACVLAN --module TUN --module VETH --module NF_CONNTRACK_NETLINK \
+ --module NFC --module NFC_NCI --module NFC_NXP_NCI --module NFC_NXP_NCI_I2C \
  --module IP_VS --module IP_VS_RR --module BRIDGE_NETFILTER --module NF_NAT \
  --enable SWAP --enable PSI --disable PSI_DEFAULT_DISABLED --enable IKCONFIG --enable IKCONFIG_PROC \
  --enable TMPFS_POSIX_ACL --enable TMPFS_XATTR --enable FANOTIFY --enable SECURITY_APPARMOR \
