@@ -1,0 +1,23 @@
+Subject: [PATCH] drm/panel: visionox-rm692e5: assert reset on DSC setup failure
+
+Use the same reset-before-power-off sequence after a failed PPS or
+compression command as after a failed panel initialization command.
+
+--- a/drivers/gpu/drm/panel/panel-visionox-rm692e5.c
++++ b/drivers/gpu/drm/panel/panel-visionox-rm692e5.c
+@@ -210,8 +210,6 @@
+
+ 	ret = visionox_rm692e5_on(ctx);
+-	if (ret < 0) {
+-		gpiod_set_value_cansleep(ctx->reset_gpio, 1);
++	if (ret < 0)
+ 		goto err;
+-	}
+
+ 	drm_dsc_pps_payload_pack(&pps, &ctx->dsc);
+@@ -229,4 +227,5 @@
+ 	return dsi_ctx.accum_err;
+ err:
++	gpiod_set_value_cansleep(ctx->reset_gpio, 1);
+ 	regulator_bulk_disable(ARRAY_SIZE(visionox_rm692e5_supplies),
+ 			ctx->supplies);

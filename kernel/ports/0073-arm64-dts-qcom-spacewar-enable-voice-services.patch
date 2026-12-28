@@ -1,0 +1,23 @@
+Subject: [PATCH] arm64: dts: qcom: enable Spacewar ADSP voice services
+
+The NP1 CS-Voice link points at the DAI under MVM. Enable its parent
+and both peer services needed for a duplex call on this board.
+
+--- a/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
++++ b/arch/arm64/boot/dts/qcom/sm7325-nothing-spacewar.dts
+@@ -1489,3 +1489,15 @@
++&q6cvp {
++	status = "okay";
++};
++
++&q6cvs {
++	status = "okay";
++};
++
++&q6mvm {
++	status = "okay";
++};
++
+ &qfprom {
+ 	vcc-supply = <&vdd_qfprom>;
+ };

@@ -13,7 +13,7 @@ original={
 'ci/build-root':'bb866ec7b84e30ea6121449b0e28179ffbd38579fd1e5bed6b793963f00900c2',
 'ci/release':'ea1bae377efb1d94266e6384db4bdca8c382f420fac549b3428e9332e5883acc',
 'boot/sources.sh':'a03542647a0283f0105510770076645d7ba67216cbd1041de8bb8b6edb0bab46',
-'kernel/configure':'fa3c88f23da1042cb5614253b0d67aa45f645e4f43dadb20a1ef5b32a00b8bd8',
+'kernel/configure':'63f79430f62c71665730aacb2da01c27a454443b7a10d080849b48263f8bde90',
 'ci/overlay':'50cbfd1d55439287d3fd5c12e797ffed355df27525a3d0b37412b5c3dceed7ca',
 'ci/fetch.py':'210f5fd8b151f4f909e547b75c1f0e08642eb6b5dceddb1e963b2e001ea3b9a5',
 'ci/check':'2ca4b75fe1addd2baa85dbb3f9e09edb58b8bad772bd48768d1671628fe810f5',
