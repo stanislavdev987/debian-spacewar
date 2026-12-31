@@ -33,10 +33,13 @@ test -e /usr/lib/systemd/system/multi-user.target.wants/spacewar-camera.service
 test -e "$conf"
 test -e /usr/share/wireplumber/wireplumber.conf.d/61-spacewar-cameras.conf
 test ! -e /var/lib/spacewar-camera/tuning.json
+grep -aFq "/etc/libcamera/ipa:/run/spacewar-camera/ipa:$prefix/share/libcamera/ipa" "$prefix/lib/libcamera.so.0.8"
+python3 -B /src/test-pipewire.py spacewar
 apt-get purge -y spacewar-camera
 test ! -e "$conf"
 test ! -e "$prefix"
 test ! -e /usr/bin/spacewar-camera
 sha256sum --quiet -c /tmp/original
 cam -l
+python3 -B /src/test-pipewire.py stock
 echo SPACEWAR_CAMERA_ROLLBACK_OK

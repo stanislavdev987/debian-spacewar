@@ -53,50 +53,7 @@
  }
  
  int DebayerEGL::getInputConfig(PixelFormat inputFormat, DebayerInputConfig &config)
-@@ -198,6 +224,7 @@
- 
- 	switch (inputFormat) {
- 	case libcamera::formats::SBGGR8:
-+	case libcamera::formats::SBGGR10:
- 	case libcamera::formats::SBGGR10_CSI2P:
- 	case libcamera::formats::SBGGR12_CSI2P:
- 	case libcamera::formats::SBGGR14:
-@@ -205,6 +232,7 @@
- 		firstRed_y_ = 1.0;
- 		break;
- 	case libcamera::formats::SGBRG8:
-+	case libcamera::formats::SGBRG10:
- 	case libcamera::formats::SGBRG10_CSI2P:
- 	case libcamera::formats::SGBRG12_CSI2P:
- 	case libcamera::formats::SGBRG14:
-@@ -212,6 +240,7 @@
- 		firstRed_y_ = 1.0;
- 		break;
- 	case libcamera::formats::SGRBG8:
-+	case libcamera::formats::SGRBG10:
- 	case libcamera::formats::SGRBG10_CSI2P:
- 	case libcamera::formats::SGRBG12_CSI2P:
- 	case libcamera::formats::SGRBG14:
-@@ -219,6 +248,7 @@
- 		firstRed_y_ = 0.0;
- 		break;
- 	case libcamera::formats::SRGGB8:
-+	case libcamera::formats::SRGGB10:
- 	case libcamera::formats::SRGGB10_CSI2P:
- 	case libcamera::formats::SRGGB12_CSI2P:
- 	case libcamera::formats::SRGGB14:
-@@ -239,6 +269,10 @@
- 		fragmentShaderData = bayer_unpacked_frag;
- 		vertexShaderData = bayer_unpacked_vert;
- 		break;
-+	case libcamera::formats::SBGGR10:
-+	case libcamera::formats::SGBRG10:
-+	case libcamera::formats::SGRBG10:
-+	case libcamera::formats::SRGGB10:
- 	case libcamera::formats::SBGGR10_CSI2P:
- 	case libcamera::formats::SGBRG10_CSI2P:
- 	case libcamera::formats::SGRBG10_CSI2P:
-@@ -411,8 +445,8 @@
+@@ -411,8 +437,8 @@
  	stats_->setWindow(window_);
  	inputCrop_ = window_;
  
@@ -107,7 +64,7 @@
  
  	return 0;
  }
-@@ -461,8 +495,8 @@
+@@ -461,8 +487,8 @@
  	GLfloat firstRed[] = { firstRed_x_, firstRed_y_ };
  	GLfloat imgSize[] = { (GLfloat)width_,
  			      (GLfloat)height_ };
@@ -118,7 +75,7 @@
  	GLfloat Stride = (GLfloat)width_ / (shaderStridePixels_ / bytesPerPixel_);
  	GLfloat scale = outputScale();
  	GLfloat trans = -(1.0f - scale);
-@@ -667,7 +701,8 @@
+@@ -667,7 +693,8 @@
  	if (!eglImageOut)
  		return -ENOMEM;
  
@@ -128,7 +85,7 @@
  	setShaderVariableValues(*eglImageIn, params);
  
  	glViewport(0, 0, width_, height_);
-@@ -717,25 +752,27 @@
+@@ -717,25 +744,27 @@
  			assert(!inDmaSyncer);
  			inDmaSyncer.emplace(input->planes()[0].fd, DmaSyncer::SyncType::Read);
  			inMapped.emplace(input, MappedFrameBuffer::MapFlag::Read);
