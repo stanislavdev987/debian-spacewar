@@ -70,3 +70,18 @@
  	if (!context_.camHelper) {
  		LOG(IPASoftIsp, Warning)
  			<< "Failed to create camera sensor helper for "
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -688,10 +688,10 @@
+ 	{
+ 		/* Measured: 64 DN at 10-bit; */
+ 		blackLevel_ = 4096;
+-		/* gain = 1024/(1024 - code); code = [0, 800]; max gain = x4.57 */
++		/* Spacewar imx471.c: AGAIN_MAX = 978, EXPOSURE_OFFSET = 22. */
+ 		gain_ = AnalogueGainLinear{ 0, 1024, -1, 1024 };
+-		exposureMargin_ = 18;
++		exposureMargin_ = 22;
+ 	}
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("imx471", CameraSensorHelperImx471)
+ 

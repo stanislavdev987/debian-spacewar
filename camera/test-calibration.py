@@ -121,3 +121,12 @@ class TestCal(unittest.TestCase):
 
 if __name__ == '__main__':
     unittest.main()
+
+
+def fixture(out):
+    """No personal values. This is the data source for test-isp.cpp."""
+    for name in cam['CAMERAS']:
+        tuning = dict(black=4096, near=.1, gains=[[2800, 1.5, 2], [6500, 2, 1.5]],
+                      ccms=[[ct, [1, 0, 0, 0, 1, 0, 0, 0, 1]] for ct in (3000, 6500)])
+        data = cam['calibration'](name, eeprom())
+        cam['write_atomic'](Path(out, name + '.yaml'), cam['render'](name, tuning, data), 0o644)

@@ -1,0 +1,114 @@
+--- a/src/ipa/libipa/af.h
++++ b/src/ipa/libipa/af.h
+@@ -93,6 +93,10 @@
+ 	uint32_t maxStep_;
+ 	/* If the coarse scan completes, it is set to true. */
+ 	bool coarseCompleted_;
++	bool approaching_ = false;
++	bool flat_ = false;
++	double lowest_ = 0;
++	uint32_t lastGood_ = 0;
+ 
+ 	/* The lens range, and its mapping from dioptres. */
+ 	uint32_t minFocus_;
+--- a/src/ipa/libipa/af.cpp
++++ b/src/ipa/libipa/af.cpp
+@@ -357,6 +357,9 @@
+ 	bestFocus_ = minFocus_;
+ 	maxStep_ = maxFocus_;
+ 	coarseCompleted_ = false;
++	approaching_ = false;
++	flat_ = false;
++	lowest_ = INFINITY;
+ 	ignoreCounter_ = skipFrames_;
+ 	afState_ = controls::AfStateScanning;
+ }
+@@ -376,7 +379,9 @@
+ 	if (!state.stable)
+ 		return;
+ 
+-	afState_ = state.maxVariance > 0.0 ? controls::AfStateFocused
++	if (!flat_)
++		lastGood_ = state.focus;
++	afState_ = !flat_ && state.maxVariance > 0.0 ? controls::AfStateFocused
+ 					   : controls::AfStateFailed;
+ 	afIgnoreFrameReset();
+ 	if (pauseState_ == controls::AfPauseStatePausing)
+@@ -395,11 +400,18 @@
+ 	if (afNeedIgnoreFrame())
+ 		return;
+ 
++	lowest_ = std::min(lowest_, currentVariance_);
+ 	if (!afScan(state, coarseStep_))
+ 		return;
+ 
+ 	/* The peak is within a coarse step of the best position found. */
+ 	coarseCompleted_ = true;
++	/* Noise on a textureless subject must not select a random stop. */
++	if (state.maxVariance <= lowest_ * 1.10) {
++		flat_ = true;
++		bestFocus_ = std::clamp(lastGood_, minFocus_, maxFocus_);
++		return;
++	}
+ 	focus_ = bestFocus_ > minFocus_ + coarseStep_ ? bestFocus_ - coarseStep_
+ 						      : minFocus_;
+ 	maxStep_ = std::min(bestFocus_ + coarseStep_, maxFocus_);
+@@ -420,8 +432,26 @@
+ 	if (afNeedIgnoreFrame())
+ 		return;
+ 
+-	if (afScan(state, fineStep_))
++	if (approaching_) {
++		state.focus = bestFocus_;
+ 		state.stable = true;
++		return;
++	}
++
++	if (!flat_ && !afScan(state, fineStep_))
++		return;
++
++	/*
++	 * Take up backlash before locking. The next valid statistic arrives
++	 * after two intervening frames. Never move past the calibrated stops.
++	 */
++	if (bestFocus_ > minFocus_ && focus_ > bestFocus_) {
++		state.focus = bestFocus_ - std::min(fineStep_, bestFocus_ - minFocus_);
++		approaching_ = true;
++	} else {
++		state.focus = bestFocus_;
++		state.stable = true;
++	}
+ }
+ 
+ /**
+@@ -533,6 +563,7 @@
+ void AfAlgorithm::configure(af::ActiveState &state, const ControlInfoMap &lensControls)
+ {
+ 	setLensLimits(lensControls);
++	lastGood_ = minFocus_;
+ 
+ 	mode_ = controls::AfModeContinuous;
+ 	pauseState_ = controls::AfPauseStateRunning;
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -88,7 +88,7 @@
+ 	 * Run stats once every 4 frames to ensure any previous
+ 	 * exposure changes have been applied.
+ 	 */
+-	static constexpr uint32_t kStatPerNumFrames = 4;
++	static constexpr uint32_t kStatPerNumFrames = 3;
+ 
+ 	/* Line pairs sampled at most per frame, see setWindow() */
+ 	static constexpr unsigned int kMaxLinePairs = 128;
+--- a/src/ipa/softisp/algorithms/awb.cpp
++++ b/src/ipa/softisp/algorithms/awb.cpp
+@@ -60,7 +60,8 @@
+ 		/* Minimum mean value below which AWB can't operate. */
+ 		constexpr double minValue = 0.2;
+ 
+-		return rgbMeans_.r() > minValue || rgbMeans_.g() > minValue ||
++		/* A single channel just above black is not a colour reference. */
++		return rgbMeans_.r() > minValue && rgbMeans_.g() > minValue &&
+ 		       rgbMeans_.b() > minValue;
+ 	}
+ 
