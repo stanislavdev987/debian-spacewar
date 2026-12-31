@@ -40,3 +40,27 @@
  {
  	if (auto devices = camera.properties().get(properties::SystemDevices))
  		return devices.value();
+@@ -66,7 +66,7 @@
+ static std::string cameraModel(const Camera& camera)
+ {
+ 	if (auto model = camera.properties().get(properties::Model))
+-		return std::move(model.value());
++		return std::string(model.value());
+ 
+ 	return camera.id();
+ }
+@@ -75,11 +75,11 @@
+ {
+ 	if (auto location = camera.properties().get(properties::Location)) {
+ 		switch (location.value()) {
+-		case properties::CameraLocationFront:
++		case properties::LocationFront:
+ 			return "front";
+-		case properties::CameraLocationBack:
++		case properties::LocationBack:
+ 			return "back";
+-		case properties::CameraLocationExternal:
++		case properties::LocationExternal:
+ 			return "external";
+ 		}
+ 	}
