@@ -1,0 +1,133 @@
+/* SPDX-License-Identifier: GPL-2.0-or-later */
+/*
+ * Run the actual SoftISP shaders on Mesa. A regular memfd exercises the
+ * input upload path. For successful renders use an ordinary FBO in place
+ * of the DMA-BUF that is not available on CI machines.
+ */
+#include <array>
+#include <cmath>
+#include <cstdlib>
+#include <iostream>
+#include <memory>
+#include <sys/mman.h>
+#include <unistd.h>
+#include <vector>
+
+#include <libcamera/camera_manager.h>
+#include <libcamera/formats.h>
+#include "libcamera/internal/framebuffer.h"
+#include "../src/libcamera/software_isp/debayer_egl.h"
+
+#define CHECK(x) do { if (!(x)) { std::cerr << __LINE__ << ": " #x "\n"; std::exit(1); } } while (0)
+
+namespace libcamera {
+
+class DebayerEGLTest
+{
+public:
+	static void run()
+	{
+		CameraManager cm;
+		auto display = eGL::probeDisplay();
+		CHECK(display != EGL_NO_DISPLAY);
+		SharedFD src{ memfd_create("raw10", MFD_CLOEXEC) };
+		SharedFD dst{ memfd_create("rgba", MFD_CLOEXEC) };
+		constexpr unsigned int bytes = 256 * 64;
+		CHECK(src.isValid() && ftruncate(src.get(), bytes) == 0);
+		CHECK(dst.isValid() && ftruncate(dst.get(), bytes) == 0);
+		CHECK(!DebayerEGL::probe(cm, display, dst.get()));
+		FrameBuffer input(std::array{ FrameBuffer::Plane{ src, 0, bytes } });
+		FrameBuffer output(std::array{ FrameBuffer::Plane{ dst, 0, bytes } });
+		auto &meta = input._d()->metadata();
+		meta.status = FrameMetadata::FrameSuccess;
+		meta.sequence = 42;
+		meta.timestamp = 12345678;
+		DebayerEGL gpu(std::make_unique<SwStatsCpu>(cm), cm, display);
+		const auto *stats = static_cast<const SwIspStats *>(mmap(
+			nullptr, sizeof(SwIspStats), PROT_READ, MAP_SHARED, gpu.getStatsFD().get(), 0));
+		CHECK(stats != MAP_FAILED);
+		int inputs = 0, outputs = 0, events = 0;
+		gpu.inputBufferReady.connect(&inputs, [&](FrameBuffer *b) { CHECK(b == &input); inputs++; });
+		gpu.outputBufferReady.connect(&outputs, [&](FrameBuffer *b) { CHECK(b == &output); outputs++; });
+		gpu.stats_->statsReady.connect(&events, [&](uint32_t frame, uint32_t id) {
+			CHECK(id == 0 && frame == 3u * events);
+			events++;
+		});
+		const PixelFormat raw[] = { formats::SRGGB10, formats::SGRBG10, formats::SGBRG10, formats::SBGGR10 };
+		const PixelFormat csi[] = { formats::SRGGB10_CSI2P, formats::SGRBG10_CSI2P,
+					    formats::SGBRG10_CSI2P, formats::SBGGR10_CSI2P };
+		for (bool packed : { false, true }) {
+			for (unsigned int phase = 0; phase < 4; ++phase) {
+				std::array<uint8_t, bytes> pixels{};
+				for (unsigned int y = 0; y < 64; ++y) {
+					uint8_t *row = &pixels[256 * y];
+					for (unsigned int x = 0; x < 64; ++x) {
+						unsigned int index = ((y % 2) * 2 + x % 2) ^ phase;
+						unsigned int value = index == 0 ? 180 : index == 3 ? 46 : 108;
+						if (packed) {
+							row[(x / 4) * 5 + x % 4] = value;
+						} else {
+							row[x * 2] = (value << 2) & 255;
+							row[x * 2 + 1] = value >> 6;
+						}
+					}
+				}
+				CHECK(pwrite(src.get(), pixels.data(), bytes, 0) == bytes);
+				StreamConfiguration in, out;
+				in.size = Size(64, 64);
+				in.pixelFormat = packed ? csi[phase] : raw[phase];
+				in.stride = 256;
+				out.size = Size(32, 32);
+				out.pixelFormat = formats::XRGB8888;
+				out.stride = 256;
+				for (bool lsc : { false, true }) {
+					std::cout << in.pixelFormat << " LSC " << lsc << std::endl;
+					CHECK(gpu.configure(in, { std::cref(out) }, true, lsc) == 0);
+					CHECK(gpu.start() == 0);
+					DebayerParams params;
+					for (unsigned int cell = 0; cell < 17 * 17; ++cell)
+						params.lscLut[cell * 4] = 64 - (cell % 17) * 2;
+					/* A memfd cannot be imported as a render target. */
+					gpu.process(3 * events, &input, &output, params);
+					CHECK(!stats->valid && output.metadata().status == FrameMetadata::FrameError);
+					CHECK(output.metadata().planes()[0].bytesused == 0);
+					auto image = std::make_unique<eGLImage>(GL_RGBA, 32, 32, 256, GL_TEXTURE1, 1);
+					gpu.egl_.createOutputTexture2D(*image);
+					gpu.eglImageOutCache_.emplace_back(dst, std::move(image));
+					gpu.process(3 * events, &input, &output, params);
+					CHECK(output.metadata().status == FrameMetadata::FrameSuccess);
+					CHECK(output.metadata().sequence == 42 && output.metadata().timestamp == 12345678);
+					CHECK(stats->valid && stats->numPixels_ > 0);
+					CHECK(stats->sum_.r() == 180 * stats->numPixels_);
+					CHECK(stats->sum_.g() == 108 * stats->numPixels_);
+					CHECK(stats->sum_.b() == 46 * stats->numPixels_);
+					std::array<uint8_t, 4 * 32 * 32> rgb{};
+					glReadPixels(0, 0, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, rgb.data());
+					CHECK(glGetError() == GL_NO_ERROR);
+					for (int y = 4; y < 28; y++) {
+						for (int x = 4; x < 28; x++) {
+							auto p = &rgb[(y * 32 + x) * 4];
+							if (!lsc)
+								CHECK(std::abs(p[0] - 180) <= 1);
+							CHECK(std::abs(p[1] - 108) <= 1);
+							CHECK(std::abs(p[2] - 46) <= 1 && p[3] == 255);
+						}
+					}
+					if (lsc)
+						CHECK(rgb[(16 * 32 + 6) * 4] - rgb[(16 * 32 + 26) * 4] > 35);
+					gpu.stop();
+				}
+			}
+		}
+		CHECK(inputs == 32 && outputs == 32 && events == 32);
+		munmap(const_cast<SwIspStats *>(stats), sizeof(SwIspStats));
+	}
+};
+
+} /* namespace libcamera */
+
+int main()
+{
+	libcamera::DebayerEGLTest::run();
+	return 0;
+}

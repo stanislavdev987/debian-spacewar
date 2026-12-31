@@ -257,7 +257,7 @@ def render(sensor, tuning, cal):
     lines += ['  - Adjust:', '  - Agc:']
     if 'focus' in cal and CAMERAS[sensor][2]:
         far, near = cal['focus']
-        # The unsigned margins in the Android descriptor are ambiguous.
+        # The unlabelled margins in the Android descriptor are ambiguous.
         # Keep the entire search inside the measured stops.
         dioptres = 1 / tuning['near'] if tuning else (10 if sensor == 'imx766' else 25)
         step = max(1, round((near - far) / (20 if sensor == 'imx766' else 10)))

@@ -91,11 +91,18 @@
  	pauseState_ = controls::AfPauseStateRunning;
 --- a/include/libcamera/internal/software_isp/swstats_cpu.h
 +++ b/include/libcamera/internal/software_isp/swstats_cpu.h
-@@ -88,7 +88,7 @@
- 	 * Run stats once every 4 frames to ensure any previous
- 	 * exposure changes have been applied.
- 	 */
+@@ -82,13 +82,8 @@
+ 						    SwIspStats &stats);
+ 	using processFrameFn = void (SwStatsCpu::*)(MappedFrameBuffer &in);
+ 
+-	/*
+-	 * The combination of pipeline + sensor delays means that
+-	 * exposure changes can take up to 3 frames to get applied,
+-	 * Run stats once every 4 frames to ensure any previous
+-	 * exposure changes have been applied.
+-	 */
 -	static constexpr uint32_t kStatPerNumFrames = 4;
++	/* Allow two intervening frames for exposure, gain and lens travel. */
 +	static constexpr uint32_t kStatPerNumFrames = 3;
  
  	/* Line pairs sampled at most per frame, see setWindow() */

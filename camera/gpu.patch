@@ -1,0 +1,274 @@
+--- a/src/libcamera/software_isp/debayer_egl.h
++++ b/src/libcamera/software_isp/debayer_egl.h
+@@ -46,6 +46,9 @@
+ 	DebayerEGL(std::unique_ptr<SwStatsCpu> stats, const CameraManager &cm, EGLDisplay display);
+ 	~DebayerEGL();
+ 
++	static constexpr unsigned int kProbeSize = 64;
++	static bool probe(const CameraManager &cm, EGLDisplay display, int fd);
++
+ 	int configure(const StreamConfiguration &inputCfg,
+ 		      const std::vector<std::reference_wrapper<const StreamConfiguration>> &outputCfgs,
+ 		      bool ccmEnabled,
+@@ -66,6 +69,7 @@
+ 	SizeRange sizes(PixelFormat inputFormat, const Size &inputSize) override;
+ 
+ private:
++	friend class DebayerEGLTest;
+ 	static int getInputConfig(PixelFormat inputFormat, DebayerInputConfig &config);
+ 	int initBayerShaders(PixelFormat inputFormat, PixelFormat outputFormat);
+ 	int getShaderVariableLocations();
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -64,6 +64,32 @@
+ 		glDeleteProgram(program);
+ 
+ 	egl_.resetEGLContext();
++}
++
++/*
++ * Probe before advertising output sizes. A surfaceless display alone does
++ * not guarantee working shaders or a renderable DMA-BUF, e.g. on llvmpipe.
++ * Use the same heap, format and stride alignment as the real stream.
++ */
++bool DebayerEGL::probe(const CameraManager &cm, EGLDisplay display, int fd)
++{
++	if (fd < 0 || eglGetCurrentContext() != EGL_NO_CONTEXT)
++		return false;
++
++	DebayerEGL test(nullptr, cm, display);
++	if (test.egl_.initEGLContext())
++		return false;
++	test.contextReady_ = true;
++	test.width_ = test.height_ = kProbeSize;
++	test.inputConfig_.stride = kProbeSize * 4;
++	test.lscEnabled_ = true;
++
++	eGLImage out(GL_RGBA, kProbeSize, kProbeSize, kProbeSize * 4, GL_TEXTURE1, 1);
++	if (test.egl_.createOutputDMABufTexture2D(out, fd))
++		return false;
++
++	return !test.initBayerShaders(formats::SRGGB10_CSI2P, formats::XRGB8888) &&
++	       !test.initBayerShaders(formats::SRGGB10, formats::XRGB8888);
+ }
+ 
+ int DebayerEGL::getInputConfig(PixelFormat inputFormat, DebayerInputConfig &config)
+@@ -198,6 +224,7 @@
+ 
+ 	switch (inputFormat) {
+ 	case libcamera::formats::SBGGR8:
++	case libcamera::formats::SBGGR10:
+ 	case libcamera::formats::SBGGR10_CSI2P:
+ 	case libcamera::formats::SBGGR12_CSI2P:
+ 	case libcamera::formats::SBGGR14:
+@@ -205,6 +232,7 @@
+ 		firstRed_y_ = 1.0;
+ 		break;
+ 	case libcamera::formats::SGBRG8:
++	case libcamera::formats::SGBRG10:
+ 	case libcamera::formats::SGBRG10_CSI2P:
+ 	case libcamera::formats::SGBRG12_CSI2P:
+ 	case libcamera::formats::SGBRG14:
+@@ -212,6 +240,7 @@
+ 		firstRed_y_ = 1.0;
+ 		break;
+ 	case libcamera::formats::SGRBG8:
++	case libcamera::formats::SGRBG10:
+ 	case libcamera::formats::SGRBG10_CSI2P:
+ 	case libcamera::formats::SGRBG12_CSI2P:
+ 	case libcamera::formats::SGRBG14:
+@@ -219,6 +248,7 @@
+ 		firstRed_y_ = 0.0;
+ 		break;
+ 	case libcamera::formats::SRGGB8:
++	case libcamera::formats::SRGGB10:
+ 	case libcamera::formats::SRGGB10_CSI2P:
+ 	case libcamera::formats::SRGGB12_CSI2P:
+ 	case libcamera::formats::SRGGB14:
+@@ -239,6 +269,10 @@
+ 		fragmentShaderData = bayer_unpacked_frag;
+ 		vertexShaderData = bayer_unpacked_vert;
+ 		break;
++	case libcamera::formats::SBGGR10:
++	case libcamera::formats::SGBRG10:
++	case libcamera::formats::SGRBG10:
++	case libcamera::formats::SRGGB10:
+ 	case libcamera::formats::SBGGR10_CSI2P:
+ 	case libcamera::formats::SGBRG10_CSI2P:
+ 	case libcamera::formats::SGRBG10_CSI2P:
+@@ -411,8 +445,8 @@
+ 	stats_->setWindow(window_);
+ 	inputCrop_ = window_;
+ 
+-	inputBufferCount_ = inputCfg.bufferCount;
+-	outputBufferCount_ = outputCfg.bufferCount;
++	inputBufferCount_ = std::max(1u, inputCfg.bufferCount);
++	outputBufferCount_ = std::max(1u, outputCfg.bufferCount);
+ 
+ 	return 0;
+ }
+@@ -461,8 +495,8 @@
+ 	GLfloat firstRed[] = { firstRed_x_, firstRed_y_ };
+ 	GLfloat imgSize[] = { (GLfloat)width_,
+ 			      (GLfloat)height_ };
+-	GLfloat Step[] = { static_cast<float>(bytesPerPixel_) / (inputConfig_.stride - 1),
+-			   1.0f / (height_ - 1) };
++	GLfloat Step[] = { static_cast<float>(bytesPerPixel_) / inputConfig_.stride,
++			   1.0f / height_ };
+ 	GLfloat Stride = (GLfloat)width_ / (shaderStridePixels_ / bytesPerPixel_);
+ 	GLfloat scale = outputScale();
+ 	GLfloat trans = -(1.0f - scale);
+@@ -667,7 +701,8 @@
+ 	if (!eglImageOut)
+ 		return -ENOMEM;
+ 
+-	egl_.attachTextureToFBO(*eglImageOut);
++	if (egl_.attachTextureToFBO(*eglImageOut))
++		return -ENODEV;
+ 	setShaderVariableValues(*eglImageIn, params);
+ 
+ 	glViewport(0, 0, width_, height_);
+@@ -717,25 +752,27 @@
+ 			assert(!inDmaSyncer);
+ 			inDmaSyncer.emplace(input->planes()[0].fd, DmaSyncer::SyncType::Read);
+ 			inMapped.emplace(input, MappedFrameBuffer::MapFlag::Read);
++			if (!inMapped->isValid())
++				goto error;
+ 		}
+ 		stats_->processFrame(frame, 0, inMapped.value());
+ 	} else {
+ 		stats_->finishFrame(frame, 0);
+ 	}
++	goto complete;
++
++error:
++	/* Complete all three callbacks even if an import or draw failed. */
++	metadata.status = FrameMetadata::FrameError;
++	metadata.planes()[0].bytesused = 0;
++	stats_->discardFrame(frame);
++
++complete:
+ 	inDmaSyncer.reset();
+-
+ 	egl_.syncOutput();
+ 	bench_.finishFrame();
+-
+ 	outputBufferReady.emit(output);
+ 	inputBufferReady.emit(input);
+-
+-	return;
+-
+-error:
+-	bench_.finishFrame();
+-	metadata.status = FrameMetadata::FrameError;
+-	return;
+ }
+ 
+ int DebayerEGL::start()
+--- a/include/libcamera/internal/software_isp/swstats_cpu.h
++++ b/include/libcamera/internal/software_isp/swstats_cpu.h
+@@ -49,6 +49,11 @@
+ 	bool updating(uint32_t frame);
+ 	void startFrame(uint32_t frame);
+ 	void finishFrame(uint32_t frame, uint32_t bufferId);
++	void discardFrame(uint32_t frame)
++	{
++		sharedStats_->valid = false;
++		statsReady.emit(frame, 0);
++	}
+ 	void processFrame(uint32_t frame, uint32_t bufferId, MappedFrameBuffer &input);
+ 
+ 	void processLine0(uint32_t frame, unsigned int y, const uint8_t *src[], unsigned int statsBufferIndex = 0)
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -121,11 +121,16 @@
+ 
+ 	if (!softISPMode || softISPMode == "gpu") {
+ 		auto display = eGL::probeDisplay();
+-		if (display != EGL_NO_DISPLAY) {
++		constexpr unsigned int side = DebayerEGL::kProbeSize;
++		UniqueFD buffer;
++		if (display != EGL_NO_DISPLAY)
++			buffer = dmaHeap_.alloc("softisp-probe", side * side * 4);
++		if (buffer.isValid() && DebayerEGL::probe(cm, display, buffer.get())) {
++			LOG(SoftwareIsp, Info) << "Using EGL debayer";
+ 			debayer_ = std::make_unique<DebayerEGL>(std::move(stats), cm, display);
+ 		} else {
+ 			LOG(SoftwareIsp, Info)
+-				<< "EGL not available, falling back to CPU debayer";
++				<< "EGL probe failed, falling back to CPU debayer";
+ 		}
+ 	}
+ 
+--- a/src/libcamera/egl.cpp
++++ b/src/libcamera/egl.cpp
+@@ -223,6 +223,10 @@
+ 	// Generate texture with filter semantics
+ 	vtable_.glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
+ 	vtable_.eglDestroyImageKHR(display_, image);
++	if (glGetError() != GL_NO_ERROR) {
++		eglImage.dmabuf_import_failed_ = true;
++		return -ENODEV;
++	}
+ 
+ 	// Nearest filtering
+ 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+@@ -429,7 +433,7 @@
+ 		goto fail;
+ 	}
+ 
+-	if (eglChooseConfig(display_, configAttribs, &config, 1, &numConfigs) != EGL_TRUE) {
++	if (eglChooseConfig(display_, configAttribs, &config, 1, &numConfigs) != EGL_TRUE || !numConfigs) {
+ 		LOG(eGL, Error) << "eglChooseConfig fail";
+ 		goto fail;
+ 	}
+@@ -444,6 +448,10 @@
+ 	vtable_ = vtable;
+ 
+ 	makeCurrent();
++	if (eglGetCurrentContext() != context_) {
++		resetEGLContext();
++		return -ENODEV;
++	}
+ 
+ 	LOG(eGL, Info) << "EGL: GL_RENDERER: " << glGetString(GL_RENDERER);
+ 	LOG(eGL, Info) << "EGL: GL_VERSION: " << glGetString(GL_VERSION);
+--- a/src/libcamera/shaders/bayer_1x_packed.frag
++++ b/src/libcamera/shaders/bayer_1x_packed.frag
+@@ -129,7 +129,7 @@
+ 	 * of the group of the pixels.
+ 	 */
+ 	center_bytes.x = floor(center_bytes.x);
+-	center_bytes *= tex_step;
++	center_bytes = (center_bytes + vec2(0.5)) * tex_step;
+ 
+ 	xcoords = center_bytes.x + vec2(-tex_step.x, tex_step.x);
+ 	ycoords = center_bytes.y + vec2(-tex_step.y, tex_step.y);
+@@ -237,11 +237,8 @@
+ 	rgb = (rgb - blacklevel) / (1.0 - blacklevel);
+ 
+ #if defined(APPLY_LSC)
+-        /* Multiple by 4.0 for UQ<2, 6> -> float conversion:
+-         * texture2D(...) = original_float * 2^6 (quantization) * 1/2^8 (texture byte to float)
+-         * => original_float = texture2D(...) / 2^6 * 2^8 = texture2D(...) * 2^2
+-         */
+-        rgb = rgb * (texture2D(lsc_tex, textureOut).rgb * 4.0);
++	/* Convert normalized texture bytes to UQ<2, 6> gains. */
++	rgb *= texture2D(lsc_tex, textureOut).rgb * (255.0 / 64.0);
+ #endif
+ 
+ 	/* Apply AWB gains, and saturate each channel at sensor range */
+--- a/src/libcamera/shaders/bayer_unpacked.frag
++++ b/src/libcamera/shaders/bayer_unpacked.frag
+@@ -156,8 +156,9 @@
+     rgb = (rgb - blacklevel) / (1.0 - blacklevel);
+ 
+ #if defined(APPLY_LSC)
+-    /* Multiple by 4.0 for UQ<2, 6> -> float conversion */
+-    rgb = rgb * (texture2D(lsc_tex, center.xy).rgb * 4.0);
++    /* LSC covers the active width, excluding any stride padding. */
++    vec2 lsc_coord = vec2(center.x / stride_factor, center.y);
++    rgb *= texture2D(lsc_tex, lsc_coord).rgb * (255.0 / 64.0);
+ #endif
+ 
+     /* Apply AWB gains, and saturate each channel at sensor range */

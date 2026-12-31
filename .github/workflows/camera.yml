@@ -28,7 +28,7 @@ jobs:
               apt-get update
               apt-get install -y --no-install-recommends build-essential patch ca-certificates curl bzip2 \
                 meson ninja-build pkg-config python3-yaml python3-ply python3-jinja2 \
-                patchelf libssl-dev openssl libevent-dev libyaml-dev libudev-dev libjpeg-dev libegl-dev libgles-dev
+                patchelf libssl-dev openssl libevent-dev libyaml-dev libudev-dev libjpeg-dev libegl-dev libgles-dev libegl-mesa0 libgl1-mesa-dri
               python3 -B /src/test-calibration.py
               bash /src/build.sh
               bash /src/package.sh

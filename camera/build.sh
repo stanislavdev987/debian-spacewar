@@ -10,13 +10,21 @@ cd camera-src
 prefix=/usr/lib/spacewar-camera
 python3 -B -c 'import runpy,sys; runpy.run_path(sys.argv[1])["fixture"]("/tmp/fixture")' "$here/test-calibration.py"
 install -m644 "$here/test-isp.cpp" libcamera/test/ipa/libipa/spacewar.cpp
+install -m644 "$here/test-gpu.cpp" libcamera/test/ipa/libipa/spacewar-gpu.cpp
+cat >> libcamera/test/ipa/libipa/meson.build <<'END'
+
+gpu_test = executable('spacewar-gpu', 'spacewar-gpu.cpp',
+                      dependencies : [libcamera_private, libegl, libglesv2],
+                      include_directories : test_includes_internal)
+test('spacewar-gpu', gpu_test, suite : 'ipa', env : ['LIBGL_ALWAYS_SOFTWARE=1'])
+END
 sed -i "/^libipa_test = \[/a\    {'name': 'spacewar', 'sources': ['spacewar.cpp']}," libcamera/test/ipa/libipa/meson.build
 meson setup build libcamera --prefix="$prefix" --libdir=lib --sysconfdir=/etc \
     --buildtype=release --wrap-mode=nodownload -Dauto_features=disabled \
     -Dpipelines=simple -Dipas=softisp -Dsoftisp-gpu=enabled -Dudev=enabled \
     -Dcam=enabled -Dcam-jpeg=enabled -Dtest=true
 ninja -C build -j4
-meson test -C build --no-rebuild --print-errorlogs spacewar af histogram interpolator fixedpoint pwl quantized
+meson test -C build --no-rebuild --print-errorlogs spacewar spacewar-gpu af histogram interpolator fixedpoint pwl quantized
 # The test configuration implicitly includes VIMC. Ship only Simple and SoftISP.
 meson configure build -Dtest=false
 ninja -C build -j4
