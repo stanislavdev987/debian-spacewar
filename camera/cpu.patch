@@ -1,0 +1,335 @@
+--- a/src/libcamera/software_isp/debayer_cpu.h
++++ b/src/libcamera/software_isp/debayer_cpu.h
+@@ -131,6 +131,19 @@
+ 	int setDebayerFunctions(PixelFormat inputFormat,
+ 				PixelFormat outputFormat,
+ 				bool ccmEnabled);
++	/* RAW10 on Spacewar. Each tap stays on a single Bayer sub-lattice. */
++	struct Tap {
++		unsigned int a, b, weight;
++	};
++	void configureScale(const StreamConfiguration &input, const Size &output, bool lsc);
++	void updateShading(const DebayerParams &params);
++	std::vector<Tap> scaleX_, scaleY_;
++	Size rawSize_;
++	BayerFormat rawFormat_;
++	unsigned int rawStride_ = 0;
++	bool applyShading_ = false;
++	std::vector<uint8_t> shading_;
++
+ 	void updateGammaTable(const DebayerParams &params);
+ 	void updateLookupTables(const DebayerParams &params);
+ 
+--- a/src/libcamera/software_isp/debayer_cpu.cpp
++++ b/src/libcamera/software_isp/debayer_cpu.cpp
+@@ -12,6 +12,7 @@
+ #include "debayer_cpu.h"
+ 
+ #include <algorithm>
++#include <cmath>
+ #include <stdlib.h>
+ #include <sys/ioctl.h>
+ #include <utility>
+@@ -49,6 +50,8 @@
+ 	void setupInputMemcpy(const uint8_t *linePointers[]);
+ 	void shiftLinePointers(const uint8_t *linePointers[], const uint8_t *src);
+ 	void memcpyNextLine(const uint8_t *linePointers[]);
++	template<bool packed>
++	void processScaled(uint32_t frame, const uint8_t *src, uint8_t *dst);
+ 	void process2(uint32_t frame, const uint8_t *src, uint8_t *dst);
+ 	void process4(uint32_t frame, const uint8_t *src, uint8_t *dst);
+ 
+@@ -651,30 +654,90 @@
+ 	return invalidFmt();
+ }
+ 
++/*
++ * Keep the largest even, centred sensor rectangle of the requested aspect.
++ * Raw Bayer planes are registered at different pixel centres. Resample each
++ * colour on its own two-pixel grid before the existing 8-bit debayer and
++ * statistics pass. There are no frame-sized RGB intermediates.
++ */
++void DebayerCpu::configureScale(const StreamConfiguration &input, const Size &output, bool lsc)
++{
++	scaleX_.clear();
++	scaleY_.clear();
++	shading_.clear();
++	applyShading_ = false;
++	rawFormat_ = BayerFormat::fromPixelFormat(input.pixelFormat);
++	if (rawFormat_.bitDepth != 10)
++		return;
++
++	rawSize_ = input.size;
++	rawStride_ = input.stride;
++	applyShading_ = lsc;
++	Size crop = rawSize_.boundedToAspectRatio(output).alignedDownTo(2, 2);
++	inputCrop_ = Rectangle(((rawSize_.width - crop.width) / 2) & ~1u,
++			       ((rawSize_.height - crop.height) / 2) & ~1u, crop);
++
++	auto axis = [](unsigned int offset, unsigned int length, unsigned int count) {
++		std::vector<Tap> taps(count);
++		for (unsigned int i = 0; i < count; ++i) {
++			unsigned int phase = i & 1;
++			double p = ((i + 0.5) * length / count - 0.5 - phase) * 0.5;
++			p = std::clamp(p, 0.0, length * 0.5 - 1.0);
++			unsigned int index = p;
++			unsigned int a = offset + phase + 2 * index;
++			unsigned int b = std::min(a + 2, offset + length - 2 + phase);
++			taps[i] = { a, b, static_cast<unsigned int>(std::lround((p - index) * 256)) };
++		}
++		return taps;
++	};
++	scaleX_ = axis(inputCrop_.x, crop.width, output.width);
++	scaleY_ = axis(inputCrop_.y, crop.height, output.height);
++}
++
++/* Expand the small UQ2.6 grid only when it actually changes, even when
++ * a single calibration table is re-issued at a new colour temperature. */
++void DebayerCpu::updateShading(const DebayerParams &params)
++{
++	if (!applyShading_ || (!shading_.empty() && params.lscLut == params_.lscLut))
++		return;
++
++	constexpr unsigned int side = DebayerParams::kLscGridSize;
++	constexpr unsigned int components = DebayerParams::kLscValuesPerCell;
++	shading_.resize(static_cast<size_t>(window_.width) * window_.height);
++	auto coordinate = [](unsigned int index, unsigned int count, unsigned int origin,
++			     unsigned int extent, unsigned int total) {
++		double p = (origin + (index + 0.5) * extent / count) * side / total - 0.5;
++		return std::clamp(p, 0.0, side - 1.0);
++	};
++	for (unsigned int y = 0; y < window_.height; ++y) {
++		double v = coordinate(y, window_.height, inputCrop_.y, inputCrop_.height, rawSize_.height);
++		unsigned int y0 = v, y1 = std::min(y0 + 1, side - 1);
++		for (unsigned int x = 0; x < window_.width; ++x) {
++			double u = coordinate(x, window_.width, inputCrop_.x, inputCrop_.width, rawSize_.width);
++			unsigned int x0 = u, x1 = std::min(x0 + 1, side - 1);
++			/* Map the four orders to BGGR, then choose the RGB table. */
++			unsigned int site = ((y & 1) * 2 + (x & 1)) ^ rawFormat_.order;
++			unsigned int c = site == 0 ? 2 : site == 3 ? 0 : 1;
++			auto at = [&](unsigned int i, unsigned int j) {
++				return params.lscLut[(j * side + i) * components + c];
++			};
++			double top = std::lerp(at(x0, y0), at(x1, y0), u - x0);
++			double bottom = std::lerp(at(x0, y1), at(x1, y1), u - x0);
++			shading_[y * window_.width + x] = std::lround(std::lerp(top, bottom, v - y0));
++		}
++	}
++}
++
+ int DebayerCpu::configure(const StreamConfiguration &inputCfg,
+ 			  const std::vector<std::reference_wrapper<const StreamConfiguration>> &outputCfgs,
+ 			  bool ccmEnabled,
+-			  [[maybe_unused]] bool lscEnabled)
++			  bool lscEnabled)
+ {
+ 	if (getInputConfig(inputCfg.pixelFormat, inputConfig_) != 0) {
+ 		LOG(Debayer, Error)
+ 			<< "Unsupported input format " << inputCfg.pixelFormat;
+ 		return -EINVAL;
+ 	}
+-
+-	if (stats_->configure(inputCfg, threads_.size()) != 0)
+-		return -EINVAL;
+-
+-	const Size &statsPatternSize = stats_->patternSize();
+-	if (inputConfig_.patternSize.width != statsPatternSize.width ||
+-	    inputConfig_.patternSize.height != statsPatternSize.height) {
+-		LOG(Debayer, Error)
+-			<< "mismatching stats and debayer pattern sizes for "
+-			<< inputCfg.pixelFormat.toString();
+-		return -EINVAL;
+-	}
+-
+-	inputConfig_.stride = inputCfg.stride;
+ 
+ 	if (outputCfgs.size() != 1) {
+ 		LOG(Debayer, Error)
+@@ -696,7 +759,35 @@
+ 		return -EINVAL;
+ 	}
+ 
+-	int ret = setDebayerFunctions(inputCfg.pixelFormat,
++	configureScale(inputCfg, outputCfg.size, lscEnabled);
++	StreamConfiguration working = inputCfg;
++	if (!scaleX_.empty()) {
++		const size_t minStride = rawFormat_.packing == BayerFormat::Packing::CSI2
++					 ? ((size_t(rawSize_.width) + 3) / 4) * 5
++					 : size_t(rawSize_.width) * 2;
++		if (rawStride_ < minStride)
++			return -EINVAL;
++		working.pixelFormat = BayerFormat(rawFormat_.order, 8, BayerFormat::Packing::None).toPixelFormat();
++		working.size = outputCfg.size;
++		working.stride = outputCfg.size.width + 4;
++		if (getInputConfig(working.pixelFormat, inputConfig_))
++			return -EINVAL;
++	}
++	if (stats_->configure(working, threads_.size()) != 0)
++		return -EINVAL;
++
++	const Size &statsPatternSize = stats_->patternSize();
++	if (inputConfig_.patternSize.width != statsPatternSize.width ||
++	    inputConfig_.patternSize.height != statsPatternSize.height) {
++		LOG(Debayer, Error)
++			<< "mismatching stats and debayer pattern sizes for "
++			<< working.pixelFormat.toString();
++		return -EINVAL;
++	}
++
++	inputConfig_.stride = working.stride;
++
++	int ret = setDebayerFunctions(working.pixelFormat,
+ 				      outputCfg.pixelFormat,
+ 				      ccmEnabled);
+ 	if (ret != 0)
+@@ -710,7 +801,7 @@
+ 	 * own parameters. Let's enforce recomputing lookup tables by setting the
+ 	 * stored last used gamma to an out-of-range value.
+ 	 */
+-	params_.gamma = 1.0;
++	params_.gamma = -1.0;
+ 
+ 	window_.x = ((inputCfg.size.width - outputCfg.size.width) / 2) &
+ 		    ~(inputConfig_.patternSize.width - 1);
+@@ -718,7 +809,8 @@
+ 		    ~(inputConfig_.patternSize.height - 1);
+ 	window_.width = outputCfg.size.width;
+ 	window_.height = outputCfg.size.height;
+-	inputCrop_ = window_;
++	if (scaleX_.empty())
++		inputCrop_ = window_;
+ 
+ 	/*
+ 	 * Set the stats window to the whole processed window. Its coordinates are
+@@ -760,7 +852,7 @@
+ 	lineBufferLength_ = debayer_->window_.width * inputConfig.bpp / 8 +
+ 			    2 * lineBufferPadding_;
+ 
+-	if (enableInputMemcpy_) {
++	if (enableInputMemcpy_ || !debayer_->scaleX_.empty()) {
+ 		for (unsigned int i = 0; i <= inputConfig.patternSize.height; i++)
+ 			lineBuffers_[i].resize(lineBufferLength_);
+ 	}
+@@ -852,21 +944,85 @@
+ {
+ 	Rectangle &window = debayer_->window_;
+ 
+-	/* Adjust src to top left corner of the window */
+-	src += (window.y + yStart_) * debayer_->inputConfig_.stride +
+-	       window.x * debayer_->inputConfig_.bpp / 8;
+-	/* Adjust dst for yStart_ */
+ 	dst += yStart_ * debayer_->outputConfig_.stride;
+-
+-	if (debayer_->inputConfig_.patternSize.height == 2)
+-		process2(frame, src, dst);
+-	else
+-		process4(frame, src, dst);
++	if (!debayer_->scaleX_.empty()) {
++		if (debayer_->rawFormat_.packing == BayerFormat::Packing::CSI2)
++			processScaled<true>(frame, src, dst);
++		else
++			processScaled<false>(frame, src, dst);
++	} else {
++		src += (window.y + yStart_) * debayer_->inputConfig_.stride +
++		       window.x * debayer_->inputConfig_.bpp / 8;
++		if (debayer_->inputConfig_.patternSize.height == 2)
++			process2(frame, src, dst);
++		else
++			process4(frame, src, dst);
++	}
+ 
+ 	debayer_->workPendingMutex_.lock();
+ 	debayer_->workPending_ &= ~(1 << threadIndex_);
+ 	debayer_->workPendingMutex_.unlock();
+ 	debayer_->workPendingCv_.notify_one();
++}
++
++/* Scale the Bayer data in three rolling, thread-local rows. Keep all ten
++ * bits through interpolation, including the low byte of each CSI-2 group. */
++template<bool packed>
++void DebayerCpuThread::processScaled(uint32_t frame, const uint8_t *src, uint8_t *dst)
++{
++	if (yStart_ >= yEnd_)
++		return;
++
++	const unsigned int width = debayer_->window_.width;
++	const unsigned int height = debayer_->window_.height;
++	/* A063 uses a common black level on all four sites. */
++	const int black = std::lround(debayer_->params_.blackLevel.g() * 255) * 4;
++	auto sample = [](const uint8_t *row, unsigned int x) -> unsigned int {
++		if constexpr (packed) {
++			const uint8_t *group = row + (x / 4) * 5;
++			return (group[x % 4] << 2) | ((group[4] >> (2 * (x % 4))) & 3);
++		} else {
++			return row[x * 2] | ((row[x * 2 + 1] & 3) << 8);
++		}
++	};
++	auto scaleRow = [&](unsigned int y, unsigned int slot) {
++		auto *line = lineBuffers_[slot].data() + 2;
++		const auto &v = debayer_->scaleY_[y];
++		const auto *a = src + v.a * debayer_->rawStride_;
++		const auto *b = src + v.b * debayer_->rawStride_;
++		for (unsigned int x = 0; x < width; ++x) {
++			const auto &u = debayer_->scaleX_[x];
++			unsigned int top = sample(a, u.a) * (256 - u.weight) + sample(a, u.b) * u.weight;
++			unsigned int bottom = sample(b, u.a) * (256 - u.weight) + sample(b, u.b) * u.weight;
++			int value = (top * (256 - v.weight) + bottom * v.weight + 32768) >> 16;
++			if (debayer_->applyShading_) {
++				int gain = debayer_->shading_[y * width + x];
++				value = std::clamp(black + ((value - black) * gain + 32) / 64, 0, 1023);
++			}
++			line[x] = value >> 2;
++		}
++		/* Repeat whole pairs to preserve phase at the edges. */
++		line[-2] = line[0];
++		line[-1] = line[1];
++		line[width] = line[width - 2];
++		line[width + 1] = line[width - 1];
++		return line;
++	};
++
++	const uint8_t *lines[3] = { scaleRow(yStart_ ? yStart_ - 1 : 1, 0),
++				    scaleRow(yStart_, 1), nullptr };
++	for (unsigned int y = yStart_; y < yEnd_; ++y) {
++		lines[2] = scaleRow(y + 1 < height ? y + 1 : y - 1, (y - yStart_ + 2) % 3);
++		if (y & 1) {
++			debayer_->debayer1(dst, lines);
++		} else {
++			debayer_->stats_->processLine0(frame, y, lines, threadIndex_);
++			debayer_->debayer0(dst, lines);
++		}
++		lines[0] = lines[1];
++		lines[1] = lines[2];
++		dst += debayer_->outputConfig_.stride;
++	}
+ }
+ 
+ void DebayerCpuThread::process2(uint32_t frame, const uint8_t *src, uint8_t *dst)
+@@ -1084,6 +1240,7 @@
+ 
+ 	dmaSyncBegin(dmaSyncers, input, output);
+ 
++	updateShading(params);
+ 	updateLookupTables(params);
+ 
+ 	/* Copy metadata from the input buffer */
+@@ -1094,9 +1251,17 @@
+ 
+ 	MappedFrameBuffer in(input, MappedFrameBuffer::MapFlag::Read);
+ 	MappedFrameBuffer out(output, MappedFrameBuffer::MapFlag::Write);
+-	if (!in.isValid() || !out.isValid()) {
+-		LOG(Debayer, Error) << "mmap-ing buffer(s) failed";
++	if (!in.isValid() || !out.isValid() ||
++	    (!scaleX_.empty() && in.planes()[0].size() < static_cast<size_t>(rawStride_) * rawSize_.height) ||
++	    out.planes()[0].size() < outputConfig_.frameSize) {
++		LOG(Debayer, Error) << "Invalid or undersized image buffers";
+ 		metadata.status = FrameMetadata::FrameError;
++		metadata.planes()[0].bytesused = 0;
++		dmaSyncers.clear();
++		bench_.finishFrame();
++		stats_->discardFrame(frame);
++		outputBufferReady.emit(output);
++		inputBufferReady.emit(input);
+ 		return;
+ 	}
+ 
