@@ -1,8 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * Run the actual SoftISP shaders on Mesa. A regular memfd exercises the
- * input upload path. For successful renders use an ordinary FBO in place
- * of the DMA-BUF that is not available on CI machines.
+ * Exercise the actual SoftISP shaders and EGL import on trixie llvmpipe.
+ * Its software renderer accepts mmap-able memfds without a camera or GPU.
+ * A deliberately incomplete framebuffer simulates a failed render target.
  */
 #include <array>
 #include <cmath>
@@ -35,7 +35,8 @@ public:
 		constexpr unsigned int bytes = 256 * 64;
 		CHECK(src.isValid() && ftruncate(src.get(), bytes) == 0);
 		CHECK(dst.isValid() && ftruncate(dst.get(), bytes) == 0);
-		CHECK(!DebayerEGL::probe(cm, display, dst.get()));
+		CHECK(!DebayerEGL::probe(cm, display, -1));
+		CHECK(DebayerEGL::probe(cm, display, dst.get()));
 		FrameBuffer input(std::array{ FrameBuffer::Plane{ src, 0, bytes } });
 		FrameBuffer output(std::array{ FrameBuffer::Plane{ dst, 0, bytes } });
 		auto &meta = input._d()->metadata();
@@ -87,13 +88,13 @@ public:
 					DebayerParams params;
 					for (unsigned int cell = 0; cell < 17 * 17; ++cell)
 						params.lscLut[cell * 4] = 64 - (cell % 17) * 2;
-					/* A memfd cannot be imported as a render target. */
+					/* A cached texture with no storage cannot be attached. */
+					gpu.eglImageOutCache_.emplace_back(dst,
+						std::make_unique<eGLImage>(GL_RGBA, 32, 32, 256, GL_TEXTURE1, 1));
 					gpu.process(3 * events, &input, &output, params);
 					CHECK(!stats->valid && output.metadata().status == FrameMetadata::FrameError);
 					CHECK(output.metadata().planes()[0].bytesused == 0);
-					auto image = std::make_unique<eGLImage>(GL_RGBA, 32, 32, 256, GL_TEXTURE1, 1);
-					gpu.egl_.createOutputTexture2D(*image);
-					gpu.eglImageOutCache_.emplace_back(dst, std::move(image));
+					gpu.eglImageOutCache_.clear();
 					gpu.process(3 * events, &input, &output, params);
 					CHECK(output.metadata().status == FrameMetadata::FrameSuccess);
 					CHECK(output.metadata().sequence == 42 && output.metadata().timestamp == 12345678);
