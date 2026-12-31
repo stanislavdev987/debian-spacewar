@@ -1,0 +1,329 @@
+#!/usr/bin/python3 -I
+# SPDX-License-Identifier: GPL-2.0-only
+"""Local CamX tuning import and per-module SoftISP calibration for A063."""
+import argparse
+import hashlib
+import io
+import json
+import math
+import os
+from pathlib import Path
+import statistics
+import struct
+import sys
+import tarfile
+import tempfile
+
+# This layout was verified for the selected A063 Chromatix 3.0.1 archive only.
+ARCHIVE = 'b02dabca8f9d800965a52931e2eb04952c4ecb49ae82190a160a76c43c85bc73'
+# Sensor address, EEPROM, lens, maximum V4L2 focus code, module suffix.
+CAMERAS = {
+    'imx766': (0x10, 0x50, 'ak7377', 4095, 'wide'),
+    's5kjn1': (0x2d, 0x51, 'dw9800w', 1023, 'uw'),
+    'imx471': (0x1a, 0x52, None, 0, 'front'),
+}
+STATE = Path('/var/lib/spacewar-camera/tuning.json')
+RUNTIME = Path('/run/spacewar-camera/ipa/softisp')
+I2C = Path('/sys/bus/i2c/devices')
+
+
+def require(ok, message):
+    if not ok:
+        raise ValueError(message)
+
+
+def symbols(blob, ident, wanted):
+    """Keep only the named records. Offsets are relative to the data section."""
+    require(blob.startswith(b'QTI Chromatix Header\0') and
+            struct.unpack_from('<3I', blob, 28) == (len(blob), 3, 1) and
+            blob[88:152].split(b'\0')[0] == ident.encode(), 'Неверный контейнер ' + ident)
+    key, pos, size, data_key, base, length, end_key, end, tail = struct.unpack_from('<9I', blob, 168)
+    require((key, data_key, end_key) == (0, 1, 2) and pos == 204 and
+            size % 56 == 0 and pos + size == base and base + length == end and
+            end + tail == len(blob), 'Повреждена таблица символов')
+    result = {key: [] for key in wanted}
+    for _, name, _, offset, count in struct.iter_unpack('<I40sIII', blob[pos:base]):
+        key = name.split(b'\0')[0].decode('ascii')
+        if key in result and count:
+            require(offset + count <= length, 'Выход за границу ' + key)
+            result[key].append(blob[base + offset:base + offset + count])
+    for key in wanted:
+        require(result[key], 'Нет поля ' + key)
+    return result
+
+
+def estimate_cct(red, blue):
+    # Same RGB -> XYZ and McCamy approximation as libipa/colours.cpp.
+    x = -0.14282 * red + 1.54924 - 0.95641 * blue
+    y = -0.32466 * red + 1.57837 - 0.73191 * blue
+    z = -0.68202 * red + 0.77073 + 0.56332 * blue
+    n = (x - 0.3320 * (x + y + z)) / (0.1858 * (x + y + z) - y)
+    return 449 * n**3 + 3525 * n**2 + 6823.3 * n + 5520.33
+
+
+def colour_data(tuned, sensor):
+    # Qtech D65, D50, indoor, A and sunset samples. Other points are not
+    # labelled consistently across modules. Use the first reference set.
+    refs = struct.unpack_from('<20f', tuned['refPtV1'][0], 24)
+    lights = [(2300, 8), (2856, 7), (4000, 5), (5000, 3), (6500, 2)]
+    gains, scale = [], []
+    for ct, idx in lights:
+        r, b = refs[idx * 2:idx * 2 + 2]
+        require(0.1 < r < 3 and 0.1 < b < 3, 'Некорректная опорная точка AWB')
+        gains.append([ct, 1 / r, 1 / b])
+        scale.append((ct, estimate_cct(r, b)))
+    # Normal indoor CC13 bank. Front bank zero is for outdoor lighting.
+    tables = [t for t in tuned['mod_cc13_cct_data'] if len(t) in (224, 280)]
+    table = tables[1 if sensor == 'imx471' else 0]
+    matrices = []
+    for low, high, *coeff in struct.iter_unpack('<14f', table):
+        ct = 2450 if low < 100 else 6500 if high > 9000 else (low + high) / 2
+        for (x0, y0), (x1, y1) in zip(scale, scale[1:]):
+            if x0 <= ct <= x1:
+                temp = round(y0 + (y1 - y0) * (ct - x0) / (x1 - x0))
+                break
+        else:
+            raise ValueError('Неизвестный диапазон CC13')
+        require(all(math.isfinite(x) and abs(x) < 8 for x in coeff[:9]), 'Неверная матрица')
+        matrices.append([temp, coeff[:9]])
+    require(len({ct for ct, _ in matrices}) == len(matrices), 'Повтор температуры CC13')
+    return gains, sorted(matrices)
+
+
+def profile(sensor, family, blobs):
+    addr, rom, motor, _, suffix = CAMERAS[sensor]
+    module = f'abra_{family}_{sensor}_{suffix}'
+    fields = ['sensorName', 'sensorDriverData', 'EEPROMDriverData', 'moduleConfiguration',
+              'linecount', 'gain']
+    if motor:
+        fields.append('actuatorName')
+    info = symbols(blobs['sensormodule'], 'com.qti.sensormodule.' + module, fields)
+    tuned = symbols(blobs['tuned'], 'com.qti.tuned.' + module, ['refPtV1', 'mod_cc13_cct_data'])
+    driver = info['sensorDriverData'][0]
+    require(module.encode() + b'\0' in info['sensorName'] and
+            struct.unpack_from('<I', driver, 28)[0] == addr * 2 and
+            struct.unpack_from('<H', info['EEPROMDriverData'][0], 20)[0] == rom * 2,
+            sensor + ': не совпадают адреса модуля')
+    if motor:
+        require(f'abra_{family}_{motor}_actuator\0'.encode() in info['actuatorName'],
+                sensor + ': другой мотор')
+    white, *black = struct.unpack_from('<5I', driver, 408)
+    require(white == 1023 and len(set(black)) == 1 and 0 < black[0] < 128, 'Уровни RAW10')
+    delay = [struct.unpack('<I', info[key][0])[0] for key in ('linecount', 'gain')]
+    require(delay == [2, 2], sensor + ': задержки не соответствуют сборке')
+    focal, aperture, close, _, hfov, vfov = struct.unpack_from('<6d', info['moduleConfiguration'][0], 128)
+    gains, ccms = colour_data(tuned, sensor)
+    return dict(module=module, black=black[0] << 6, gains=gains, ccms=ccms,
+                near=close, focal=focal, aperture=aperture, hfov=hfov, vfov=vfov, delay=delay)
+
+
+def read_archive(path, front):
+    with path.open('rb') as src:
+        data = src.read(21_000_000)
+    require(hashlib.sha256(data).hexdigest() == ARCHIVE, 'Неизвестный или повреждённый архив A063')
+    targets = {}
+    blobs = {name: {} for name in CAMERAS}
+    families = {name: front if name == 'imx471' else 'qtech' for name in CAMERAS}
+    for sensor, family in families.items():
+        folder = 'alternatives' if family == 'truly' else sensor
+        module = f'abra_{family}_{sensor}_{CAMERAS[sensor][-1]}'
+        for kind in ('sensormodule', 'tuned'):
+            name = f'./camera_extract/{folder}/lib64/camera/com.qti.{kind}.{module}.bin'
+            targets[name] = sensor, kind
+    with tarfile.open(fileobj=io.BytesIO(data), mode='r|gz') as archive:
+        for member in archive:
+            if member.name not in targets:
+                continue
+            sensor, kind = targets.pop(member.name)
+            require(member.isfile() and member.size <= 17_000_000, 'Неверный тип файла')
+            blobs[sensor][kind] = archive.extractfile(member).read()
+    require(not targets, 'Неполный комплект камер')
+    return {s: profile(s, families[s], blobs[s]) for s in CAMERAS}
+
+
+def block(data, pos, size):
+    end = pos + size
+    if len(data) < end + 2 or data[end] != 1:
+        return None
+    body = data[pos:end]
+    return body if sum(body) % 255 == data[end + 1] else None
+
+
+def shading(raw):
+    # Four 10-bit samples per site. The original 255-byte chunks include
+    # a pad byte in the checksum, but not in the packed samples.
+    if any(raw[i] != 0xff for i in range(255, len(raw), 256)):
+        return None
+    packed = b''.join(raw[i:i + 255] for i in range(0, len(raw), 256))[:17 * 13 * 5]
+    if len(packed) != 17 * 13 * 5:
+        return None
+    grid = []
+    for *lo, hi in struct.iter_unpack('5B', packed):
+        r, gr, gb, b = [v + ((hi >> (6 - 2 * c)) & 3) * 256 for c, v in enumerate(lo)]
+        if min(r, gr, gb, b) == 0:
+            return None
+        grid.append((r, (gr + gb) / 2, b))
+    # Normalise each plane at its optical centre. libipa's table path
+    # expects already quantised UQ2.6 register values, not float multipliers.
+    planes = {}
+    for c, key in enumerate('rgb'):
+        centre = grid[6 * 17 + 8][c]
+        if not all(0.5 <= row[c] / centre <= 10 for row in grid):
+            return None
+        out = []
+        for y in range(17):
+            top, fraction = divmod(y * 12, 16)
+            for x in range(17):
+                a = grid[top * 17 + x][c]
+                b = grid[min(top + 1, 12) * 17 + x][c]
+                out.append(min(255, round(4 * ((16 - fraction) * a + fraction * b) / centre)))
+        planes[key] = out
+    return planes
+
+
+def calibration(sensor, data):
+    result = {}
+    limit = CAMERAS[sensor][3]
+    focus = block(data, 0x92, 6)
+    if limit and focus:
+        near, far, middle = struct.unpack('<3H', focus)
+        if 0 < far < middle < near <= limit:
+            result['focus'] = far, near
+    # No reliable illuminant labels for these three blocks. Use only a
+    # consistent per-unit offset, never guess their colour temperatures.
+    ratios = []
+    for offset in (0x20, 0x32, 0x44):
+        wb = block(data, offset, 16)
+        if wb:
+            r, g1, g2, b, ref_r, a1, a2, ref_b = struct.unpack('<8H', wb)
+            if min(r, g1, g2, b, ref_r, a1, a2, ref_b) > 0:
+                factor = (g1 + g2) / (a1 + a2)
+                values = ref_r / r * factor, ref_b / b * factor
+                if all(0.75 <= x <= 1.33 for x in values):
+                    ratios.append(values)
+    if ratios:
+        result['awb'] = [statistics.median(v) for v in zip(*ratios)]
+    raw = block(data, 0xd0, 0x526 - 0xd0)
+    if raw and (grid := shading(raw)):
+        result['lsc'] = grid
+    return result
+
+
+def read_device(sensor, devices=I2C):
+    addr, rom, motor, _, _ = CAMERAS[sensor]
+    matches = []
+    for path in devices.glob(f'*-{rom:04x}'):
+        bus = path.name.split('-')[0]
+        if not bus.isdigit():
+            continue
+        peer = devices / f'{bus}-{addr:04x}'
+        try:
+            if (peer / 'name').read_text().strip() == sensor:
+                matches.append(path / 'eeprom')
+        except OSError:
+            continue
+    if len(matches) != 1:
+        print(f'{sensor}: нет однозначной пары датчик/EEPROM, базовый профиль', file=sys.stderr)
+        return {}
+    try:
+        with matches[0].open('rb') as src:
+            cal = calibration(sensor, src.read(0x528))
+    except OSError as error:
+        print(f'{sensor}: EEPROM недоступна ({error.strerror})', file=sys.stderr)
+        return {}
+    expected = ['awb', 'lsc'] + (['focus'] if motor else [])
+    for name in expected:
+        if name not in cal:
+            print(f'{sensor}: блок {name} не прошёл проверку, пропускаю', file=sys.stderr)
+    return cal
+
+
+def render(sensor, tuning, cal):
+    lines = ['%YAML 1.1', '---', 'version: 1', 'algorithms:', '  - BlackLevel:',
+             f'      blackLevel: {tuning["black"] if tuning else 4096}', '  - Awb:']
+    if tuning:
+        lines.append('      colourGains:')
+        red, blue = cal.get('awb', (1, 1))
+        for ct, r, b in tuning['gains']:
+            lines += [f'        - ct: {ct}', f'          gains: [ {r*red:.4f}, {b*blue:.4f} ]']
+        lines += ['  - Ccm:', '      ccms:']
+        for ct, matrix in tuning['ccms']:
+            values = ', '.join(f'{v:.4f}' for v in matrix)
+            lines += [f'        - ct: {ct}', f'          ccm: [ {values} ]']
+    if 'lsc' in cal:
+        lines += ['  - Lsc:', '      sets:', '        - ct: 5000']
+        for colour in 'rgb':
+            lines.append(f'          {colour}: ' + json.dumps(cal['lsc'][colour]))
+    lines += ['  - Adjust:', '  - Agc:']
+    if 'focus' in cal and CAMERAS[sensor][2]:
+        far, near = cal['focus']
+        # The unsigned margins in the Android descriptor are ambiguous.
+        # Keep the entire search inside the measured stops.
+        dioptres = 1 / tuning['near'] if tuning else (10 if sensor == 'imx766' else 25)
+        step = max(1, round((near - far) / (20 if sensor == 'imx766' else 10)))
+        lines += ['  - Af:', f'      coarse-step: {step}', f'      fine-step: {max(1, round(step/5))}',
+                  '      skip-frames: 2', '      scan-drop: 0.3',
+                  f'      map: [ 0.0, {far}, {dioptres:.2f}, {near} ]']
+    return '\n'.join(lines + ['...', ''])
+
+
+def write_atomic(path, text, mode):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.NamedTemporaryFile(dir=path.parent, mode='w', delete=False) as f:
+        tmp = Path(f.name)
+        try:
+            f.write(text)
+            f.flush()
+            os.fchmod(f.fileno(), mode)
+            os.replace(tmp, path)
+        finally:
+            tmp.unlink(missing_ok=True)
+
+
+def generate(profiles, output, devices=None):
+    for sensor in CAMERAS:
+        cal = read_device(sensor, devices) if devices is not None else {}
+        tuning = profiles.get(sensor)
+        text = render(sensor, tuning, cal)
+        write_atomic(output / (sensor + '.yaml'), text, 0o644)
+        label = tuning['module'] if tuning else 'neutral'
+        print(f'{sensor}: {label}, EEPROM {", ".join(sorted(cal)) or "—"}')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest='command', required=True)
+    for name in ('export', 'import'):
+        cmd = sub.add_parser(name, help='Профили в новый каталог' if name == 'export'
+                             else 'Сохранить настройки на A063 и перечитать EEPROM')
+        cmd.add_argument('archive', type=Path)
+        cmd.add_argument('--front', choices=['qtech', 'truly'], default='qtech')
+        if name == 'export':
+            cmd.add_argument('output', type=Path)
+    sub.add_parser('refresh', help='Обновить профили из EEPROM на A063')
+    sub.add_parser('reset', help='Удалить импорт и оставить только данные EEPROM')
+    args = parser.parse_args()
+    if args.command == 'export':
+        profiles = read_archive(args.archive, args.front)
+        args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
+        generate(profiles, args.output / 'softisp')
+        return
+    require(os.geteuid() == 0, 'Команда требует root')
+    require(b'nothing,spacewar' in Path('/sys/firmware/devicetree/base/compatible').read_bytes().split(b'\0'),
+            'Требуется Nothing Phone (1) A063')
+    if args.command == 'import':
+        profiles = read_archive(args.archive, args.front)
+        write_atomic(STATE, json.dumps(profiles, allow_nan=False), 0o600)
+    elif args.command == 'reset':
+        STATE.unlink(missing_ok=True)
+        profiles = {}
+    else:
+        profiles = json.loads(STATE.read_text()) if STATE.exists() else {}
+    generate(profiles, RUNTIME, I2C)
+
+
+if __name__ == '__main__':
+    try:
+        main()
+    except (OSError, ValueError, tarfile.TarError, struct.error) as error:
+        sys.exit(f'spacewar-camera: {error}')

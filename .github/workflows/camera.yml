@@ -19,15 +19,32 @@ jobs:
           persist-credentials: false
       - name: libcamera, software ISP, PipeWire SPA
         run: |
-          docker run --rm --env GITHUB_ACTIONS=true --mount "type=bind,src=$PWD/camera,dst=/src,readonly" \
+          mkdir out
+          docker run --rm --env GITHUB_ACTIONS=true --env GITHUB_RUN_ID --env GITHUB_RUN_ATTEMPT \
+            --mount "type=bind,src=$PWD/out,dst=/out" --mount "type=bind,src=$PWD/LICENSE,dst=/project-LICENSE,readonly" \
+            --mount "type=bind,src=$PWD/camera,dst=/src,readonly" \
             debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
             bash -euc '
               apt-get update
               apt-get install -y --no-install-recommends build-essential patch ca-certificates curl bzip2 \
                 meson ninja-build pkg-config python3-yaml python3-ply python3-jinja2 \
-                libssl-dev openssl libevent-dev libyaml-dev libudev-dev libjpeg-dev libegl-dev libgles-dev
+                patchelf libssl-dev openssl libevent-dev libyaml-dev libudev-dev libjpeg-dev libegl-dev libgles-dev
+              python3 -B /src/test-calibration.py
               bash /src/build.sh
+              bash /src/package.sh
             '
+      - name: Clean install, upgrade, ABI and rollback
+        run: |
+          docker run --rm --env GITHUB_ACTIONS=true --mount "type=bind,src=$PWD/out,dst=/out,readonly" \
+            --mount "type=bind,src=$PWD/camera,dst=/src,readonly" \
+            debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
+            bash /src/test-package.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        with:
+          name: spacewar-camera-arm64
+          path: out/
+          if-no-files-found: error
+          retention-days: 14
   drivers:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25

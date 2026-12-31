@@ -22,7 +22,7 @@ tar -C pipewire --strip-components=1 -xf pipewire.tar.bz2
       "https://raw.githubusercontent.com/patrickjquinn/Marathon-Shell/$marathon/packaging/packages/libcamera/%" -o '%'
     sha256sum --quiet -c "$here/marathon.sha256"
 )
-for p in marathon/*.patch "$here/sensors.patch"; do
+for p in marathon/*.patch "$here/sensors.patch" "$here/config.patch"; do
     patch --batch --forward --fuzz=0 -p1 -d libcamera < "$p"
 done
 patch --batch --forward --fuzz=0 -p1 -d pipewire < "$here/pipewire.patch"

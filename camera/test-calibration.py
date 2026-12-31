@@ -1,0 +1,123 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: GPL-2.0-only
+"""Artificial EEPROMs only. Run with the standard library on any host."""
+import contextlib
+import io
+from pathlib import Path
+import runpy
+import struct
+import tempfile
+import unittest
+
+cam = runpy.run_path(Path(__file__).with_name('spacewar-camera'))
+
+
+def put(data, offset, raw):
+    data[offset:offset + len(raw) + 2] = raw + bytes([1, sum(raw) % 255])
+
+
+def eeprom():
+    data = bytearray(0x528)
+    put(data, 0x92, struct.pack('<3H', 820, 120, 330))
+    put(data, 0x20, struct.pack('<8H', 100, 160, 160, 120, 110, 160, 160, 108))
+    packed = bytearray()
+    for y in range(13):
+        for x in range(17):
+            v = 64 + 12 * abs(y - 6)
+            values = [v + 32 * abs(x - 8), v, v, v + 4 * abs(x - 8)]
+            packed.extend([c & 255 for c in values])
+            packed.append(sum((c >> 8) << (6 - 2 * i) for i, c in enumerate(values)))
+    raw = b''.join(packed[i:i + 255] + b'\xff' for i in range(0, len(packed), 255))
+    put(data, 0xd0, raw.ljust(0x526 - 0xd0, b'\0'))
+    return data
+
+
+class TestCal(unittest.TestCase):
+    def test_blocks(self):
+        data = eeprom()
+        cal = cam['calibration']('imx766', data)
+        self.assertEqual(cal['focus'], (120, 820))
+        self.assertEqual(cal['awb'], [1.1, 0.9])
+        self.assertNotIn('focus', cam['calibration']('imx471', data))
+        self.assertEqual(set(cal['lsc']), set('rgb'))
+        for plane in cal['lsc'].values():
+            self.assertEqual(len(plane), 289)
+            self.assertEqual(plane[144], 64)
+        self.assertEqual(cal['lsc']['r'][0], 255)
+        self.assertEqual(cal['lsc']['b'][0], 168)
+        self.assertEqual(cal['lsc']['g'][17], 127)
+        self.assertEqual(cal['lsc']['g'][-1], 136)
+
+    def test_bad_blocks_are_independent(self):
+        for offset, key in [(0x20, 'awb'), (0x98, 'focus'), (0x527, 'lsc')]:
+            data = eeprom()
+            data[offset] ^= 1
+            self.assertEqual(set(cam['calibration']('s5kjn1', data)), {'focus', 'awb', 'lsc'} - {key})
+        valid = eeprom()
+        for n in range(0x528):
+            cal = cam['calibration']('imx766', valid[:n])
+            self.assertNotIn('lsc', cal)
+
+    def test_sanity(self):
+        data = eeprom()
+        put(data, 0x20, bytes(16))
+        put(data, 0x92, struct.pack('<3H', 1500, 100, 500))
+        put(data, 0xd0, bytes(0x456))
+        self.assertEqual(cam['calibration']('s5kjn1', data), {})
+        self.assertEqual(set(cam['calibration']('imx766', data)), {'focus'})
+        put(data, 0x92, struct.pack('<3H', 1500, 500, 300))
+        self.assertEqual(cam['calibration']('imx766', data), {})
+
+    def test_pairing(self):
+        with tempfile.TemporaryDirectory() as tmp, contextlib.redirect_stderr(io.StringIO()):
+            tree = Path(tmp)
+            for bus in ('41', '12'):
+                d = tree / (bus + '-0051')
+                d.mkdir()
+                (d / 'eeprom').write_bytes(eeprom())
+                p = tree / (bus + '-002d')
+                p.mkdir()
+                (p / 'name').write_text('imx766')
+            self.assertEqual(cam['read_device']('s5kjn1', tree), {})
+            (tree / '41-002d/name').write_text('s5kjn1\n')
+            self.assertIn('focus', cam['read_device']('s5kjn1', tree))
+            (tree / '12-002d/name').write_text('s5kjn1')
+            self.assertEqual(cam['read_device']('s5kjn1', tree), {})
+
+    def test_render(self):
+        cal = cam['calibration']('s5kjn1', eeprom())
+        output = cam['render']('s5kjn1', None, cal)
+        self.assertIn('map: [ 0.0, 120, 25.00, 820 ]', output)
+        self.assertNotIn('Af:', cam['render']('imx471', None, cal))
+        self.assertNotIn('Af:', cam['render']('imx766', None, {}))
+        self.assertIn('blackLevel: 4096', output)
+        self.assertIn('Lsc:', output)
+        profile = {'black': 4096, 'gains': [[5000, 2, 1.5]], 'ccms': [[5000, [1,0,0,0,1,0,0,0,1]]], 'near': .1}
+        output = cam['render']('imx766', profile, cal)
+        self.assertIn('gains: [ 2.2000, 1.3500 ]', output)
+        self.assertIn('10.00, 820', output)
+        self.assertNotIn('serial', output)
+
+    def test_wrong_archive(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp) / 'fake.tar.gz'
+            src.write_bytes(b'unknown')
+            with self.assertRaises(ValueError):
+                cam['read_archive'](src, 'qtech')
+
+    def test_chromatix(self):
+        buf = bytearray(268)
+        buf[:21] = b'QTI Chromatix Header\0'
+        struct.pack_into('<III', buf, 28, len(buf), 3, 1)
+        buf[88:91] = b'tst'
+        struct.pack_into('<9I', buf, 168, 0, 204, 56, 1, 260, 8, 2, 268, 0)
+        struct.pack_into('<I40sIII', buf, 204, 1, b'gain', 0, 0, 4)
+        buf[260] = 2
+        self.assertEqual(cam['symbols'](buf, 'tst', ['gain'])['gain'], [b'\x02\0\0\0'])
+        buf[256] = 9
+        with self.assertRaises(ValueError):
+            cam['symbols'](buf, 'tst', ['gain'])
+
+
+if __name__ == '__main__':
+    unittest.main()

@@ -1,0 +1,11 @@
+--- a/src/ipa/meson.build
++++ b/src/ipa/meson.build
+@@ -10,7 +10,7 @@
+ 
+ config_h.set('IPA_CONFIG_DIR',
+              '"' + get_option('prefix') / ipa_sysconf_dir +
+-             ':' + get_option('prefix') / ipa_data_dir + '"')
++             ':/run/spacewar-camera/ipa:' + get_option('prefix') / ipa_data_dir + '"')
+ 
+ config_h.set('IPA_MODULE_DIR',
+              '"' + get_option('prefix') / ipa_install_dir + '"')

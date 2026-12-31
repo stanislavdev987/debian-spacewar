@@ -1,0 +1,19 @@
+[Unit]
+Description=Read local Spacewar camera calibration
+ConditionPathExists=/sys/firmware/devicetree/base/compatible
+After=systemd-modules-load.service
+Before=systemd-user-sessions.service
+
+[Service]
+Type=oneshot
+ExecStart=/usr/bin/spacewar-camera refresh
+RuntimeDirectory=spacewar-camera
+RemainAfterExit=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateDevices=yes
+PrivateTmp=yes
+NoNewPrivileges=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+RestrictAddressFamilies=AF_UNIX
