@@ -128,7 +128,12 @@ static void test(decltype(&ipaCreate) create, const Sensor &s, int peak)
 	});
 	std::vector<double> tail;
 	int settled = -1;
-	for (unsigned int frame = 0; frame < 420; ++frame) {
+	/* A continuous session also has to refocus and survive a flat scene. */
+	const std::vector<int> scenes = peak == 470 ? std::vector<int>{ 470, 135, 805, 0, 470 }
+						 : std::vector<int>{ peak };
+	int heldPosition = position;
+	for (unsigned int frame = 0; frame < scenes.size() * 420; ++frame) {
+		const int target = scenes[frame / 420];
 		auto applied = settings[frame % 2];
 		ControlList v4l2(sensor);
 		v4l2.set(exp.id(), applied.lines);
@@ -153,22 +158,25 @@ static void test(decltype(&ipaCreate) create, const Sensor &s, int peak)
 				     : RGB<uint64_t>{ { 96000, 96000, 96000 } };
 		st.yHistogram.fill(0);
 		st.yHistogram[std::clamp(4 + int(ev / 20), 4, 63)] = 1000;
-		double d = (position - peak) / 85.0;
-		double score = (peak == 0 ? 1.0 : 1.0 / (1 + d * d)) * (1 + 0.005 * std::sin(frame));
+		double d = (position - target) / 85.0;
+		double score = (target == 0 ? 0.02 : 1.0 / (1 + d * d)) * (1 + 0.005 * std::sin(frame));
 		st.focus.fill({ uint64_t(100000 * score), 10000, 100 });
 		ipa->processStats(frame, 0, v4l2);
 		CHECK(events == frame + 1);
-		if (frame == 270)
+		if (frame % 420 == 270)
 			settled = moves;
+		if (frame % 420 == 419) {
+			CHECK(moves == settled);
+			if (target > 0) {
+				CHECK(std::abs(position - target) <= 16);
+				CHECK(last < position);
+				heldPosition = position;
+			} else if (!target) {
+				CHECK(position == heldPosition);
+			}
+		}
 	}
 	ipa->stop();
-	CHECK(moves == settled);
-	if (peak > 0) {
-		CHECK(std::abs(position - peak) <= 16);
-		CHECK(last < position);
-	} else if (peak == 0) {
-		CHECK(position == 120);
-	}
 	const auto [low, high] = std::minmax_element(tail.begin(), tail.end());
 	std::cout << "EV " << *low << ".." << *high << ", focus " << position << std::endl;
 	CHECK(*low > 300 && *high < 800 && *high < *low * 1.08);
