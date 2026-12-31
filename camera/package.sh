@@ -27,6 +27,7 @@ libcamera/src/ipa/ipa-sign.sh "$key" "$ipa" "$ipa.sign"
 openssl pkey -in "$key" -pubout -out pub.pem
 openssl dgst -sha256 -verify pub.pem -signature "$ipa.sign" "$ipa"
 install -m755 "$here/spacewar-camera" "$root/usr/bin/"
+install -m755 "$here/system/postrm" "$root/DEBIAN/postrm"
 ln -s ../lib/spacewar-camera/bin/cam "$root/usr/bin/spacewar-cam"
 for name in wireplumber pipewire; do
     install -Dm644 "$here/system/60-spacewar-camera.conf" \
@@ -57,7 +58,7 @@ Version: $version
 Architecture: arm64
 Maintainer: Spacewar Debian builders <root@localhost>
 Depends: libc6 (>= 2.38), libstdc++6 (>= 14), libgcc-s1, libegl1, libgles2, libssl3t64, libudev1, libyaml-0-2, libjpeg62-turbo, libevent-2.1-7t64, libevent-pthreads-2.1-7t64, python3, pipewire, wireplumber, libspa-0.2-modules (>= 1.4), libspa-0.2-modules (<< 1.5)
-Recommends: snapshot
+Recommends: snapshot, libegl-mesa0, libgl1-mesa-dri
 Description: Isolated Spacewar camera stack for Nothing Phone (1)
  Private libcamera Simple pipeline, SoftISP, PipeWire SPA plugin and local
  A063 calibration reader. No vendor files or per-device data are included.

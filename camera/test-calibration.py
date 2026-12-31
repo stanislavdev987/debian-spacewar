@@ -84,6 +84,50 @@ class TestCal(unittest.TestCase):
             (tree / '12-002d/name').write_text('s5kjn1')
             self.assertEqual(cam['read_device']('s5kjn1', tree), {})
 
+    def test_read_only_needed_ranges(self):
+        class Eeprom(io.BytesIO):
+            def read(self, n=-1):
+                reads.append((self.tell(), n))
+                if self.tell() == 0x92:
+                    raise OSError('unreadable focus data')
+                return super().read(n)
+        reads = []
+        with contextlib.redirect_stderr(io.StringIO()):
+            data = cam['read_blocks'](Eeprom(eeprom()), 'imx766')
+        self.assertEqual(reads, [(0x20, 54), (0x92, 8), (0xd0, 0x458)])
+        self.assertEqual(set(cam['calibration']('imx766', data)), {'awb', 'lsc'})
+        reads.clear()
+        cam['read_blocks'](Eeprom(eeprom()), 'imx471')
+        self.assertEqual(reads, [(0x20, 54), (0xd0, 0x458)])
+
+    def test_partial_reads(self):
+        class Partial(io.BytesIO):
+            def read(self, n=-1):
+                return super().read(min(n, 32))
+        expected = cam['calibration']('s5kjn1', eeprom())
+        data = cam['read_blocks'](Partial(eeprom()), 's5kjn1')
+        self.assertEqual(cam['calibration']('s5kjn1', data), expected)
+
+    def test_status(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            for name in ('12-0010', '12-000c/power', '13-000c/power', 'run', 'etc'):
+                (tree / name).mkdir(parents=True)
+            (tree / '12-0010/name').write_text('imx766')
+            (tree / '12-000c/power/runtime_status').write_text('suspended')
+            (tree / '13-000c/power/runtime_status').write_text('active')
+            (tree / 'run/imx766.yaml').write_text(cam['render']('imx766', None, {'focus': (120, 820)}))
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                cam['status'](tree, tree / 'run', tree / 'etc')
+            self.assertIn('suspended', out.getvalue())
+            self.assertIn('imx766.yaml', out.getvalue())
+            self.assertNotIn('active', out.getvalue())
+            self.assertNotIn('820', out.getvalue())
+            (tree / 'etc/imx766.yaml').write_text('manual')
+            with contextlib.redirect_stdout(io.StringIO()) as out:
+                cam['status'](tree, tree / 'run', tree / 'etc')
+            self.assertIn('etc/imx766.yaml', out.getvalue())
+
     def test_render(self):
         cal = cam['calibration']('s5kjn1', eeprom())
         output = cam['render']('s5kjn1', None, cal)

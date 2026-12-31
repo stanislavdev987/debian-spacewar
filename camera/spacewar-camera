@@ -13,6 +13,7 @@ import struct
 import sys
 import tarfile
 import tempfile
+import time
 
 # This layout was verified for the selected A063 Chromatix 3.0.1 archive only.
 ARCHIVE = 'b02dabca8f9d800965a52931e2eb04952c4ecb49ae82190a160a76c43c85bc73'
@@ -209,25 +210,63 @@ def calibration(sensor, data):
     return result
 
 
-def read_device(sensor, devices=I2C):
-    addr, rom, motor, _, _ = CAMERAS[sensor]
-    matches = []
-    for path in devices.glob(f'*-{rom:04x}'):
-        bus = path.name.split('-')[0]
-        if not bus.isdigit():
-            continue
-        peer = devices / f'{bus}-{addr:04x}'
+def sensor_buses(sensor, devices):
+    addr = CAMERAS[sensor][0]
+    for peer in devices.glob(f'*-{addr:04x}'):
+        bus = peer.name.split('-')[0]
+        if bus.isdigit():
+            try:
+                if (peer / 'name').read_text().strip() == sensor:
+                    yield bus
+            except OSError:
+                continue
+
+
+def eeprom_paths(sensor, devices):
+    rom = CAMERAS[sensor][1]
+    return [path for bus in sensor_buses(sensor, devices)
+            if (path := devices / f'{bus}-{rom:04x}/eeprom').is_file()]
+
+
+def wait_for_devices(devices):
+    # The AT24 module may still be binding when the boot service starts.
+    for _ in range(16):
+        if all(eeprom_paths(sensor, devices) for sensor in CAMERAS):
+            return
+        time.sleep(0.25)
+
+
+def read_blocks(src, sensor):
+    # Skip module IDs and all unrelated regions. Keep errors block-local.
+    data = bytearray(0x528)
+    regions = [(0x20, 54)]
+    if CAMERAS[sensor][2]:
+        regions.append((0x92, 8))
+    regions.append((0xd0, 0x458))
+    for pos, length in regions:
         try:
-            if (peer / 'name').read_text().strip() == sensor:
-                matches.append(path / 'eeprom')
-        except OSError:
-            continue
+            src.seek(pos)
+            offset = pos
+            while offset < pos + length:
+                values = src.read(pos + length - offset)
+                if not values:
+                    break
+                data[offset:offset + len(values)] = values
+                offset += len(values)
+        except OSError as error:
+            print(f'{sensor}: ошибка EEPROM ({error.strerror})', file=sys.stderr)
+    return data
+
+
+def read_device(sensor, devices=I2C):
+    motor = CAMERAS[sensor][2]
+    matches = eeprom_paths(sensor, devices)
     if len(matches) != 1:
         print(f'{sensor}: нет однозначной пары датчик/EEPROM, базовый профиль', file=sys.stderr)
         return {}
     try:
-        with matches[0].open('rb') as src:
-            cal = calibration(sensor, src.read(0x528))
+        with matches[0].open('rb', buffering=0) as src:
+            cal = calibration(sensor, read_blocks(src, sensor))
     except OSError as error:
         print(f'{sensor}: EEPROM недоступна ({error.strerror})', file=sys.stderr)
         return {}
@@ -290,6 +329,27 @@ def generate(profiles, output, devices=None):
         print(f'{sensor}: {label}, EEPROM {", ".join(sorted(cal)) or "—"}')
 
 
+def status(devices=I2C, output=RUNTIME, override=Path('/etc/libcamera/ipa/softisp')):
+    """Do not open the cameras or read module memory while checking idle power."""
+    for sensor, (_, _, motor, _, _) in CAMERAS.items():
+        buses = list(sensor_buses(sensor, devices))
+        profile = next((p for folder in (override, output)
+                        if (p := folder / (sensor + '.yaml')).is_file()), 'uncalibrated')
+        fields = [str(profile), 'EEPROM ' + ('есть' if len(eeprom_paths(sensor, devices)) == 1
+                                           else 'не определена')]
+        if len(buses) != 1:
+            fields.append('датчик не определён')
+        elif motor:
+            try:
+                power = (devices / f'{buses[0]}-000c/power/runtime_status').read_text().strip()
+            except OSError:
+                power = 'нет данных'
+            fields.append(f'{motor} {power}')
+        else:
+            fields.append('фиксированный фокус')
+        print(f'{sensor}: ' + ', '.join(fields))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     sub = parser.add_subparsers(dest='command', required=True)
@@ -300,9 +360,13 @@ def main():
         cmd.add_argument('--front', choices=['qtech', 'truly'], default='qtech')
         if name == 'export':
             cmd.add_argument('output', type=Path)
+    sub.add_parser('status', help='Проверить профили и питание приводов без запуска камер')
     sub.add_parser('refresh', help='Обновить профили из EEPROM на A063')
     sub.add_parser('reset', help='Удалить импорт и оставить только данные EEPROM')
     args = parser.parse_args()
+    if args.command == 'status':
+        status()
+        return
     if args.command == 'export':
         profiles = read_archive(args.archive, args.front)
         args.output.mkdir(mode=0o700, parents=True, exist_ok=False)
@@ -319,6 +383,7 @@ def main():
         profiles = {}
     else:
         profiles = json.loads(STATE.read_text()) if STATE.exists() else {}
+        wait_for_devices(I2C)
     generate(profiles, RUNTIME, I2C)
 
 

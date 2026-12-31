@@ -1,0 +1,16 @@
+#!/bin/sh
+# SPDX-License-Identifier: GPL-2.0-only
+set -e
+case "$1" in
+    remove|purge)
+        profiles=/run/spacewar-camera/ipa/softisp
+        for model in imx766 s5kjn1 imx471; do
+            rm -f "$profiles/$model.yaml"
+        done
+        rmdir --ignore-fail-on-non-empty "$profiles" /run/spacewar-camera/ipa /run/spacewar-camera 2>/dev/null || true
+        ;;
+esac
+if [ "$1" = purge ]; then
+    rm -f /var/lib/spacewar-camera/tuning.json
+    rmdir --ignore-fail-on-non-empty /var/lib/spacewar-camera 2>/dev/null || true
+fi

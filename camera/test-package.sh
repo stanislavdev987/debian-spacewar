@@ -20,6 +20,7 @@ sha256sum --quiet -c /tmp/original
 spacewar-cam --version | grep -F '0.8.0+spacewar'
 spacewar-cam -l
 spacewar-camera --help
+spacewar-camera status
 cam -l
 prefix=/usr/lib/spacewar-camera
 for f in "$prefix"/{bin/cam,libexec/libcamera/softisp_ipa_proxy,lib/libcamera/ipa/ipa_softisp.so,spa-0.2/libcamera/libspa-libcamera.so}; do
@@ -35,7 +36,15 @@ test -e /usr/share/wireplumber/wireplumber.conf.d/61-spacewar-cameras.conf
 test ! -e /var/lib/spacewar-camera/tuning.json
 grep -aFq "/etc/libcamera/ipa:/run/spacewar-camera/ipa:$prefix/share/libcamera/ipa" "$prefix/lib/libcamera.so.0.8"
 python3 -B /src/test-pipewire.py spacewar
+mkdir -p /var/lib/spacewar-camera /run/spacewar-camera/ipa/softisp
+echo '{}' >/var/lib/spacewar-camera/tuning.json
+touch /run/spacewar-camera/ipa/softisp/{imx471,imx766,s5kjn1,local}.yaml
+apt-get remove -y spacewar-camera
+test -e /var/lib/spacewar-camera/tuning.json
+test ! -e /run/spacewar-camera/ipa/softisp/imx766.yaml
 apt-get purge -y spacewar-camera
+test ! -e /var/lib/spacewar-camera/tuning.json
+test -e /run/spacewar-camera/ipa/softisp/local.yaml
 test ! -e "$conf"
 test ! -e "$prefix"
 test ! -e /usr/bin/spacewar-camera
