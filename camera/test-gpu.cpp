@@ -94,7 +94,7 @@ public:
 					gpu.process(3 * events, &input, &output, params);
 					CHECK(!stats->valid && output.metadata().status == FrameMetadata::FrameError);
 					CHECK(output.metadata().planes()[0].bytesused == 0);
-					gpu.eglImageOutCache_.clear();
+					CHECK(gpu.eglImageOutCache_.empty());
 					gpu.process(3 * events, &input, &output, params);
 					CHECK(output.metadata().status == FrameMetadata::FrameSuccess);
 					CHECK(output.metadata().sequence == 42 && output.metadata().timestamp == 12345678);

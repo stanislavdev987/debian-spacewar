@@ -85,7 +85,7 @@
  	setShaderVariableValues(*eglImageIn, params);
  
  	glViewport(0, 0, width_, height_);
-@@ -717,25 +744,27 @@
+@@ -717,25 +744,31 @@
  			assert(!inDmaSyncer);
  			inDmaSyncer.emplace(input->planes()[0].fd, DmaSyncer::SyncType::Read);
  			inMapped.emplace(input, MappedFrameBuffer::MapFlag::Read);
@@ -103,6 +103,10 @@
 +	metadata.status = FrameMetadata::FrameError;
 +	metadata.planes()[0].bytesused = 0;
 +	stats_->discardFrame(frame);
++	/* Never reuse a failed attachment or a partially uploaded texture. */
++	eglImageOutCache_.clear();
++	eglImageInCache_.clear();
++	lscLutVersion_.reset();
 +
 +complete:
  	inDmaSyncer.reset();
@@ -159,18 +163,34 @@
  
 --- a/src/libcamera/egl.cpp
 +++ b/src/libcamera/egl.cpp
-@@ -223,6 +223,10 @@
+@@ -133,9 +133,10 @@
+ 	glBindFramebuffer(GL_FRAMEBUFFER, eglImage.fbo_);
+ 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, eglImage.texture_, 0);
+ 
+-	GLenum err = glCheckFramebufferStatus(GL_FRAMEBUFFER);
+-	if (err != GL_FRAMEBUFFER_COMPLETE) {
+-		LOG(eGL, Error) << "glFrameBufferTexture2D error " << err;
++	GLenum status = glCheckFramebufferStatus(GL_FRAMEBUFFER);
++	GLenum error = glGetError();
++	if (status != GL_FRAMEBUFFER_COMPLETE || error != GL_NO_ERROR) {
++		LOG(eGL, Error) << "Framebuffer status " << status << ", GL error " << error;
+ 		ret = -ENODEV;
+ 	}
+ 
+@@ -223,6 +224,12 @@
  	// Generate texture with filter semantics
  	vtable_.glEGLImageTargetTexture2DOES(GL_TEXTURE_2D, image);
  	vtable_.eglDestroyImageKHR(display_, image);
-+	if (glGetError() != GL_NO_ERROR) {
++	GLenum error = glGetError();
++	if (error != GL_NO_ERROR) {
++		LOG(eGL, Warning) << "Binding EGL image failed: " << error;
 +		eglImage.dmabuf_import_failed_ = true;
 +		return -ENODEV;
 +	}
  
  	// Nearest filtering
  	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
-@@ -429,7 +433,7 @@
+@@ -429,7 +436,7 @@
  		goto fail;
  	}
  
@@ -179,7 +199,7 @@
  		LOG(eGL, Error) << "eglChooseConfig fail";
  		goto fail;
  	}
-@@ -444,6 +448,10 @@
+@@ -444,6 +451,10 @@
  	vtable_ = vtable;
  
  	makeCurrent();
