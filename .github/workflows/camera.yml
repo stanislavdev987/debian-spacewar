@@ -28,3 +28,26 @@ jobs:
                 libssl-dev openssl libevent-dev libyaml-dev libudev-dev libjpeg-dev libegl-dev libgles-dev
               bash /src/build.sh
             '
+  drivers:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 25
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Spacewar sensor and lens objects with W=1
+        run: |
+          set -euo pipefail
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends build-essential patch bc flex bison libelf-dev libssl-dev kmod
+          source kernel/source.lock
+          git init -q "$RUNNER_TEMP/linux"
+          cd "$RUNNER_TEMP/linux"
+          git fetch --depth=1 --no-tags "$KERNEL_URL" "refs/tags/$KERNEL_TAG"
+          test "$(git rev-parse 'FETCH_HEAD^{}')" = "$KERNEL_ID"
+          git checkout -q --detach FETCH_HEAD
+          bash "$GITHUB_WORKSPACE/kernel/apply"
+          bash "$GITHUB_WORKSPACE/kernel/configure"
+          bash "$GITHUB_WORKSPACE/kernel/check-config"
+          python3 "$GITHUB_WORKSPACE/camera/check-drivers.py" .
+          make ARCH=arm64 W=1 -j4 drivers/media/i2c/{s5kjn1,dw9719,imx766,imx471,ak7375}.o

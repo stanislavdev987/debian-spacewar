@@ -65,3 +65,5 @@ e77f2a8470c818f58341eed60b3cff3dc1699ca2adbff7eeba7487350de1fda3  0069-arm64-dts
 3b8b83aaafeff577c8e2232ba56a02cea65468528bae622a749abea33f7f6e9b  0070-arm64-dts-qcom-spacewar-bob-minimum.patch
 91e6a61b10623de6c8a4a52ecf42f0b4618e43b0e5b25c0b643f97ff4440f833  0071-drm-msm-a6xx-mask-the-HFI-interrupt-before-booting.patch
 f022bf39b1c3dcc79390e40970d0fd95f11466a06b19c96aeff3dfaeb8242dc6  0072-drm-msm-a6xx-the-HFI-IRQ-clears-only-the-CM3-fault-bit.patch
+d5f8b36df8bfe3412f5920d300821a4a9bca6dcfe5bdf14217e17807c17de0ce  0073-media-s5kjn1-native-gain.patch
+f37adf2bd33fe5ea4c7709837a3ffc78173725a84e875b44f40133f1018a1215  0074-media-dw9719-finish-resume.patch

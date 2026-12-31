@@ -1,0 +1,16 @@
+Subject: [PATCH] media: i2c: dw9719: restore exact focus at resume
+
+The last ramp step is the exact requested position, including zero.
+V4L2 suppresses a subsequent write of an unchanged control.
+---
+--- a/drivers/media/i2c/dw9719.c
++++ b/drivers/media/i2c/dw9719.c
+@@ -306,7 +306,7 @@
+ 	if (ret)
+ 		return ret;
+ 
+-	for (val = current_focus % DW9719_CTRL_STEPS; val < current_focus;
++	for (val = current_focus % DW9719_CTRL_STEPS; val <= current_focus;
+ 	     val += DW9719_CTRL_STEPS) {
+ 		ret = dw9719_t_focus_abs(dw9719, val);
+ 		if (ret)
