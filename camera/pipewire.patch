@@ -1,0 +1,42 @@
+--- a/spa/plugins/libcamera/libcamera-utils.cpp
++++ b/spa/plugins/libcamera/libcamera-utils.cpp
+@@ -22,7 +22,9 @@
+ 		return 0;
+ 
+ 	spa_log_info(impl->log, "open camera %s", impl->device_id.c_str());
+-	impl->camera->acquire();
++	int ret = impl->camera->acquire();
++	if (ret < 0)
++		return ret;
+ 
+ 	impl->allocator = new FrameBufferAllocator(impl->camera);
+ 
+@@ -118,7 +120,7 @@
+ 	Stream *stream = impl->config->at(0).stream();
+ 	const std::vector<std::unique_ptr<FrameBuffer>> &bufs =
+ 			impl->allocator->buffers(stream);
+-	const std::vector<libcamera::FrameBuffer::Plane> &planes = bufs[0]->planes();
++	const auto planes = bufs[0]->planes();
+ 	int fd = -1;
+ 	uint32_t buffers_blocks = 0;
+ 
+--- a/spa/plugins/libcamera/libcamera-device.cpp
++++ b/spa/plugins/libcamera/libcamera-device.cpp
+@@ -28,7 +28,7 @@
+ 
+ #include <libcamera/camera.h>
+ #include <libcamera/property_ids.h>
+-#include <libcamera/base/span.h>
++#include <span>
+ 
+ using namespace libcamera;
+ 
+@@ -55,7 +55,7 @@
+ 
+ }
+ 
+-static const libcamera::Span<const int64_t> cameraDevice(const Camera& camera)
++static const std::span<const int64_t> cameraDevice(const Camera& camera)
+ {
+ 	if (auto devices = camera.properties().get(properties::SystemDevices))
+ 		return devices.value();

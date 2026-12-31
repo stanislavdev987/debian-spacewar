@@ -1,0 +1,30 @@
+name: Spacewar camera • Debian 13 ARM64
+on:
+  push:
+    branches: [feat/camera-stack]
+    paths: ['camera/**', '.github/workflows/camera.yml', 'kernel/**']
+  workflow_dispatch:
+permissions:
+  contents: read
+concurrency:
+  group: camera-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  camera:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: libcamera, software ISP, PipeWire SPA
+        run: |
+          docker run --rm --env GITHUB_ACTIONS=true --mount "type=bind,src=$PWD/camera,dst=/src,readonly" \
+            debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
+            bash -euc '
+              apt-get update
+              apt-get install -y --no-install-recommends build-essential patch ca-certificates curl bzip2 \
+                meson ninja-build pkg-config python3-yaml python3-ply python3-jinja2 \
+                libssl-dev openssl libevent-dev libyaml-dev libudev-dev libjpeg-dev libegl-dev libgles-dev
+              bash /src/build.sh
+            '

@@ -1,0 +1,72 @@
+--- a/src/libcamera/sensor/camera_sensor_properties.cpp
++++ b/src/libcamera/sensor/camera_sensor_properties.cpp
+@@ -310,7 +310,12 @@
+ 				{ controls::draft::TestPatternModeColorBarsFadeToGray, 3 },
+ 				{ controls::draft::TestPatternModePn9, 4 },
+ 			},
+-			.sensorDelays = { },
++			.sensorDelays = {
++				.exposureDelay = 2,
++				.gainDelay = 2,
++				.vblankDelay = 2,
++				.hblankDelay = 2
++			},
+ 		} },
+ 		{ "imx477", {
+ 			.unitCellSize = { 1550, 1550 },
+@@ -403,7 +408,7 @@
+ 			},
+ 			.sensorDelays = {
+ 				.exposureDelay = 2,
+-				.gainDelay = 1,
++				.gainDelay = 2,
+ 				.vblankDelay = 2,
+ 				.hblankDelay = 2
+ 			},
+--- a/src/ipa/libipa/camera_sensor_helper.cpp
++++ b/src/ipa/libipa/camera_sensor_helper.cpp
+@@ -980,6 +980,19 @@
+ };
+ REGISTER_CAMERA_SENSOR_HELPER("ov13858", CameraSensorHelperOv13858)
+ 
++/* Early Spacewar kernels expose whole gain multiples and shift in the driver. */
++class CameraSensorHelperS5kjn1Legacy : public CameraSensorHelper
++{
++public:
++	CameraSensorHelperS5kjn1Legacy()
++	{
++		blackLevel_ = 4096;
++		gain_ = AnalogueGainLinear{ 1, 0, 0, 1 };
++		exposureMargin_ = 44;
++	}
++};
++REGISTER_CAMERA_SENSOR_HELPER("s5kjn1-legacy", CameraSensorHelperS5kjn1Legacy)
++
+ class CameraSensorHelperS5kjn1 : public CameraSensorHelper
+ {
+ public:
+--- a/src/ipa/softisp/softisp.cpp
++++ b/src/ipa/softisp/softisp.cpp
+@@ -108,7 +108,21 @@
+ 		     bool *ccmEnabled,
+ 		     bool *lscEnabled)
+ {
+-	context_.camHelper = CameraSensorHelperFactoryBase::create(settings.sensorModel);
++	std::string model = settings.sensorModel;
++	if (model == "s5kjn1") {
++		auto it = sensorControls.find(V4L2_CID_ANALOGUE_GAIN);
++		if (it == sensorControls.end())
++			return -EINVAL;
++		int32_t min = it->second.min().get<int32_t>();
++		int32_t max = it->second.max().get<int32_t>();
++		if (min == 1 && max == 64)
++			model = "s5kjn1-legacy";
++		else if (min != 32 || max != 2048) {
++			LOG(IPASoftIsp, Error) << "Unexpected S5KJN1 gain range " << min << ".." << max;
++			return -EINVAL;
++		}
++	}
++	context_.camHelper = CameraSensorHelperFactoryBase::create(model);
+ 	if (!context_.camHelper) {
+ 		LOG(IPASoftIsp, Warning)
+ 			<< "Failed to create camera sensor helper for "
