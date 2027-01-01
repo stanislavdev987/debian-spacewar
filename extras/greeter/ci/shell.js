@@ -161,17 +161,22 @@ async function confirmation(ui, failures) {
     await until('confirmation dialog', () => modal.mapped);
     Main.keyboard.open(Main.layoutManager.primaryIndex);
     await until('confirmation keyboard', () => Main.keyboard.visible);
-    for (const angle of [0, 1, 3]) {
-        if (angle)
-            await display(2, angle);
+    for (const [scale, angle] of [[2, 0], [2, 1], [2, 3], [2.5, 0], [2.5, 1]]) {
+        if (angle || scale !== 2)
+            await display(scale, angle);
         await sleep(900);
         must(Main.keyboard.visible, 'confirmation keyboard lost on rotation');
         const edge = global.screen_height - Main.layoutManager.keyboardBox.height;
-        touchTarget(modal.buttonLayout.get_first_child(), 'cancel confirmation');
+        try {
+            touchTarget(modal.buttonLayout.get_first_child(), 'cancel confirmation');
+        } catch (e) {
+            failures.push(e.message);
+        }
         const box = rect(modal.contentLayout.get_parent());
         const buttons = rect(modal.buttonLayout);
         print('OK administrator dialog ' + angle + ': ' + box + ' buttons ' + buttons + ' edge ' + edge);
-        await shot(['confirm', 'confirm-wide', '', 'confirm-wide-left'][angle]);
+        await shot(['confirm', 'confirm-wide', '', 'confirm-wide-left'][angle] +
+            (scale === 2 ? '' : '-' + scale));
         for (const [x, y, w, h] of [box, buttons]) {
             if (x < 0 || y < 0 || x + w > global.screen_width || y + h > edge + 1)
                 failures.push('administrator dialog under keyboard ' + [angle, x, y, w, h, edge]);
@@ -237,7 +242,15 @@ async function test() {
             failures.push(e.message);
         }
     }
-    for (const [scale, angle] of multi ? [[2, 0], [2, 1], [2, 2], [2, 3], [1.5, 0], [1.5, 1]] : [[2, 0]]) {
+    // The DSI panel offers 621x1380 and 477x1060 between the common
+    // integer and half scales. Exercise both, plus the 250% fallback.
+    const modesToCheck = [[2, 0]];
+    if (multi) {
+        modesToCheck.push([2, 1], [2, 2], [2, 3]);
+        for (const scale of [1, 1.25, 1.5, 1.739, 2.264, 2.5])
+            modesToCheck.push([scale, 0], [scale, 1]);
+    }
+    for (const [scale, angle] of modesToCheck) {
         await display(scale, angle);
         const id = (multi ? 'multi-' : 'single-') + scale + '-' + angle;
         group(angle === 3 ? 'ru' : 'us').activate(false);
@@ -251,7 +264,7 @@ async function test() {
         await sleep(900);
         await shot(id);
         measure(true);
-        if (!multi || scale !== 2 || angle > 1)
+        if (!multi || ![2, 2.5].includes(scale) || angle > 1)
             continue;
         // A direct activation alone won't catch a popup under the keyboard.
         menu._button.emit('clicked', 1);
@@ -264,7 +277,8 @@ async function test() {
         print('OK session popup ' + [mx, my, mw, mh, edge] + ' button ' + [bx, by, bw, bh]);
         if (gap > 20 || mx + mw < bx || mx > bx + bw || overlaps(rect(menu._menu.actor), rect(menu._button)))
             failures.push('session popup did not follow its button ' + gap);
-        await shot(angle ? 'session-wide' : 'session');
+        const suffix = scale === 2 ? '' : '-' + scale;
+        await shot((angle ? 'session-wide' : 'session') + suffix);
         if (mx < 0 || my < 0 || mx + mw > global.screen_width || my + mh > edge + 1)
             failures.push('session popup clipped ' + [mx, my, mw, mh, edge]);
         menu._items.get('plasma').activate(null);
@@ -277,7 +291,7 @@ async function test() {
         p.setMessage('Неверный пароль. Попробуйте ещё раз.', MessageType.ERROR);
         await until('retry with keyboard', () => Main.keyboard.visible);
         await sleep(600);
-        await shot(angle ? 'retry-wide' : 'retry');
+        await shot((angle ? 'retry-wide' : 'retry') + suffix);
         measure(true);
         const [, y, , tall] = rect(p._message);
         if (y + tall > global.screen_height - Main.layoutManager.keyboardBox.height + 1)
@@ -327,12 +341,16 @@ async function test() {
     repeat.set_text('');
     name.grab_key_focus();
     if (multi) {
-        await display(2, 1);
-        await sleep(550);
-        await shot('create-wide');
-        const [, y, , h] = rect(ui._accounts._modal.contentLayout.get_parent());
-        must(y > 0 && y + h <= global.screen_height - Main.layoutManager.keyboardBox.height,
-            'landscape creation dialog behind keyboard ' + [y, h]);
+        for (const [scale, angle] of [[2, 1], [2.5, 0], [2.5, 1]]) {
+            await display(scale, angle);
+            await sleep(550);
+            await shot((angle ? 'create-wide' : 'create') + (scale === 2 ? '' : '-' + scale));
+            const [x, y, w, h] = rect(ui._accounts._modal.contentLayout.get_parent());
+            const edge = global.screen_height - Main.layoutManager.keyboardBox.height;
+            print('OK account dialog ' + [scale, angle, x, y, w, h, edge]);
+            if (x < 0 || y < 0 || x + w > global.screen_width || y + h > edge + 1)
+                failures.push('creation dialog behind keyboard ' + [x, y, w, h, edge]);
+        }
         await display(2, 0);
         await sleep(550);
     }
