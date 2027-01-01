@@ -1,0 +1,61 @@
+--- a/src/ipa/softisp/algorithms/agc.h
++++ b/src/ipa/softisp/algorithms/agc.h
+@@ -37,6 +37,7 @@
+ 	AgcAlgorithm agc_;
+ 	uint32_t flickerPeriodUs_ = 0;
+ 	bool seedFromSensor_ = false;
++	unsigned int startupFrames_ = 0;
+ 	uint32_t previousLines_ = 0;
+ 	double previousGain_ = 1.0;
+ };
+--- a/src/ipa/softisp/algorithms/agc.cpp
++++ b/src/ipa/softisp/algorithms/agc.cpp
+@@ -66,6 +66,7 @@
+ int Agc::configure(IPAContext &context, [[maybe_unused]] const IPAConfigInfo &configInfo)
+ {
+ 	seedFromSensor_ = true;
++	startupFrames_ = 0;
+ 	previousLines_ = 0;
+ 	return agc_.configure(context.configuration.agc, context.activeState.agc, {
+ 		.sensorInfo = context.sensorInfo,
+@@ -84,6 +85,10 @@
+ 		  IPAFrameContext &frameContext, DebayerParams *params)
+ {
+ 	agc_.prepare(context.activeState.agc, frameContext.agc);
++	/* Several buffers can be prepared before the first statistics arrive. */
++	if (seedFromSensor_)
++		++startupFrames_;
++
+ 	auto &settings = frameContext.agc;
+ 	const auto &limits = context.configuration.agc;
+ 
+@@ -154,15 +159,20 @@
+ 	 * frames later when the statistics arrive.
+ 	 */
+ 	auto &settings = frameContext.agc;
+-	if (seedFromSensor_ && settings.autoExposureEnabled && settings.autoGainEnabled &&
+-	    frameContext.sensor.exposure && frameContext.sensor.gain > 0) {
+-		auto &automatic = context.activeState.agc.automatic;
+-		previousLines_ = frameContext.sensor.exposure;
+-		previousGain_ = frameContext.sensor.gain;
+-		settings.exposure = previousLines_;
+-		settings.gain = previousGain_;
+-		automatic.exposure = previousLines_;
+-		automatic.gain = previousGain_;
++	if (startupFrames_) {
++		--startupFrames_;
++		if (settings.autoExposureEnabled && settings.autoGainEnabled &&
++		    frameContext.sensor.exposure && frameContext.sensor.gain > 0) {
++			settings.exposure = frameContext.sensor.exposure;
++			settings.gain = frameContext.sensor.gain;
++			if (seedFromSensor_) {
++				auto &automatic = context.activeState.agc.automatic;
++				previousLines_ = settings.exposure;
++				previousGain_ = settings.gain;
++				automatic.exposure = previousLines_;
++				automatic.gain = previousGain_;
++			}
++		}
+ 	}
+ 	seedFromSensor_ = false;
+ 

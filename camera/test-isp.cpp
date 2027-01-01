@@ -137,14 +137,17 @@ static void test(decltype(&ipaCreate) create, const Sensor &s, int peak, Profile
 	const std::vector<int> scenes = peak == 470 ? std::vector<int>{ 470, 135, 805, 0, 470 }
 						 : std::vector<int>{ peak };
 	int heldPosition = position;
+	const bool queueAhead = profile == Profile::Full && std::string(s.model) == "imx471";
 	for (unsigned int frame = 0; frame < scenes.size() * 420; ++frame) {
 		const int target = scenes[frame / 420];
 		auto applied = settings[frame % 2];
 		ControlList v4l2(sensor);
 		v4l2.set(exp.id(), applied.lines);
 		v4l2.set(gain.id(), applied.code);
-		ipa->queueRequest(frame, ControlList(camera));
-		ipa->computeParams(frame);
+		if (frame != 1 || !queueAhead) {
+			ipa->queueRequest(frame, ControlList(camera));
+			ipa->computeParams(frame);
+		}
 		auto &p = *params.data;
 		CHECK(std::isfinite(p.gains.r()) && std::isfinite(p.gains.b()));
 		CHECK(p.gains.r() > 0 && p.gains.b() > 0);
@@ -167,8 +170,16 @@ static void test(decltype(&ipaCreate) create, const Sensor &s, int peak, Profile
 		double d = (position - target) / 85.0;
 		double score = (target == 0 ? 0.02 : 1.0 / (1 + d * d)) * (1 + 0.005 * std::sin(frame));
 		st.focus.fill({ uint64_t(100000 * score), 10000, 100 });
+		if (frame == 0 && queueAhead) {
+			ipa->queueRequest(1, ControlList(camera));
+			ipa->computeParams(1);
+		}
 		ipa->processStats(frame, 0, v4l2);
 		CHECK(events == frame + 1);
+		if (frame < 2 && queueAhead) {
+			CHECK(settings[frame].lines == applied.lines);
+			CHECK(settings[frame].code == applied.code);
+		}
 		if (frame % 420 == 270)
 			settled = moves;
 		if (frame % 420 == 419) {
