@@ -1,0 +1,85 @@
+Subject: [PATCH] media: i2c: report IMX471 and S5KJN1 selection in sensor pixels
+
+Describe the read-only capture areas independently of binned output size.
+Implement native, default, bounds and current crop for TRY and ACTIVE.
+No register, framing or clock changes.
+---
+--- a/drivers/media/i2c/s5kjn1.c
++++ b/drivers/media/i2c/s5kjn1.c
+@@ -1172,24 +1172,23 @@
+ 				struct v4l2_subdev_state *sd_state,
+ 				struct v4l2_subdev_selection *sel)
+ {
+-	struct s5kjn1 *s5kjn1 = to_s5kjn1(sd);
+-
+-	if (sel->which != V4L2_SUBDEV_FORMAT_ACTIVE)
++	if (sel->pad)
+ 		return -EINVAL;
+ 
+ 	switch (sel->target) {
++	case V4L2_SEL_TGT_NATIVE_SIZE:
++		/* Both modes read 0..0x1fff by 0..0x181f inclusively. */
++		sel->r = (struct v4l2_rect){ 0, 0, 8192, 6176 };
++		return 0;
+ 	case V4L2_SEL_TGT_CROP:
++	case V4L2_SEL_TGT_CROP_DEFAULT:
+ 	case V4L2_SEL_TGT_CROP_BOUNDS:
+-		sel->r.left = 0;
+-		sel->r.top = 0;
+-		sel->r.width = s5kjn1->mode->width;
+-		sel->r.height = s5kjn1->mode->width;
++		/* Offsets are 16 pixels at 1x and 8 after 2x2 binning. */
++		sel->r = (struct v4l2_rect){ 16, 16, 8160, 6144 };
+ 		return 0;
+ 	default:
+ 		return -EINVAL;
+ 	}
+-
+-	return 0;
+ }
+ 
+ static int s5kjn1_init_state(struct v4l2_subdev *sd,
+--- a/drivers/media/i2c/imx471.c
++++ b/drivers/media/i2c/imx471.c
+@@ -911,6 +911,33 @@
+ 	return ret;
+ }
+ 
++static int imx471_get_selection(struct v4l2_subdev *sd,
++				struct v4l2_subdev_state *sd_state,
++				struct v4l2_subdev_selection *sel)
++{
++	if (sel->pad)
++		return -EINVAL;
++
++	switch (sel->target) {
++	case V4L2_SEL_TGT_NATIVE_SIZE:
++	case V4L2_SEL_TGT_CROP:
++	case V4L2_SEL_TGT_CROP_DEFAULT:
++	case V4L2_SEL_TGT_CROP_BOUNDS:
++		/*
++		 * The only mode exposes the entire 4608x3456 imaging area
++		 * with 2x2 binning. Use the module's origin, excluding the
++		 * non-imaging margin removed by the fixed register sequence.
++		 */
++		sel->r = (struct v4l2_rect){
++			.width = 2 * supported_mode.width,
++			.height = 2 * supported_mode.height,
++		};
++		return 0;
++	default:
++		return -EINVAL;
++	}
++}
++
+ /* V4l2 subdevice ops */
+ static const struct v4l2_subdev_video_ops imx471_video_ops = {
+ 	.s_stream = imx471_set_stream,
+@@ -921,6 +948,7 @@
+ 	.enum_frame_size = imx471_enum_frame_size,
+ 	.get_fmt = imx471_get_pad_format,
+ 	.set_fmt = imx471_set_pad_format,
++	.get_selection = imx471_get_selection,
+ };
+ 
+ static const struct v4l2_subdev_ops imx471_subdev_ops = {
