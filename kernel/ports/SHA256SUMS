@@ -67,3 +67,4 @@ e77f2a8470c818f58341eed60b3cff3dc1699ca2adbff7eeba7487350de1fda3  0069-arm64-dts
 f022bf39b1c3dcc79390e40970d0fd95f11466a06b19c96aeff3dfaeb8242dc6  0072-drm-msm-a6xx-the-HFI-IRQ-clears-only-the-CM3-fault-bit.patch
 d5f8b36df8bfe3412f5920d300821a4a9bca6dcfe5bdf14217e17807c17de0ce  0073-media-s5kjn1-native-gain.patch
 f37adf2bd33fe5ea4c7709837a3ffc78173725a84e875b44f40133f1018a1215  0074-media-dw9719-finish-resume.patch
+e726621fbb568df6ad31b0d7a603af947974a95b49c7c9825e7fcc439be7a48f  0075-media-ak7375-balance-failed-resume.patch
