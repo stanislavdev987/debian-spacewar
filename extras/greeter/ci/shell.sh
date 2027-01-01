@@ -34,7 +34,7 @@ install -m644 extras/greeter/ci/shell.js /home/tester/
 mkdir -p /usr/share/wayland-sessions
 rm -f /usr/share/wayland-sessions/*.desktop
 session_file() {
-    printf '[Desktop Entry]\nName=%s\nType=Application\nExec=/bin/true\n' "$2" >"/usr/share/wayland-sessions/$1.desktop"
+    printf '[Desktop Entry]\nName=%s\nType=Application\nX-GDM-CanRunHeadless=true\nExec=/bin/true\n' "$2" >"/usr/share/wayland-sessions/$1.desktop"
 }
 session_file gnome GNOME
 session_file plasma 'KDE Plasma'
@@ -78,6 +78,8 @@ check() {
         return 1
     fi
 }
-check multi
+fail=0
+check multi || fail=1
 rm /usr/share/wayland-sessions/plasma.desktop
-check single
+check single || fail=1
+exit "$fail"

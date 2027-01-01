@@ -36,6 +36,7 @@ jobs:
           python3 -B extras/prepare.py --check full
           python3 -B extras/prepare.py --check base
           python3 -B extras/greeter/test.py
+          python3 -B extras/ci/gdm-qa/test-ready.py
           bash extras/package.sh "$RUNNER_TEMP/payload"
       - name: LoginDialog and on-screen keyboard in GNOME Shell 48
         run: |

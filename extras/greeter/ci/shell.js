@@ -144,6 +144,7 @@ async function test() {
     const ui = ext._ui;
     const {d, p} = ui;
     must(d._user.get_user_name() === 'spacewar' && d._userList.numItems() === 2, 'recent filtered account');
+    await shot('first-account');
     const menu = d._sessionMenuButton;
     const multi = GLib.getenv('CASE') === 'multi';
     must(multi === (menu._items.size > 1), 'session discovery ' + [...menu._items.keys()]);
@@ -154,19 +155,28 @@ async function test() {
         must(selection === 'plasma', 'GDM session activation');
         menu.setActiveSession('gnome');
     }
+    const failures = [];
+    function measure(typing) {
+        try {
+            check(ui, typing);
+        } catch (e) {
+            print('FAIL geometry ' + e.message);
+            failures.push(e.message);
+        }
+    }
     for (const [scale, angle] of multi ? [[2, 0], [2, 1], [2, 2], [2, 3], [1.5, 0], [1.5, 1]] : [[2, 0]]) {
         await display(scale, angle);
         const id = (multi ? 'multi-' : 'single-') + scale + '-' + angle;
         Main.keyboard.close();
         await sleep(650);
         await shot(id + '-rest');
-        check(ui, false);
+        measure(false);
         p._entry.grab_key_focus();
         Main.keyboard.open(Main.layoutManager.primaryIndex);
         await until('keyboard', () => Main.keyboard.visible && ui._keys);
         await sleep(900);
         await shot(id);
-        check(ui, true);
+        measure(true);
     }
     await display(2, 0);
     Main.keyboard.close();
@@ -195,6 +205,7 @@ async function test() {
     must(menu._button.get_parent() === menu && !d.has_style_class_name('swg-login') &&
         !Object.hasOwn(d, '_getCenterActorAllocation'), 'stock restoration');
     ext._settings.reset('disable-user-list');
+    must(!failures.length, failures.join(', '));
     print('SPACEWAR_GREETER_OK');
 }
 
