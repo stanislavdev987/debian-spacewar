@@ -99,6 +99,8 @@ try:
             assert "SPACEWAR_QA_PACKAGEKIT_GNOME_SOFTWARE_OK" in serial()
             # The login marker is emitted before extension probing. Wait for the
             # independent touch-extension result with a bounded timeout.
+            wait("GNOME Shell extension service",
+                 lambda: "SPACEWAR_QA_SHELL_EXTENSIONS_READY" in serial(), 95)
             wait("Spacewar Touch extension enable/disable",
                  lambda: "SPACEWAR_QA_TOUCH_ENABLE_DISABLE_OK" in serial(), 70)
             print("SPACEWAR_QA_GNOME_PAM_AND_WAYLAND_OK", flush=True)

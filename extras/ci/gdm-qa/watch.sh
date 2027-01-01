@@ -111,6 +111,17 @@ for n in {1..110}; do
         # VirtIO has no A063 cutout. Test the non-DSI path and teardown here.
         uuid=spacewar-touch@spacewar.local
         extension() { as_uid "$uid_me" env XDG_CURRENT_DESKTOP=GNOME LC_ALL=C gnome-extensions "$@"; }
+        # A Wayland client can already connect before the Shell extensions
+        # service answers GetExtensionInfo. Retry only this read-only probe.
+        deadline=$((SECONDS + 60))
+        until extension info "$uuid" >/dev/null; do
+          if ((SECONDS >= deadline)); then
+            echo 'GNOME Shell extension service did not become ready' >&2
+            exit 1
+          fi
+          sleep 2
+        done
+        echo SPACEWAR_QA_SHELL_EXTENSIONS_READY
         for state in active inactive; do
           if [[ $state == active ]]; then extension enable "$uuid"; else extension disable "$uuid"; fi
           for retry in {1..15}; do
