@@ -44,8 +44,8 @@ jobs:
           python3 -B camera/check-artifact.py out
       - name: Clean install, upgrade, ABI and rollback
         run: |
-          docker run --rm --mount "type=bind,src=$PWD/packaging/apt,dst=/apt-test,readonly" \
-            --mount "type=bind,src=$PWD/extras/package.sh,dst=/workstation.sh,readonly" \
+          docker run --rm --mount "type=bind,src=$PWD/packaging/apt,dst=/project/packaging/apt,readonly" \
+            --mount "type=bind,src=$PWD/extras/package.sh,dst=/project/extras/package.sh,readonly" \
             --env GITHUB_ACTIONS=true --mount "type=bind,src=$PWD/out,dst=/out,readonly" \
             --mount "type=bind,src=$PWD/camera,dst=/src,readonly" \
             debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \

@@ -14,7 +14,7 @@ import time
 if (os.environ.get('GITHUB_ACTIONS') != 'true' or not Path('/.dockerenv').exists() or
         os.geteuid() == 0 or os.environ.get('APT_SIGNING_SUBKEY_B64')):
     sys.exit('Only run unprivileged in the disposable CI container')
-tools = Path('/apt-test')
+tools = Path('/project/packaging/apt')
 sys.path.insert(0, str(tools))
 from archive import build, DIST, POOL, require
 
@@ -25,7 +25,7 @@ cmd = helpers['cmd']
 def prepare(work, deb):
     # The test workstation has no installed files or unrelated desktop dependencies.
     # Its camera relationship must be exactly the one shipped in the full profile.
-    recommends, = re.findall(r'^Recommends: (.+)$', Path('/workstation.sh').read_text(), re.M)
+    recommends, = re.findall(r'^Recommends: (.+)$', Path('/project/extras/package.sh').read_text(), re.M)
     require(recommends == 'spacewar-camera', 'missing camera recommendation')
     home = work / 'gnupg'
     home.mkdir(mode=0o700)

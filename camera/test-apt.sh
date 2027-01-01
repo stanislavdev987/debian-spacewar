@@ -22,7 +22,7 @@ apt-get "${opts[@]}" update
 releases=(var/lib/apt/lists/*_InRelease)
 [[ ${#releases[@]} == 1 && -s ${releases[0]} ]]
 prefix=$(basename "${releases[0]}" InRelease)
-sed -e "s|^PREFIX = .*|PREFIX = \"$prefix\"|" -e "s|^ROOT = .*|ROOT = Path(\"$work\")|" /apt-test/apt-guard > guard
+sed -e "s|^PREFIX = .*|PREFIX = \"$prefix\"|" -e "s|^ROOT = .*|ROOT = Path(\"$work\")|" /project/packaging/apt/apt-guard > guard
 chmod 755 guard
 opts+=(-o "APT::Update::Post-Invoke-Success::=$work/guard record" -o "DPkg::Pre-Install-Pkgs::=$work/guard install")
 apt-get "${opts[@]}" update
