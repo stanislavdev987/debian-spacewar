@@ -43,6 +43,12 @@ meson setup pw-build pipewire --wrap-mode=nodownload --buildtype=release \
     -Dtests=disabled -Dexamples=disabled -Dpipewire-jack=disabled -Dpipewire-v4l2=disabled
 plugin=spa/plugins/libcamera/libspa-libcamera.so
 ninja -C pw-build -j4 "$plugin"
+# Compile the same control enumeration used by the SPA into a device-free test.
+sed -n '/^static struct {$/,/^struct val {$/ { /^struct val {$/!p; }' \
+    pipewire/spa/plugins/libcamera/libcamera-utils.cpp >camera-controls.inc
+g++ -std=gnu++20 -I. -Ipipewire/spa/include "$here/test-pipewire-controls.cpp" \
+    $(pkg-config --cflags --libs libcamera) -o test-pipewire-controls
+./test-pipewire-controls
 ldd -r "pw-build/$plugin" | tee linked.txt
 grep -F "libcamera.so.0.8 => $prefix/lib/" linked.txt
 if grep -E 'not found|undefined symbol|libcamera[^ ]*\.so\.0\.4' linked.txt; then exit 1; fi

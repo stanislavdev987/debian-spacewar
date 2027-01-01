@@ -20,6 +20,71 @@
  	int fd = -1;
  	uint32_t buffers_blocks = 0;
  
+@@ -493,6 +495,19 @@
+ 	return SPA_ID_INVALID;
+ }
+ 
++/* SPA 1.4 only exposes scalar properties here. A libcamera control's
++ * element type alone says nothing about whether it stores an array. */
++static bool spa_libcamera_scalar_control(const ControlId *id, const ControlInfo &info)
++{
++	auto scalar = [id](const ControlValue &value) {
++		return !value.isArray() && value.type() == id->type();
++	};
++
++	return !id->isArray() && id->isInput() &&
++		scalar(info.min()) && scalar(info.max()) &&
++		(info.def().isNone() || scalar(info.def()));
++}
++
+ static int
+ spa_libcamera_enum_controls(struct impl *impl, struct port *port, int seq,
+ 		       uint32_t start, uint32_t num,
+@@ -512,6 +527,8 @@
+ 	result.id = SPA_PARAM_PropInfo;
+ 	result.next = start;
+ 
++	if (start >= info.size() || num == 0)
++		return 0;
+ 	auto it = info.begin();
+ 	for (skip = result.next; skip; skip--)
+ 		it++;
+@@ -525,6 +542,8 @@
+ 		goto enum_end;
+ 
+ 	ctrl_id = it->first;
++	if (!spa_libcamera_scalar_control(ctrl_id, it->second))
++		goto next;
+ 	ctrl_info = it->second;
+ 
+ 	id = control_to_prop_id(impl, ctrl_id->id());
+@@ -570,7 +589,7 @@
+ 		int32_t def;
+ 
+ 		if (ctrl_info.def().isNone())
+-			def = (min + max) / 2;
++			def = (static_cast<int64_t>(min) + max) / 2;
+ 		else
+ 			def = ctrl_info.def().get<int32_t>();
+ 
+@@ -644,11 +663,13 @@
+ 	if (control_id == SPA_ID_INVALID)
+ 		return -ENOENT;
+ 
+-	auto v = info.idmap().find(control_id);
+-	if (v == info.idmap().end())
++	auto v = info.find(control_id);
++	if (v == info.end())
+ 		return -ENOENT;
+-
+-	ctrl_id = v->second;
++	if (!spa_libcamera_scalar_control(v->first, v->second))
++		return -EINVAL;
++
++	ctrl_id = v->first;
+ 
+ 	d.type = ctrl_id->type();
+ 	d.id = ctrl_id->id();
 --- a/spa/plugins/libcamera/libcamera-device.cpp
 +++ b/spa/plugins/libcamera/libcamera-device.cpp
 @@ -28,7 +28,7 @@
