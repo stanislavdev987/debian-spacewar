@@ -23,6 +23,7 @@ Section: admin
 Priority: optional
 Maintainer: Spacewar Debian builders <root@localhost>
 Depends: spacewar-desktop, spacewar-system, openssh-server, openssh-client, sudo, util-linux, iproute2, python3, systemd, gnome-shell (>= 48~), gnome-shell (<< 49~), $(paste -sd, packages.txt)
+Recommends: spacewar-camera
 Description: Desktop touch controls, build server and network tools for Spacewar
  SSH and restricted routing are configured only by explicit local action.
 CONTROL

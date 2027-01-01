@@ -102,7 +102,8 @@ cd /tmp/spacewar-check
 # An isolated /dev lacks fd/63: avoid process substitution and fail on empty input.
 awk -F'  |_' '{print $2 "=" $3}' /tmp/expected-debs > /tmp/selection
 mapfile -t selection < /tmp/selection
-test "${#selection[@]}" = 13
+test "${#selection[@]}" = 14
+grep -Fx "spacewar-camera=$(dpkg-query -W -f='${Version}' spacewar-camera)" /tmp/selection
 apt-get "${opts[@]}" download "${selection[@]}"
 sha256sum --strict -c /tmp/expected-debs
 printf '%s\n' "$PWD"/*.deb | /usr/lib/spacewar/apt-guard install

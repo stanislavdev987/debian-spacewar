@@ -39,6 +39,7 @@ def expected(profile):
     if profile=='full':
         packages['spacewar-workstation']='0.1.1-1'
         packages['spacewar-bootctrl']='0.2.2-4'
+        packages['spacewar-camera']='0.8.0+spacewar.'+(build_id() or '0')
         if build_id():
             for name in ('spacewar-system','spacewar-hardware','spacewar-desktop',
                          'spacewar-workstation','spacewar-bootctrl'):
@@ -88,6 +89,9 @@ def main():
     expect_regular(src,set(debs)|imgs|{'spacewar-packages.tsv','SHA256SUMS.boot','SHA256SUMS.raw','rootfs.img'})
     sources={'busybox-sources.sha256','linux-0ccea71930dbc8e32344a41be96944db4215c3c3.tar.gz'}
     sources.update(s.split()[1] for s in (REPO/'boot/busybox-sources.sha256').read_text().splitlines())
+    if profile=='full':
+        camera,=[name for name,(pkg,_) in debs.items() if pkg=='spacewar-camera']
+        sources.add(camera.removesuffix('_arm64.deb')+'.orig.tar.gz')
     expect_regular(dest,sources)
     check((dest/'busybox-sources.sha256').read_bytes()==(REPO/'boot/busybox-sources.sha256').read_bytes(),'Подмена списка исходников загрузки')
     subprocess.run(['sha256sum','-c','--quiet','busybox-sources.sha256'],cwd=dest,check=True)

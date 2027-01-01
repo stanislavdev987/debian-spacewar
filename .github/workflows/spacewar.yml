@@ -23,6 +23,11 @@ env:
   SPACEWAR_BUILD_ID: ${{ github.run_id }}
   SPACEWAR_PROFILE: ${{ inputs.baseline && 'base' || 'full' }}
 jobs:
+  camera:
+    if: ${{ !inputs.baseline }}
+    uses: ./.github/workflows/camera.yml
+    with:
+      integrated: true
   kernel:
     runs-on: ubuntu-24.04-arm
     steps:
@@ -76,7 +81,11 @@ jobs:
           path: kernel.log
           retention-days: 7
   system:
-    needs: kernel
+    needs: [kernel, camera]
+    if: >-
+      !cancelled() && needs.kernel.result == 'success' &&
+      ((inputs.baseline && needs.camera.result == 'skipped') ||
+       (!inputs.baseline && needs.camera.result == 'success'))
     runs-on: ubuntu-24.04-arm
     steps:
       - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
@@ -93,6 +102,14 @@ jobs:
       - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
         with:
           name: spacewar-kernel
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        if: env.SPACEWAR_PROFILE == 'full'
+        with:
+          name: spacewar-camera-arm64
+          path: camera-arm64
+      - name: Сверка пакета камер и исходников с коммитом сборки
+        if: env.SPACEWAR_PROFILE == 'full'
+        run: python3 -B camera/check-artifact.py camera-arm64
       - uses: actions/cache@caa296126883cff596d87d8935842f9db880ef25
         with:
           path: ~/trixie-debs
@@ -130,6 +147,9 @@ jobs:
           fi
           mkdir release
           cp kernel-out/linux-*.tar.gz release/
+          if [[ $SPACEWAR_PROFILE == full ]]; then
+            cp camera-arm64/spacewar-camera_*.orig.tar.gz release/
+          fi
           bash boot/sources.sh "$PWD/release"
           bash ci/release out release
           (cd release;sha256sum --quiet -c SHA256SUMS)

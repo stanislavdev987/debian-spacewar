@@ -34,6 +34,9 @@ def validate_input(src, expected):
     checksums = (REPO / "boot/busybox-sources.sha256").read_text()
     require((src / "busybox-sources.sha256").read_text() == checksums, "untrusted source manifest")
     extras = {"busybox-sources.sha256", "port.tar.gz", f"linux-{kernel}.tar.gz"}
+    camera, = [name for name in expected if name.startswith("spacewar-camera_")]
+    source = camera.removesuffix("_arm64.deb") + ".orig.tar.gz"
+    extras.add(source)
     for row in checksums.splitlines():
         sha, name = row.split()
         require(digest(src / name) == sha, "wrong busybox/glibc source")
@@ -50,6 +53,9 @@ def validate_input(src, expected):
         path = src / name
         require(path.is_file() and not path.is_symlink() and listed[name] == digest(path),
                 "wrong hash: " + name)
+    bound = subprocess.check_output(["dpkg-deb", "-f", src / camera,
+                                     "X-Spacewar-Camera-Source-SHA256"], text=True).strip()
+    require(bound == listed[source], "camera source mismatch")
     return extras
 
 

@@ -5,7 +5,7 @@ set -euo pipefail
 src=$(realpath -e "${1:?RELEASE_DIR}")
 out=$(realpath -m "${2:?ARTIFACT_DIR}")
 mkdir "$out"
-cp "$src"/{*.deb,SHA256SUMS,port.tar.gz,linux-*.tar.gz,busybox*,glibc*} "$out/"
+cp "$src"/{*.deb,SHA256SUMS,port.tar.gz,linux-*.tar.gz,spacewar-camera_*.orig.tar.gz,busybox*,glibc*} "$out/"
 python3 -B - "$out" <<'PY'
 import sys
 from pathlib import Path

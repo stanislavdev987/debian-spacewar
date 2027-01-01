@@ -18,7 +18,7 @@ DIST = Path("dists") / SUITE
 INDEX = Path("main/binary-arm64")
 POOL = Path("pool/main")
 TTL = 21 * 86400
-PKG = r"(?:spacewar-(?:system|hardware|desktop|workstation|boot-manager|bootctrl|initramfs)|linux-(?:image|dtb)-spacewar|(?:spacewar-(?:boot|initramfs)|linux-(?:image|dtb)-spacewar)-[0-9]+(?:\.[0-9]+){2}-spacewar[0-9]+)"
+PKG = r"(?:spacewar-(?:system|hardware|desktop|workstation|camera|boot-manager|bootctrl|initramfs)|linux-(?:image|dtb)-spacewar|(?:spacewar-(?:boot|initramfs)|linux-(?:image|dtb)-spacewar)-[0-9]+(?:\.[0-9]+){2}-spacewar[0-9]+)"
 VERSION = r"[0-9][0-9a-zA-Z.~+-]*"
 
 

@@ -661,10 +661,10 @@ libepoxy	1.5.10-2	e17c2688adb989257d239d39392495e43b645863f68ef83c58b4f4f3b8a706
 libevdev	1.13.4+dfsg-1	28d60890c0b655bd1b39e3a0e8edd57e37121f48d277eb09acabbe6787883eea	9300	pool/main/libe/libevdev/libevdev_1.13.4+dfsg-1.debian.tar.xz	libevdev2
 libevdev	1.13.4+dfsg-1	be3456ab8289e53c9f13b6dfef10349b4f551f5d365cb58b7dd29d42488cd897	349892	pool/main/libe/libevdev/libevdev_1.13.4+dfsg.orig.tar.xz	libevdev2
 libevdev	1.13.4+dfsg-1	d77bb6b1d21cdd8a503c141d7bbde9a4dfb8cc5a7003c63678b85e0d0bf4ef51	2260	pool/main/libe/libevdev/libevdev_1.13.4+dfsg-1.dsc	libevdev2
-libevent	2.1.13-stable-1~deb13u1	3b463c05c4c3a59bffadb1aebbede846b182a96ecaf0f25a0d248e69315c17bc	2366	pool/main/libe/libevent/libevent_2.1.13-stable-1~deb13u1.dsc	libevent-core-2.1-7t64
-libevent	2.1.13-stable-1~deb13u1	4fe2cae89d3596fb50381f68d1add2ca371f187b6f15c381e16e36e0f89b6102	18148	pool/main/libe/libevent/libevent_2.1.13-stable-1~deb13u1.debian.tar.xz	libevent-core-2.1-7t64
-libevent	2.1.13-stable-1~deb13u1	d875a6a702adbd0bb28e99e0add5cd9558514d4167068374a3d1676fa9fb31e0	833	pool/main/libe/libevent/libevent_2.1.13-stable.orig.tar.gz.asc	libevent-core-2.1-7t64
-libevent	2.1.13-stable-1~deb13u1	f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c	1126525	pool/main/libe/libevent/libevent_2.1.13-stable.orig.tar.gz	libevent-core-2.1-7t64
+libevent	2.1.13-stable-1~deb13u1	3b463c05c4c3a59bffadb1aebbede846b182a96ecaf0f25a0d248e69315c17bc	2366	pool/main/libe/libevent/libevent_2.1.13-stable-1~deb13u1.dsc	libevent-2.1-7t64,libevent-core-2.1-7t64,libevent-pthreads-2.1-7t64
+libevent	2.1.13-stable-1~deb13u1	4fe2cae89d3596fb50381f68d1add2ca371f187b6f15c381e16e36e0f89b6102	18148	pool/main/libe/libevent/libevent_2.1.13-stable-1~deb13u1.debian.tar.xz	libevent-2.1-7t64,libevent-core-2.1-7t64,libevent-pthreads-2.1-7t64
+libevent	2.1.13-stable-1~deb13u1	d875a6a702adbd0bb28e99e0add5cd9558514d4167068374a3d1676fa9fb31e0	833	pool/main/libe/libevent/libevent_2.1.13-stable.orig.tar.gz.asc	libevent-2.1-7t64,libevent-core-2.1-7t64,libevent-pthreads-2.1-7t64
+libevent	2.1.13-stable-1~deb13u1	f7e9383b8c0baa81b687e5b5eecc01beefaf1b19b64151d95ed61647fe7a315c	1126525	pool/main/libe/libevent/libevent_2.1.13-stable.orig.tar.gz	libevent-2.1-7t64,libevent-core-2.1-7t64,libevent-pthreads-2.1-7t64
 libexif	0.6.25-1+deb13u1	807f8e0e2da5182d824808aa5a22e24c032be58ed951b23539d1c2aebb86b319	2127	pool/main/libe/libexif/libexif_0.6.25-1+deb13u1.dsc	libexif12
 libexif	0.6.25-1+deb13u1	ad1b1a2555cc911f8e04a601f2edeb4987f71846c6c9e827d52d460ff4a4bccf	13744	pool/main/libe/libexif/libexif_0.6.25-1+deb13u1.debian.tar.xz	libexif12
 libexif	0.6.25-1+deb13u1	ee0795432c20d2fdb2a8a579dd6fc0e19d402e36f14f42c03ab60d2345950f09	1253324	pool/main/libe/libexif/libexif_0.6.25.orig.tar.gz	libexif12

@@ -66,7 +66,7 @@ done
 matrix=runpy.run_path(str(root/'extras/ci/public.py'))['expected']('full' if full else 'base')
 local=dict(matrix.values())
 if len(local)!=len(matrix):sys.exit('Дубликат локального пакета')
-debian_count=880 if full else 824
+debian_count=882 if full else 824
 if full:
     overlay=local['spacewar-system']
     assert overlay==local['spacewar-hardware']==local['spacewar-desktop']
@@ -74,13 +74,15 @@ if full:
     data['ci/overlay']=data['ci/overlay'].replace('0.1.0-1',overlay)
     data['kernel/configure']+='\nbash "$p/../extras/network/merge-kernel.sh"\n'
     data['ci/overlay']+='\nbash extras/package.sh "$out"\nbash extras/slot-confirm/package-overlay.sh "$out"\n'
+    camera,=[name for name,(pkg,_) in matrix.items() if pkg=='spacewar-camera']
+    data['ci/overlay']+=f'install -m644 "camera-arm64/{camera}" "$out/"\n'
     finish='bash extras/ci/finish-image "$out"\n'
     if data['ci/build-root'].count(finish)!=1:sys.exit('Требуется единственная точка проверки bootctrl')
     data['ci/build-root']=data['ci/build-root'].replace(finish,
         'python3 -B extras/slot-confirm/validate-integration.py "$out/spacewar-bootctrl_'+local['spacewar-bootctrl']+'_arm64.deb" --image "$out/rootfs.img"\n'
         +finish)
     data['base/packages.sha256']+=read('extras/packages.sha256')
-    data['ci/fetch.py']=data['ci/fetch.py'].replace('len(names)==824','len(names)==880')
+    data['ci/fetch.py']=data['ci/fetch.py'].replace('len(names)==824','len(names)==882')
     data['ci/check']=data['ci/check'].replace("'base/packages.txt']","'base/packages.txt','extras/packages.txt']")
     data['ci/verify-root.py']=data['ci/verify-root.py'].replace("'openssh-server']:","'openssh-server','spacewar-workstation','systemd-resolved','wireguard-tools','strongswan-nm','network-manager-openvpn','tmux','screen']:")
     data['base/finalize']=data['base/finalize'].replace('dpkg-query -W >',read('extras/finalize').replace('0.1.1-1',local['spacewar-workstation'])+'\ndpkg-query -W >')
@@ -89,7 +91,7 @@ data['ci/verify-root.py']+='\nfor name,version in '+repr(local)+'''.items():
     assert re.search(r'^'+re.escape(name)+r'(:arm64)?\\t'+re.escape(version)+r'$',manifest,re.M),(name,version)
 '''
 files=[s.split()[1].rsplit('/',1)[1] for s in data['base/packages.sha256'].splitlines()]
-if len(files)!=(880 if full else 824) or len(set(files))!=len(files):sys.exit('Нарушена целостность набора пакетов')
+if len(files)!=debian_count or len(set(files))!=len(files):sys.exit('Нарушена целостность набора пакетов')
 data={k:v for k,v in data.items() if digest(v)!=original[k]}
 if len(data)!=(10 if full else 5):sys.exit('Не все изменения применимы')
 if args[0]=='--apply':

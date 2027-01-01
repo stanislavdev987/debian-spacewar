@@ -51,25 +51,28 @@ SPA plugin: PipeWire 1.4.2 (MIT, see pipewire-COPYING and pipewire-LICENSE).
 Spacewar calibration and packaging: GPL-2.0-only, see spacewar-LICENSE. Other scripts as marked.
 END
 cp /project-LICENSE "$doc/spacewar-LICENSE"
-version="0.8.0+spacewar.${GITHUB_RUN_ID:?}.${GITHUB_RUN_ATTEMPT:?}"
+version=${SPACEWAR_CAMERA_VERSION:?}
+[[ $version == "0.8.0+spacewar.${GITHUB_RUN_ID:?}" ]]
 cat > "$root/DEBIAN/control" <<END
 Package: spacewar-camera
 Version: $version
 Architecture: arm64
 Maintainer: Spacewar Debian builders <root@localhost>
 Depends: libc6 (>= 2.38), libstdc++6 (>= 14), libgcc-s1, libegl1, libgles2, libssl3t64, libudev1, libyaml-0-2, libjpeg62-turbo, libevent-2.1-7t64, libevent-pthreads-2.1-7t64, python3, pipewire, wireplumber, libspa-0.2-modules (>= 1.4), libspa-0.2-modules (<< 1.5)
-Recommends: snapshot, libegl-mesa0, libgl1-mesa-dri
+Recommends: gnome-snapshot, libegl-mesa0, libgl1-mesa-dri
 Description: Isolated Spacewar camera stack for Nothing Phone (1)
  Private libcamera Simple pipeline, SoftISP, PipeWire SPA plugin and local
  A063 calibration reader. No vendor files or per-device data are included.
 END
 test ! -e "$lib/libcamera/ipa/ipa_vimc.so"
 if find "$root" \( -name '*.pem' -o -name '*.bin' -o -name '*.key' \) | grep .; then exit 1; fi
-dpkg-deb --root-owner-group -b "$root" "/out/spacewar-camera_${version}_arm64.deb"
 # Include exactly the fetched, patched trees, build recipe and patch authorship.
 mkdir sources
 cp -a /src sources/camera
 cp /project-LICENSE sources/LICENSE
 mv libcamera pipewire marathon sources/
 tar -czf "/out/spacewar-camera_${version}.orig.tar.gz" sources
+source_sha=$(sha256sum "/out/spacewar-camera_${version}.orig.tar.gz")
+printf 'X-Spacewar-Camera-Source-SHA256: %s\n' "${source_sha%% *}" >> "$root/DEBIAN/control"
+dpkg-deb --root-owner-group -b "$root" "/out/spacewar-camera_${version}_arm64.deb"
 (cd /out; sha256sum *.deb *.tar.gz > SHA256SUMS)

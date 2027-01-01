@@ -30,6 +30,9 @@ with tempfile.TemporaryDirectory() as d:
     ver='0.2.2-4'+('+ci'+num if num else '')
     assert pack['spacewar-bootctrl_'+ver+'_arm64.deb']==('spacewar-bootctrl',ver)
     assert not any(n.startswith('spacewar-bootctrl_') for n in expected('base'))
+    camera_version='0.8.0+spacewar.'+(num or '0')
+    assert pack['spacewar-camera_'+camera_version+'_arm64.deb']==('spacewar-camera',camera_version)
+    assert not any(n.startswith('spacewar-camera_') for n in expected('base'))
     for profile in ('base','full'):
         items=expected(profile)
         names={p for p,v in items.values()}
@@ -89,12 +92,12 @@ with patch.dict(os.environ):
         cfg=network_config()
         assert cfg.count('CONFIG_LOCALVERSION=')==1 and f'CONFIG_LOCALVERSION="-spacewar{run}"' in cfg
         current=expected('full')
-        assert len(current)==len(prior)==13 and not (set(prior) & set(current))
+        assert len(current)==len(prior)==14 and not (set(prior) & set(current))
         assert expected('base')==base
         assert runpy.run_path(str(REPO/'extras/slot-confirm/validate-integration.py'))['DEB'] in current
         old,new=dict(prior.values()),dict(current.values())
         common=set(old)&set(new)
-        assert len(common)==9 and len([p for p in new if p.endswith('-spacewar'+run)])==4
+        assert len(common)==10 and len([p for p in new if p.endswith('-spacewar'+run)])==4
         for name in common:
             subprocess.run(['dpkg','--compare-versions',new[name],'gt',old[name]],check=True)
         prior=current
@@ -103,4 +106,4 @@ with patch.dict(os.environ):
         try: expected('full')
         except SystemExit: pass
         else: raise AssertionError('Invalid build id accepted')
-print('SPACEWAR_ABI_UPGRADE_OK: 13 unique DEBs, 9 monotone upgrades, 4 parallel ABI packages')
+print('SPACEWAR_ABI_UPGRADE_OK: 14 unique DEBs, 10 monotone upgrades, 4 parallel ABI packages')

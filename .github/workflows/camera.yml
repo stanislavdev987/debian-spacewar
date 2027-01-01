@@ -1,14 +1,18 @@
 name: Spacewar camera • Debian 13 ARM64
 on:
-  push:
-    branches: [feat/camera-stack]
+  pull_request:
     paths: ['camera/**', '.github/workflows/camera.yml', 'kernel/**']
   workflow_dispatch:
+  workflow_call:
+    inputs:
+      integrated:
+        type: boolean
+        default: false
 permissions:
   contents: read
 concurrency:
-  group: camera-${{ github.ref }}
-  cancel-in-progress: true
+  group: camera-${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ !inputs.integrated }}
 jobs:
   camera:
     runs-on: ubuntu-24.04-arm
@@ -19,8 +23,12 @@ jobs:
           persist-credentials: false
       - name: libcamera, software ISP, PipeWire SPA
         run: |
+          set -euo pipefail
           mkdir out
-          docker run --rm --env GITHUB_ACTIONS=true --env GITHUB_RUN_ID --env GITHUB_RUN_ATTEMPT \
+          export SPACEWAR_BUILD_ID=$GITHUB_RUN_ID
+          SPACEWAR_CAMERA_VERSION=$(python3 -IB extras/ci/public.py --version spacewar-camera)
+          export SPACEWAR_CAMERA_VERSION
+          docker run --rm --env GITHUB_ACTIONS=true --env GITHUB_RUN_ID --env SPACEWAR_CAMERA_VERSION \
             --mount "type=bind,src=$PWD/out,dst=/out" --mount "type=bind,src=$PWD/LICENSE,dst=/project-LICENSE,readonly" \
             --mount "type=bind,src=$PWD/camera,dst=/src,readonly" \
             debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
@@ -33,12 +41,15 @@ jobs:
               bash /src/build.sh
               bash /src/package.sh
             '
+          python3 -B camera/check-artifact.py out
       - name: Clean install, upgrade, ABI and rollback
         run: |
-          docker run --rm --env GITHUB_ACTIONS=true --mount "type=bind,src=$PWD/out,dst=/out,readonly" \
+          docker run --rm --mount "type=bind,src=$PWD/packaging/apt,dst=/apt-test,readonly" \
+            --mount "type=bind,src=$PWD/extras/package.sh,dst=/workstation.sh,readonly" \
+            --env GITHUB_ACTIONS=true --mount "type=bind,src=$PWD/out,dst=/out,readonly" \
             --mount "type=bind,src=$PWD/camera,dst=/src,readonly" \
             debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
-            bash /src/test-package.sh
+            bash -euc 'bash /src/test-package.sh && bash /src/test-apt.sh'
       - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
         with:
           name: spacewar-camera-arm64
@@ -46,6 +57,7 @@ jobs:
           if-no-files-found: error
           retention-days: 14
   drivers:
+    if: ${{ !inputs.integrated }}
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 25
     steps:

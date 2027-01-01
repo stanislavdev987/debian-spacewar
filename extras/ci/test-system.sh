@@ -32,6 +32,12 @@ driver 'hid:b0003g0004v00001234p00005678' hid_multitouch
 driver fs-exfat exfat
 driver fs-ntfs3 ntfs3
 if dpkg-query -W spacewar-workstation >/dev/null 2>&1; then
+    test "$(dpkg-query -W -f='${Recommends}' spacewar-workstation)" = spacewar-camera
+    spacewar-cam --version | grep -F '0.8.0+spacewar'
+    spacewar-camera --help >/dev/null
+    test -e /usr/lib/systemd/system/multi-user.target.wants/spacewar-camera.service
+    test ! -e /var/lib/spacewar-camera/tuning.json
+    echo SPACEWAR_CAMERA_ROOTFS_OK
     driver 'usb:v10C4pEA60d0100dc00dsc00dp00icFFisc00ip00in00' cp210x
     driver 'usb:v1A86p7523d0100dc00dsc00dp00icFFisc01ip02in00' ch341
     driver 'usb:v0403p6001d0100dc00dsc00dp00icFFiscFFipFFin00' ftdi_sio
