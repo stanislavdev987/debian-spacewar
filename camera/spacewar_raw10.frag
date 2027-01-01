@@ -122,7 +122,7 @@ void main(void)
 	float hi = max(0.001, peak(highs));
 	float green = highs.g / hi;
 	float slope = 1.0 - dot(luma, base) / max(0.001, dot(luma, highs));
-	float neutral = smoothstep(0.68, 0.90, -peak(-highs) / hi);
+	float neutral = smoothstep(0.75, 0.92, -peak(-highs) / hi);
 	float fringe = smoothstep(0.045, 0.23, slope) * neutral * smoothstep(0.08, 0.27, hi);
 	float foot = smoothstep(0.68, 0.88, slope) * smoothstep(0.04, 0.16, hi)
 	             * smoothstep(0.35, 0.68, green);
