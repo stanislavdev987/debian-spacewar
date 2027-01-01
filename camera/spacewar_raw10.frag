@@ -138,6 +138,9 @@ void main(void)
 	float white = clipped
 	              * smoothstep(0.72, 0.97, min(highs.r, highs.b))
 	              * smoothstep(0.28, 0.50, green);
+	/* If every RAW channel has clipped, its ratios carry no colour
+	 * information even under a very warm illuminant. */
+	white = max(white, smoothstep(0.90, 0.99, -peak(-brightest)));
 	rgb = ccm * mix(rgb, vec3(dot(luma, rgb)), max(white, max(fringe, foot)));
 
 	/* Colour differences at the read-noise floor are unreliable.

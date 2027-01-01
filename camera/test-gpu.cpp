@@ -91,6 +91,21 @@ class DebayerEGLTest
 			auto magenta = row + 29 * 4;
 			CHECK(magenta[0] > magenta[1] + 85 && magenta[2] > magenta[1] + 85);
 		}
+		if (intensity == 3.0 && !soft) {
+			/* The plateau clipped all channels. Extreme warm-light
+			 * gains must not turn it magenta or cyan. */
+			for (double red : { 0.83, 1.01 }) {
+				params.gains = { { red, 1.0, 3.3 } };
+				frame += 3;
+				gpu.process(frame, &input, &output, params);
+				CHECK(output.metadata().status == FrameMetadata::FrameSuccess);
+				glReadPixels(0, 0, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, rgb.data());
+				CHECK(glGetError() == GL_NO_ERROR);
+				auto white = &rgb[(15 * 32 + 15) * 4];
+				CHECK(white[1] > 230 && std::abs(white[0] - white[1]) < 4 &&
+				      std::abs(white[2] - white[1]) < 4);
+			}
+		}
 	}
 
 public:
@@ -251,7 +266,7 @@ public:
 				}
 			}
 		}
-		CHECK(inputs == 130 && outputs == 130 && events == 130);
+		CHECK(inputs == 146 && outputs == 146 && events == 146);
 		munmap(const_cast<SwIspStats *>(stats), sizeof(SwIspStats));
 	}
 };
