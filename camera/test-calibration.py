@@ -173,4 +173,5 @@ def fixture(out):
         tuning = dict(black=4096, near=.1, gains=[[2800, 1.5, 2], [6500, 2, 1.5]],
                       ccms=[[ct, [1, 0, 0, 0, 1, 0, 0, 0, 1]] for ct in (3000, 6500)])
         data = cam['calibration'](name, eeprom())
-        cam['write_atomic'](Path(out, name + '.yaml'), cam['render'](name, tuning, data), 0o644)
+        for suffix, profile, blocks in [('', tuning, data), ('-eeprom', None, data), ('-neutral', None, {})]:
+            cam['write_atomic'](Path(out, name + suffix + '.yaml'), cam['render'](name, profile, blocks), 0o644)

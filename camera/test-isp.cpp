@@ -7,6 +7,7 @@
 #include <dlfcn.h>
 #include <iostream>
 #include <memory>
+#include <string>
 #include <sys/mman.h>
 #include <unistd.h>
 #include <vector>
@@ -53,7 +54,9 @@ struct Sensor {
 	}
 };
 
-static void test(decltype(&ipaCreate) create, const Sensor &s, int peak)
+enum class Profile { Full, Eeprom, Neutral };
+
+static void test(decltype(&ipaCreate) create, const Sensor &s, int peak, Profile profile = Profile::Full)
 {
 	std::cout << s.model << " gain " << s.min << ".." << s.max << " peak " << peak << std::endl;
 	auto helper = CameraSensorHelperFactoryBase::create(s.legacy ? "s5kjn1-legacy" : s.model);
@@ -77,7 +80,7 @@ static void test(decltype(&ipaCreate) create, const Sensor &s, int peak)
 		  { &blank, ControlInfo(128, 32000, 128) } }, ids
 	};
 	ControlInfoMap lens;
-	if (peak >= 0)
+	if (std::string(s.model) != "imx471")
 		lens = ControlInfoMap{ { { &focus, ControlInfo(0, s.min ? 1023 : 4095, 0) } }, lensIds };
 	IPACameraSensorInfo info{};
 	info.model = s.model;
@@ -94,10 +97,12 @@ static void test(decltype(&ipaCreate) create, const Sensor &s, int peak)
 	std::unique_ptr<IPASoftIspInterface> ipa(static_cast<IPASoftIspInterface *>(create()));
 	ControlInfoMap camera;
 	bool ccm = false, lsc = false;
-	std::string file = std::string("/tmp/fixture/") + s.model + ".yaml";
+	const char *suffix = profile == Profile::Full ? "" : profile == Profile::Eeprom ? "-eeprom" : "-neutral";
+	std::string file = std::string("/tmp/fixture/") + s.model + suffix + ".yaml";
 	CHECK(ipa->init(IPASettings{ file, s.model }, stats.fd, params.fd, info, sensor,
 			lens, &camera, &ccm, &lsc) == 0);
-	CHECK(ccm && lsc);
+	CHECK(ccm == (profile == Profile::Full));
+	CHECK(lsc == (profile != Profile::Neutral));
 	IPAConfigInfo config{};
 	config.sensorInfo = info;
 	config.sensorControls = sensor;
@@ -145,7 +150,8 @@ static void test(decltype(&ipaCreate) create, const Sensor &s, int peak)
 		CHECK(p.gains.r() > 0 && p.gains.b() > 0);
 		CHECK(std::abs(p.blackLevel.g() - 16.0 / 255) < 0.0001);
 		if (frame == 10) {
-			CHECK(p.lscLut[0] == 255 && p.lscLut[144 * 4] == 64);
+			if (lsc)
+				CHECK(p.lscLut[0] == 255 && p.lscLut[144 * 4] == 64);
 			CHECK(p.gains.r() < 3 && p.gains.b() < 3);
 		}
 		double ev = applied.lines * s.gain(applied.code);
@@ -196,5 +202,13 @@ int main()
 	}
 	test(create, { "s5kjn1", 1, 64, 44, true }, 470);
 	test(create, { "imx471", 0, 978, 22, false }, -1);
+	/* Fresh APT install, both before importing tuning and without EEPROM.
+	 * An actuator must stay idle when its individual limits are unavailable. */
+	for (auto profile : { Profile::Eeprom, Profile::Neutral }) {
+		int peak = profile == Profile::Eeprom ? 470 : -1;
+		test(create, { "imx766", 0, 16128, 48, false }, peak, profile);
+		test(create, { "s5kjn1", 32, 2048, 44, false }, peak, profile);
+		test(create, { "imx471", 0, 978, 22, false }, -1, profile);
+	}
 	return 0;
 }
