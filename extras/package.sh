@@ -9,6 +9,7 @@ version=$(python3 -IB ci/public.py --version spacewar-workstation)
 root=$(mktemp -d)
 trap 'rm -rf -- "$root"' EXIT
 bash touch/install.sh "$root"
+bash greeter/install.sh "$root"
 bash backgrounds/install.sh "$root"
 bash build-server/install.sh --stage "$root"
 bash network/install.sh --stage "$root"
@@ -22,7 +23,7 @@ Architecture: arm64
 Section: admin
 Priority: optional
 Maintainer: Spacewar Debian builders <root@localhost>
-Depends: spacewar-desktop, spacewar-system, openssh-server, openssh-client, sudo, util-linux, iproute2, python3, systemd, gnome-shell (>= 48~), gnome-shell (<< 49~), $(paste -sd, packages.txt)
+Depends: spacewar-desktop, spacewar-system, openssh-server, openssh-client, sudo, util-linux, iproute2, python3, systemd, accountsservice, python3-gi, gir1.2-accountsservice-1.0, gir1.2-polkit-1.0, gnome-shell (>= 48~), gnome-shell (<< 49~), $(paste -sd, packages.txt)
 Recommends: spacewar-camera
 Description: Desktop touch controls, build server and network tools for Spacewar
  SSH and restricted routing are configured only by explicit local action.

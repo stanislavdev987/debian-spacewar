@@ -1,0 +1,55 @@
+name: Spacewar login in GDM
+on:
+  workflow_dispatch:
+  push:
+    branches-ignore: [main]
+    paths:
+      - extras/greeter/**
+      - extras/package.sh
+      - .github/workflows/greeter.yml
+  pull_request:
+    paths:
+      - extras/greeter/**
+      - extras/touch/spacewar-touch@spacewar.local/keys.js
+      - extras/touch/spacewar-touch@spacewar.local/logic.js
+      - extras/touch/spacewar-touch@spacewar.local/stylesheet.css
+      - extras/package.sh
+      - .github/workflows/greeter.yml
+permissions:
+  contents: read
+concurrency:
+  group: greeter-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  greeter:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 12
+    env:
+      SPACEWAR_BUILD_ID: ${{ github.run_id }}
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Check both profiles and package the workstation
+        run: |
+          set -euo pipefail
+          python3 -B extras/prepare.py --check full
+          python3 -B extras/prepare.py --check base
+          python3 -B extras/greeter/test.py
+          bash extras/package.sh "$RUNNER_TEMP/payload"
+      - name: LoginDialog and on-screen keyboard in GNOME Shell 48
+        run: |
+          set -euo pipefail
+          mkdir -m777 "$RUNNER_TEMP/shots"
+          docker run --rm -e SPACEWAR_DISPOSABLE=1 \
+            --mount "type=bind,src=$PWD,dst=/src,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/payload,dst=/payload,readonly" \
+            --mount "type=bind,src=$RUNNER_TEMP/shots,dst=/shots" \
+            debian:trixie-slim@sha256:8aa5a7bf5a1955bddbe7d74fcdd0b91ab30e74362a8b73af672b0481b35b44a0 \
+            bash /src/extras/greeter/ci/shell.sh
+      - uses: actions/upload-artifact@b7c566a772e6b6bfb58ed0dc250532a479d7789f
+        if: always()
+        with:
+          name: greeter-synthetic
+          path: ${{ runner.temp }}/shots/*.png
+          retention-days: 3

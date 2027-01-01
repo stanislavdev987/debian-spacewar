@@ -1,0 +1,3 @@
+[org/gnome/shell]
+enabled-extensions=['spacewar-greeter@spacewar.local']
+allow-extension-installation=false

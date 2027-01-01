@@ -170,6 +170,15 @@ if (( !base )); then
     assert_package spacewar-workstation
     ctrl=$(dpkg-query -W -f='${Version}' spacewar-bootctrl)
     dpkg-query -W -f='${Depends}\n' spacewar-boot-manager | grep -Fq "spacewar-bootctrl (= $ctrl)"
+    guest=spacewar-greeter@spacewar.local
+    ui=/usr/share/gnome-shell/extensions/$guest
+    test -x /usr/lib/spacewar/greeter-add-user
+    for part in extension.js accounts.js geometry.js logic.js keys.js stylesheet.css metadata.json; do
+        test -s "$ui/$part"
+    done
+    grep -Fxq "enabled-extensions=['$guest']" /usr/share/gdm/dconf/99-spacewar-greeter
+    grep -Fxq "allow-extension-installation=false" /usr/share/gdm/dconf/99-spacewar-greeter
+    [[ $(gsettings get org.gnome.shell enabled-extensions) != *"$guest"* ]]
     UUID=spacewar-touch@spacewar.local
     active=$(gsettings get org.gnome.shell enabled-extensions)
     [[ "$active" != *"'$UUID'"* ]]

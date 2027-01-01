@@ -1,0 +1,177 @@
+/* SPDX-License-Identifier: MIT */
+/* Shared keyboard and arrow styles precede this file. Scope all other rules to GDM. */
+.login-dialog.swg-login {
+    background-color: #120816;
+    background-image: url("file:///usr/share/backgrounds/spacewar/rassvet.jpg");
+    background-size: cover;
+    color: #ffffff;
+}
+#panel.swg-panel {
+    background-color: transparent;
+    color: #ffffff;
+    box-shadow: none;
+}
+#panel.swg-panel .panel-button {
+    color: #ffffff;
+    min-width: 44px;
+    min-height: 44px;
+    padding: 0 4px;
+    border-radius: 22px;
+}
+#panel.swg-panel .panel-button:active,
+#panel.swg-panel .panel-button:focus {
+    background-color: #4a2149;
+}
+.swg-clock {
+    color: #ffffff;
+    spacing: 2px;
+}
+.swg-date {
+    color: #fde8f3;
+    font-size: 23px;
+    font-weight: 500;
+    text-shadow: 0 1px 8px rgba(0,0,0,0.5);
+}
+.swg-time {
+    font-size: 124px;
+    font-weight: 600;
+    letter-spacing: -4px;
+    text-shadow: 0 1px 12px rgba(0,0,0,0.4);
+}
+.swg-wide .swg-date { font-size: 20px; }
+.swg-wide .swg-time { font-size: 118px; }
+.swg-login .login-dialog-prompt-layout {
+    width: 420px;
+    spacing: 10px;
+}
+.swg-identity {
+    spacing: 12px;
+    margin-bottom: 8px;
+}
+.swg-avatar {
+    background-color: #ff8cc4;
+    color: #2a0f2b;
+    width: 96px;
+    height: 96px;
+    icon-size: 96px;
+    border-radius: 48px;
+    font-size: 42px;
+    font-weight: 600;
+    box-shadow: 0 4px 20px rgba(16,7,25,0.2);
+}
+.swg-row { spacing: 8px; }
+.swg-row StIcon { icon-size: 20px; color: #ffbedf; }
+.swg-name {
+    color: #ffffff;
+    font-weight: 600;
+    font-size: 25px;
+    max-width: 320px;
+    text-shadow: 0 1px 6px rgba(0,0,0,0.8);
+}
+.swg-who { border-radius: 24px; }
+.swg-who:focus, .swg-who:active { background-color: rgba(74,33,73,0.78); }
+.swg-login .swg-capsule {
+    margin: 0 14px;
+    padding: 0 6px 0 12px;
+    min-height: 58px;
+    spacing: 4px;
+    border-radius: 30px;
+    border: 1px solid #ff8cc4;
+    background-color: #4a2149;
+}
+.swg-login .swg-capsule .login-dialog-prompt-entry,
+.swg-login .swg-capsule .login-dialog-prompt-entry:focus,
+.swg-login .swg-capsule .login-dialog-prompt-entry:hover,
+.swg-login .swg-capsule .login-dialog-prompt-entry:insensitive {
+    background-color: transparent;
+    box-shadow: none;
+    color: #ffffff;
+    border: 0;
+    font-size: 18px;
+}
+.swg-login .login-dialog-prompt-entry StLabel { color: #f3d3e5; }
+.swg-login .login-dialog-message {
+    color: #fff0f8;
+    font-size: 16px;
+    font-weight: 500;
+    min-height: 0;
+    text-shadow: 0 1px 6px rgba(0,0,0,0.9);
+}
+.swg-actions { margin-top: 8px; }
+.swg-action {
+    color: #fde8f3;
+    background-color: rgba(38,14,41,0.94);
+    border: 1px solid rgba(255,172,214,0.25);
+    min-height: 46px;
+    padding: 0 13px;
+    font-size: 16px;
+    font-weight: 500;
+    border-radius: 24px;
+}
+.swg-action:active, .swg-action:focus, .swg-action:hover {
+    background-color: #4a2149;
+    border-color: #ff8cc4;
+}
+.swg-session { max-width: 96px; }
+.swg-wide .swg-name { font-size: 22px; max-width: 270px; }
+.swg-wide .swg-capsule { min-height: 52px; }
+.swg-compact .swg-avatar {
+    width: 56px;
+    height: 56px;
+    border-radius: 28px;
+    icon-size: 56px;
+    font-size: 24px;
+}
+.swg-login.swg-compact .login-dialog-prompt-layout { spacing: 4px; }
+.swg-compact .swg-actions { margin-top: 4px; }
+.swg-compact .swg-identity { margin-bottom: 4px; }
+.swg-login .login-dialog-user-selection-box {
+    padding-top: 68px;
+    padding-bottom: 68px;
+    spacing: 12px;
+}
+.swg-login .login-dialog-user-list-view { width: 400px; }
+.swg-login .login-dialog-user-list-item, .swg-login .login-dialog-not-listed-button {
+    background-color: #2b1530;
+    color: #ffffff;
+    border-radius: 22px;
+    min-height: 44px;
+}
+.swg-login .login-dialog-user-list-item:focus,
+.swg-login .login-dialog-user-list-item:hover,
+.swg-login .login-dialog-not-listed-button:focus {
+    background-color: #4a2149;
+    box-shadow: inset 0 0 0 2px #ff8cc4;
+}
+.swg-add.modal-dialog {
+    background-color: #27132e;
+    color: #ffffff;
+    border-radius: 30px;
+    padding: 22px;
+    spacing: 16px;
+}
+.swg-add .modal-dialog-content-box { width: 370px; spacing: 12px; padding: 0; }
+.swg-add .swg-title { font-size: 22px; font-weight: 600; }
+.swg-add .swg-note { font-size: 15px; color: #fde8f3; }
+.swg-add StEntry {
+    min-height: 44px;
+    font-size: 17px;
+    padding: 0 14px;
+    background-color: #4a2149;
+    border-radius: 22px;
+    border: 1px solid #c3689f;
+    color: #ffffff;
+}
+.swg-add StEntry:focus { border-color: #ff8cc4; }
+.swg-add .modal-dialog-button {
+    background-color: #4a2149;
+    color: #ffffff;
+    padding: 0 12px;
+    min-height: 44px;
+    border-radius: 22px;
+}
+.swg-add .modal-dialog-button:last-child { background-color: #ff8cc4; color: #2a0f2b; }
+.swg-add.swg-short { padding: 8px 18px; spacing: 6px; }
+.swg-add.swg-short .modal-dialog-content-box { width: 520px; spacing: 5px; }
+.swg-add.swg-short .swg-title { font-size: 17px; }
+.swg-add.swg-short .swg-note { font-size: 14px; }

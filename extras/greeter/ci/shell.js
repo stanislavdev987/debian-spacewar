@@ -1,0 +1,196 @@
+// SPDX-License-Identifier: MIT
+// Only in the throw-away, headless Shell. Exercise the real LoginDialog actors,
+// native session menu and OSK against an inert user list. No PAM or credentials.
+import AccountsService from 'gi://AccountsService';
+import Gio from 'gi://Gio';
+import GLib from 'gi://GLib';
+import GObject from 'gi://GObject';
+import Shell from 'gi://Shell';
+import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {sleep, disableHelperAutoExit} from 'resource:///org/gnome/shell/ui/scripting.js';
+import {LoginDialog} from 'resource:///org/gnome/shell/gdm/loginDialog.js';
+import {AuthPrompt, AuthPromptStatus} from 'resource:///org/gnome/shell/gdm/authPrompt.js';
+
+const UUID = 'spacewar-greeter@spacewar.local';
+const Demo = GObject.registerClass({Signals: {changed: {}}}, class DemoAccount extends GObject.Object {
+    _init(login, name, last, locked = false) {
+        super._init();
+        Object.assign(this, {login, name, last, locked});
+    }
+    get is_loaded() { return true; }
+    is_system_account() { return false; }
+    is_logged_in() { return false; }
+    get_locked() { return this.locked; }
+    get_real_name() { return this.name; }
+    get_user_name() { return this.login; }
+    get_login_time() { return this.last; }
+    get_password_mode() { return AccountsService.UserPasswordMode.REGULAR; }
+    get_icon_file() { return null; }
+});
+
+let selection;
+export function init() {
+    if (GLib.getenv('GDM_GREETER_TEST') !== '1' || Main.sessionMode.currentMode !== 'gdm')
+        throw new Error('test greeter required');
+    LoginDialog.prototype._ensureUserListLoaded = function () {
+        if (this._userListLoaded)
+            return;
+        this._userListLoaded = true;
+        this._greeter = {call_select_session_sync(id) { selection = id; }};
+        this._userList.addUser(new Demo('anna', 'Анна', 3));
+        this._userList.addUser(new Demo('spacewar', 'Spacewar', 7));
+        this._userList.addUser(new Demo('locked', 'Hidden', 12, true));
+    };
+    AuthPrompt.prototype.begin = function () {
+        this.verificationStatus = AuthPromptStatus.VERIFYING;
+        this._updateEntry(true);
+        this.setQuestion('Пароль');
+        this.updateSensitivity(true);
+        this.emit('prompted');
+    };
+}
+export function finish() {}
+export const METRICS = {};
+const must = (v, message) => { if (!v) throw new Error(message); };
+const dest = 'org.gnome.Mutter.DisplayConfig';
+function call(method, args = null) {
+    return new Promise((resolve, reject) => Gio.DBus.session.call(dest, '/org/gnome/Mutter/DisplayConfig',
+        dest, method, args, null, Gio.DBusCallFlags.NONE, 8000, null, (bus, result) => {
+            try { resolve(bus.call_finish(result).recursiveUnpack()); } catch (e) { reject(e); }
+        }));
+}
+async function display(scale, rotation) {
+    const [serial, [[spec, modes]]] = await call('GetCurrentState');
+    const mode = modes.find(m => m[6]['is-current']);
+    const exact = mode[5].find(s => Math.abs(s - scale) < 0.02);
+    must(exact, 'scale ' + scale + ' unavailable ' + mode[5]);
+    await call('ApplyMonitorsConfig', new GLib.Variant('(uua(iiduba(ssa{sv}))a{sv})',
+        [serial, 1, [[0, 0, exact, rotation, true, [[spec[0], mode[0], {}]]]], {}]));
+    await sleep(900);
+}
+async function until(label, fn) {
+    for (let i = 0; i < 80; i++) {
+        if (fn())
+            return;
+        await sleep(100);
+    }
+    throw new Error('timeout ' + label);
+}
+async function shot(name) {
+    const stream = Gio.File.new_for_path('/shots/' + name + '.png').replace(null, false, Gio.FileCreateFlags.NONE, null);
+    await new Shell.Screenshot().screenshot_area(0, 0, global.screen_width, global.screen_height, stream);
+    stream.close(null);
+}
+function rect(actor) {
+    const r = actor.get_transformed_extents();
+    return [r.get_x(), r.get_y(), r.get_width(), r.get_height()].map(Math.round);
+}
+const overlaps = ([x, y, w, h], [a, b, c, d]) => x + w > a && x < a + c && y + h > b && y < b + d;
+function check(ui, kb) {
+    const {width: w, height: h} = Main.layoutManager.primaryMonitor;
+    const {side, scale} = ui._screen;
+    const [i, j] = [Math.ceil(187.83 / scale), Math.ceil(135.65 / scale)];
+    const camera = {top: [0, 0, i, j], left: [0, h - i, j, i],
+        bottom: [w - i, h - j, i, j], right: [w - j, 0, j, i]}[side];
+    const actors = [ui.who, ui.p._mainBox, ui.actions, ui.clock];
+    const bottom = h - (kb ? Main.layoutManager.keyboardBox.height : 0);
+    print('OK size ' + [w, h, side, bottom] + ' ' + JSON.stringify(actors.map(rect)));
+    for (const [index, actor] of actors.entries()) {
+        const [x, y, width, height] = rect(actor);
+        must(actor.mapped && width > 0 && height > 0, 'hidden control ' + index);
+        must(x >= 0 && x + width <= w && y >= 0 && y + height <= bottom + 1,
+            'control outside available area ' + index);
+        must(!overlaps(rect(actor), camera), 'cutout ' + index);
+        for (const other of actors.slice(index + 1))
+            must(!overlaps(rect(actor), rect(other)), 'overlapping controls ' + index);
+    }
+    const checkButtons = actor => {
+        if (!actor.mapped)
+            return;
+        if (actor.reactive && (actor.has_style_class_name?.('keyboard-key') ||
+            actor.has_style_class_name?.('panel-button')))
+            must(!overlaps(rect(actor), camera), 'cutout ' + rect(actor) + ' ' + camera);
+        for (const child of actor.get_children())
+            checkButtons(child);
+    };
+    checkButtons(Main.panel);
+    if (kb)
+        checkButtons(Main.keyboard.keyboardActor);
+}
+
+async function test() {
+    await disableHelperAutoExit();
+    await display(2, 0);
+    const info = Main.extensionManager.lookup(UUID);
+    must(info, 'missing extension');
+    await until('first account', () => info.stateObj?._ui?.who.visible);
+    const ext = info.stateObj;
+    const ui = ext._ui;
+    const {d, p} = ui;
+    must(d._user.get_user_name() === 'spacewar' && d._userList.numItems() === 2, 'recent filtered account');
+    const menu = d._sessionMenuButton;
+    const multi = GLib.getenv('CASE') === 'multi';
+    must(multi === (menu._items.size > 1), 'session discovery ' + [...menu._items.keys()]);
+    must(multi === (ui.actions.get_n_children() === 2), 'session button');
+    menu.setActiveSession('gnome');
+    if (multi) {
+        menu._items.get('plasma').activate(null);
+        must(selection === 'plasma', 'GDM session activation');
+        menu.setActiveSession('gnome');
+    }
+    for (const [scale, angle] of multi ? [[2, 0], [2, 1], [2, 2], [2, 3], [1.5, 0], [1.5, 1]] : [[2, 0]]) {
+        await display(scale, angle);
+        const id = (multi ? 'multi-' : 'single-') + scale + '-' + angle;
+        Main.keyboard.close();
+        await sleep(650);
+        await shot(id + '-rest');
+        check(ui, false);
+        p._entry.grab_key_focus();
+        Main.keyboard.open(Main.layoutManager.primaryIndex);
+        await until('keyboard', () => Main.keyboard.visible && ui._keys);
+        await sleep(900);
+        await shot(id);
+        check(ui, true);
+    }
+    await display(2, 0);
+    Main.keyboard.close();
+    await sleep(500);
+    ui.who.emit('clicked', 1);
+    await until('chooser', () => d._userSelectionBox.visible);
+    await sleep(500);
+    await shot('chooser');
+    d._userList.getItemFromUserName('anna').emit('activate');
+    await until('switch', () => ui._shown?.get_user_name() === 'anna');
+    ui.actions.get_first_child().emit('clicked', 1);
+    await until('new user dialog', () => ui._accounts._modal?.mapped);
+    Main.keyboard.open(Main.layoutManager.primaryIndex);
+    await sleep(800);
+    await shot('create');
+    const form = ui._accounts._modal;
+    const [, top, , tall] = rect(form.contentLayout.get_parent());
+    must(top > 0 && top + tall <= global.screen_height - Main.layoutManager.keyboardBox.height,
+        'creation dialog behind keyboard');
+    form.close();
+    Main.keyboard.close();
+    await sleep(600);
+    // Policy changes must remove all styling and return the session button.
+    ext._settings.set_boolean('disable-user-list', true);
+    await until('policy fallback', () => !ext._ui);
+    must(menu._button.get_parent() === menu && !d.has_style_class_name('swg-login') &&
+        !Object.hasOwn(d, '_getCenterActorAllocation'), 'stock restoration');
+    ext._settings.reset('disable-user-list');
+    print('SPACEWAR_GREETER_OK');
+}
+
+let started = false;
+export async function run() {
+    if (started)
+        return new Promise(() => {});
+    started = true;
+    try {
+        await test();
+    } catch (e) {
+        print('FAIL ' + e.message + '\n' + e.stack);
+        throw e;
+    }
+}

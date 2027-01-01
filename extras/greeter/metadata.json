@@ -1,0 +1,8 @@
+{
+  "uuid": "spacewar-greeter@spacewar.local",
+  "name": "Spacewar Login",
+  "description": "Touch login for the A063 display in GDM",
+  "shell-version": ["48"],
+  "session-modes": ["gdm"],
+  "version": 1
+}
