@@ -82,7 +82,10 @@ void main(void)
 		smoothRgb = vec3(outer.x, 0.5 * (outer.y + inner.x), inner.y);
 	} else {
 		brightest = vec3(outerMax.y, max(outerMax.x, innerMax.y), innerMax.x);
-		detail = vec3(mid.y, mid.z, inner.z);
+		/* Match the spatial spread of green to the two neighbouring
+		 * red and blue pairs. A green centre alone undersamples
+		 * the dark side of a defocused white edge. */
+		detail = vec3(mid.y, 0.5 * (mid.z + inner.y), inner.z);
 		smoothRgb = vec3(outer.y, 0.5 * (outer.x + inner.y), inner.x);
 	}
 	if (phase.y > 0.5) {
@@ -124,13 +127,15 @@ void main(void)
 	float slope = 1.0 - dot(luma, base) / max(0.001, dot(luma, highs));
 	float neutral = smoothstep(0.75, 0.92, -peak(-highs) / hi);
 	float fringe = smoothstep(0.045, 0.23, slope) * neutral * smoothstep(0.08, 0.27, hi);
-	float foot = smoothstep(0.68, 0.88, slope) * smoothstep(0.04, 0.16, hi)
-	             * smoothstep(0.35, 0.68, green);
+	/* A clipped green sample understates both slope and green share. */
+	float clipped = smoothstep(0.86, 0.99, brightest.g);
+	float foot = smoothstep(0.68, 0.88, slope + 0.13 * clipped) * smoothstep(0.04, 0.16, hi)
+	             * smoothstep(0.35, 0.68, green + 0.17 * clipped);
 
 	/* Green can saturate before the other RAW channels. Only reconstruct
 	 * a neutral highlight if both balanced red and blue are also bright.
 	 * Do this before the colour matrix amplifies the clipping error. */
-	float white = smoothstep(0.86, 0.99, brightest.g)
+	float white = clipped
 	              * smoothstep(0.72, 0.97, min(highs.r, highs.b))
 	              * smoothstep(0.28, 0.50, green);
 	rgb = ccm * mix(rgb, vec3(dot(luma, rgb)), max(white, max(fringe, foot)));

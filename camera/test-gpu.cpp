@@ -240,7 +240,7 @@ public:
 						}
 						if (!wide && !lsc) {
 							for (bool soft : { false, true }) {
-								for (double intensity : { 0.76, 1.30 })
+								for (double intensity : { 0.76, 1.30, 1.90, 3.00 })
 									strokes(gpu, input, output, src.get(), phase,
 										packed, soft, intensity, 3 * events);
 							}
@@ -251,7 +251,7 @@ public:
 				}
 			}
 		}
-		CHECK(inputs == 98 && outputs == 98 && events == 98);
+		CHECK(inputs == 130 && outputs == 130 && events == 130);
 		munmap(const_cast<SwIspStats *>(stats), sizeof(SwIspStats));
 	}
 };
