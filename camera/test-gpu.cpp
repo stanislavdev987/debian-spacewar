@@ -44,8 +44,10 @@ class DebayerEGLTest
 		for (int y = 0; y < 64; ++y) {
 			auto row = &pixels[256 * y];
 			for (int x = 0; x < 64; ++x) {
-				const int distance = std::abs(x % 11 - 5);
-				/* Vary the stroke, not the ambient black background. */
+				/* The 32-pixel preview samples the centres at 6 and 17
+				 * in both the 56-column and 60-column input crops. */
+				const int distance = std::abs(x % 11 - 6);
+				/* Hold ambient black constant as the stroke brightens. */
 				const double blur[] = { 1.0, 0.84, 0.15 };
 				const double stroke = soft ? (distance < 3 ? intensity * blur[distance] : 0.003)
 							   : (distance <= 1 ? intensity : 0.0);
@@ -76,13 +78,25 @@ class DebayerEGLTest
 		CHECK(glGetError() == GL_NO_ERROR);
 		for (int y = 2; y < 30; ++y) {
 			auto row = &rgb[y * 32 * 4];
-			int darkest = 255, lightest = 0;
+			int darkest = 255, lightest = 0, tint = 0;
 			for (int x = 0; x < 11; ++x) {
 				auto p = row + x * 4;
-				CHECK(std::abs(2 * p[1] - p[0] - p[2]) < 14);
+				tint = std::max(tint, std::abs(2 * p[1] - p[0] - p[2]));
 				darkest = std::min(darkest, int(p[1]));
 				lightest = std::max(lightest, int(p[1]));
 			}
+			if (y == 2 || tint >= 14 || darkest >= 27 || lightest <= 205) {
+				std::cerr << "RAW10 " << (packed ? "CSI2" : "unpacked")
+					  << " phase " << phase << " soft " << soft << " level " << intensity
+					  << " row " << y << " G " << darkest << ".." << lightest
+					  << " tint " << tint;
+				for (int x : { 0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 15, 22, 29 }) {
+					auto p = row + x * 4;
+					std::cerr << " " << int(p[0]) << "/" << int(p[1]) << "/" << int(p[2]);
+				}
+				std::cerr << std::endl;
+			}
+			CHECK(tint < 14);
 			CHECK(darkest < 27 && lightest > 205);
 			auto white = row + 15 * 4;
 			CHECK(white[1] > 215 && std::abs(white[0] - white[1]) < 4 &&
