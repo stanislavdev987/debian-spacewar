@@ -55,6 +55,10 @@ wait_marker() {
     return 1
 }
 wait_marker SPACEWAR_GUEST_AUTOMATIC_SELECTION
+wait_marker SPACEWAR_GUEST_CANCEL_PROMPT
+wait_marker SPACEWAR_GUEST_RESULT_12
+if getent passwd swcancel >/dev/null; then exit 1; fi
+echo SPACEWAR_GUEST_CANCELLED_OK
 wait_marker SPACEWAR_GUEST_POLKIT_PROMPT
 wait_marker SPACEWAR_GUEST_RESULT_0
 passwd -S swguest | grep -Eq '^swguest P '
@@ -67,6 +71,11 @@ start = data.index('            time.sleep(7)')
 end = data.index('            prompt = image("password-prompt.ppm")', start)
 drive.write_text(data[:start] + '''
             wait("automatic selection", lambda: "SPACEWAR_GUEST_AUTOMATIC_SELECTION" in serial(), 155)
+            wait("cancel prompt", lambda: "SPACEWAR_GUEST_CANCEL_PROMPT" in serial(), 135)
+            time.sleep(2)
+            key("esc")
+            wait("administrator cancellation", lambda: "SPACEWAR_GUEST_CANCELLED_OK" in serial(), 135)
+            print("SPACEWAR_GUEST_CANCELLED_OK", flush=True)
             wait("admin authorization", lambda: "SPACEWAR_GUEST_POLKIT_PROMPT" in serial(), 135)
             print("SPACEWAR_GUEST_POLKIT_PROMPT", flush=True)
             time.sleep(3)

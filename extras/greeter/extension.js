@@ -111,6 +111,7 @@ class Greeter {
         this._watch(d._userSelectionBox, 'notify::visible', queue);
         this._watch(d._userList, 'item-added', queue);
         this._watch(Main.keyboard, 'visibility-changed', queue);
+        this._watch(Main.layoutManager.modalDialogGroup, 'child-added', queue);
         const box = Main.layoutManager.keyboardBox;
         for (const signal of ['child-added', 'child-removed', 'notify::height'])
             this._watch(box, signal, queue);
@@ -448,6 +449,7 @@ class Greeter {
                 this._actor.style = style;
         }
         this._kb = Main.keyboard.visible ? Main.layoutManager.keyboardBox.height : 0;
+        this._accounts.positionConfirmation(width, height, this._kb);
         const a = this._area = safeArea(this._screen, width, height, this._kb);
         // Panel.vfunc_allocate uses the full width even when the stylesheet
         // specifies padding. Move the actual boxes, including their hit areas.

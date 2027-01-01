@@ -205,3 +205,22 @@
 .swg-add.swg-short .modal-dialog-content-box { width: 520px; spacing: 5px; }
 .swg-add.swg-short .swg-title { font-size: 17px; }
 .swg-add.swg-short .swg-note { font-size: 14px; }
+/* Keep the administrator prompt recognisably native. Reclaim vertical
+ * space in landscape without hiding the action message, identity or errors. */
+.swg-confirm.swg-short.modal-dialog {
+    width: 580px;
+    padding: 10px 20px;
+    spacing: 6px;
+}
+.swg-confirm.swg-short .modal-dialog-content-box {
+    max-width: 580px;
+    spacing: 6px;
+    padding: 0;
+}
+.swg-confirm.swg-short .message-dialog-content { spacing: 4px; }
+.swg-confirm.swg-short .message-dialog-title { font-size: 19px; }
+.swg-confirm.swg-short .polkit-dialog-user-layout { spacing: 2px; margin-bottom: 0; }
+.swg-confirm.swg-short .user-icon { icon-size: 36px; }
+.swg-confirm.swg-short .prompt-dialog-password-layout { spacing: 2px; }
+.swg-confirm.swg-short .modal-dialog-button-box { padding-top: 0; }
+.swg-confirm .modal-dialog-button { min-height: 44px; padding: 0 12px; }

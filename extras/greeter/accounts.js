@@ -13,18 +13,20 @@ export const tr = (russian, english) => ru ? russian : english;
 export const createLabel = tr('Создать пользователя', 'Create user');
 const helper = '/usr/lib/spacewar/greeter-add-user';
 
+function moveAboveKeyboard(layout, width, height, kb) {
+    if (width > height && height - kb < 420)
+        layout.add_style_class_name('swg-short');
+    else
+        layout.remove_style_class_name('swg-short');
+    layout.translation_y = -Math.round(kb / 2);
+}
+
 function position(modal) {
     // Unlike a client window, a Shell dialog is not lifted with the keyboard.
     const adjust = () => {
         const {height, width} = Main.layoutManager.primaryMonitor;
         const kb = Main.keyboard.visible ? Main.layoutManager.keyboardBox.height : 0;
-        const layout = modal.contentLayout.get_parent();
-        const compact = width > height && height - kb < 420;
-        if (compact)
-            layout.add_style_class_name('swg-short');
-        else
-            layout.remove_style_class_name('swg-short');
-        layout.translation_y = -Math.round(kb / 2);
+        moveAboveKeyboard(modal.contentLayout.get_parent(), width, height, kb);
     };
     Main.layoutManager.connectObject('monitors-changed', adjust, modal);
     Main.layoutManager.keyboardBox.connectObject('notify::height', adjust, modal);
@@ -124,8 +126,36 @@ export class Accounts {
         }
     }
 
+    // Only adjust the outer box for AccountsService during our own request.
+    // The administrator prompt and all input handling stay with polkit.
+    positionConfirmation(width, height, kb) {
+        if (!this._pending)
+            return;
+        const group = Main.layoutManager.modalDialogGroup;
+        const modal = group.get_children().find(actor => actor instanceof ModalDialog &&
+            actor.actionId === 'org.freedesktop.accounts.user-administration');
+        const layout = modal?.contentLayout?.get_parent();
+        if (!layout)
+            return;
+        if (!layout.has_style_class_name('swg-confirm')) {
+            this._restoreConfirmation?.();
+            const saved = layout.translation_y;
+            const id = layout.connect('destroy', () => { this._restoreConfirmation = null; });
+            layout.add_style_class_name('swg-confirm');
+            this._restoreConfirmation = () => {
+                layout.disconnect(id);
+                layout.remove_style_class_name('swg-short');
+                layout.remove_style_class_name('swg-confirm');
+                layout.translation_y = saved;
+                this._restoreConfirmation = null;
+            };
+        }
+        moveAboveKeyboard(layout, width, height, kb);
+    }
+
     _result(code) {
         this._pending = false;
+        this._restoreConfirmation?.();
         if (this._gone)
             return;
         const messages = {
@@ -155,6 +185,7 @@ export class Accounts {
 
     destroy() {
         this._gone = true;
+        this._restoreConfirmation?.();
         this._modal?.close();
     }
 }

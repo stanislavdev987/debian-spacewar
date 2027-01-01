@@ -121,5 +121,6 @@ jobs:
           (cd "$RUNNER_TEMP/baseline"; grep -E '  rootfs\.img\.zst\.[0-9]{2}$' SHA256SUMS | sha256sum --strict -c -; \
             cat rootfs.img.zst.* | zstd -qd --sparse -o rootfs.img)
           bash "$w/qa/start.sh" "$RUNNER_TEMP/baseline" | tee "$w/check.log"
+          grep -Fxq SPACEWAR_GUEST_CANCELLED_OK "$w/check.log"
           grep -Fxq SPACEWAR_GUEST_CREATE_USER_OK "$w/check.log"
           grep -Fxq SPACEWAR_QA_GNOME_AUTH_SESSION_AND_DISPLAY_OK "$w/check.log"
