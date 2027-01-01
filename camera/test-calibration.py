@@ -202,4 +202,7 @@ def fixture(out):
                       ccms=[[ct, [1, 0, 0, 0, 1, 0, 0, 0, 1]] for ct in (3000, 6500)])
         data = cam['calibration'](name, eeprom())
         for suffix, profile, blocks in [('', tuning, data), ('-eeprom', None, data), ('-neutral', None, {})]:
-            cam['write_atomic'](Path(out, name + suffix + '.yaml'), cam['render'](name, profile, blocks), 0o644)
+            text = cam['render'](name, profile, blocks)
+            if not suffix and name == 's5kjn1':
+                text = text.replace('  - Agc:\n', '  - Agc:\n      flicker-period-us: 10000\n')
+            cam['write_atomic'](Path(out, name + suffix + '.yaml'), text, 0o644)

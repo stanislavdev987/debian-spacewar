@@ -182,6 +182,42 @@ static void test(decltype(&ipaCreate) create, const Sensor &s, int peak, Profile
 			}
 		}
 	}
+	if (profile == Profile::Full && peak == 470 && s.min == 32) {
+		/* A darker field needs a shutter between two 10 ms cycles.
+		 * This fixture has exactly 960 sensor lines per lamp cycle. */
+		for (unsigned int i = 0; i < 111; ++i) {
+			auto frame = events;
+			auto applied = settings[frame % 2];
+			ControlList v4l2(sensor);
+			v4l2.set(exp.id(), applied.lines);
+			v4l2.set(gain.id(), applied.code);
+			ControlList request(camera);
+			if (i >= 105) {
+				request.set(controls::ExposureTimeMode, controls::ExposureTimeModeManual);
+				request.set(controls::AnalogueGainMode, controls::AnalogueGainModeManual);
+				request.set(controls::ExposureTime, 12345);
+				request.set(controls::AnalogueGain, 2.0f);
+			}
+			ipa->queueRequest(frame, request);
+			ipa->computeParams(frame);
+			auto &st = *stats.data;
+			st.valid = frame % 3 == 0;
+			st.yHistogram.fill(0);
+			double ev = applied.lines * s.gain(applied.code);
+			st.yHistogram[std::clamp(4 + int(ev / 90), 4, 63)] = 1000;
+			ipa->processStats(frame, 0, v4l2);
+			CHECK(events == frame + 1);
+			auto chosen = settings[frame % 2];
+			if (i >= 80 && i < 105) {
+				CHECK(chosen.lines >= 959 && std::abs(std::remainder(chosen.lines, 960.0)) < 1.1);
+				CHECK(chosen.lines * s.gain(chosen.code) > 2000);
+			}
+			if (i > 105) {
+				CHECK(std::abs(chosen.lines - 1185) <= 1);
+				CHECK(chosen.code == 64);
+			}
+		}
+	}
 	ipa->stop();
 	const auto [low, high] = std::minmax_element(tail.begin(), tail.end());
 	std::cout << "EV " << *low << ".." << *high << ", focus " << position << std::endl;
