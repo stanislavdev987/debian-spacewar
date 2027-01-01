@@ -123,6 +123,20 @@ async function test() {
     await display(2, 0);
     const info = Main.extensionManager.lookup(UUID);
     must(info, 'missing extension');
+    const d0 = Main.screenShield?._dialog;
+    const [, [[spec]], monitors, props] = await call('GetCurrentState');
+    print('OK display ' + JSON.stringify([spec, monitors, props['layout-mode']]));
+    print('OK greeter ' + JSON.stringify({
+        state: info.state, enabled: info.enabled, error: info.error, mode: Main.sessionMode.currentMode,
+        active: info.stateObj?._active, attached: !!info.stateObj?._ui,
+        list: d0?._userList.numItems(), loaded: d0?._userListLoaded,
+        disabled: d0?._disableUserList, picker: d0?._userSelectionBox.visible,
+        prompt: d0?._authPrompt.visible, selected: !!d0?._user,
+        first: info.stateObj?._ui?._first, screen: info.stateObj?._ui?._screen,
+        logo: d0?._settings.get_string('logo'),
+    }));
+    if (!info.stateObj?._ui?.who.visible)
+        await shot('initial');
     await until('first account', () => info.stateObj?._ui?.who.visible);
     const ext = info.stateObj;
     const ui = ext._ui;

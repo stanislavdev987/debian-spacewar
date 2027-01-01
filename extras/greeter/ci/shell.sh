@@ -53,6 +53,10 @@ gdbus call --system --dest org.gnome.DisplayManager --object-path /org/gnome/Dis
     --method org.freedesktop.DBus.Mock.AddProperty org.gnome.DisplayManager.Manager Version '<"48.0">' >/dev/null
 gdbus call --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1 \
     --method org.freedesktop.DBus.Mock.AddSession c1 seat0 "$UID" tester true >/dev/null
+# python-dbusmock in trixie concatenates a UInt32 with the logind user path.
+gdbus call --system --dest org.freedesktop.login1 --object-path /org/freedesktop/login1 \
+    --method org.freedesktop.DBus.Mock.AddMethod org.freedesktop.login1.Manager GetUser u o \
+    'ret = "/org/freedesktop/login1/user/_" + str(args[0])' >/dev/null
 export XDG_SESSION_ID=c1
 gsettings set org.gnome.desktop.interface enable-animations false
 gsettings set org.gnome.shell welcome-dialog-last-shown-version 99
