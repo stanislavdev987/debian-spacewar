@@ -1,9 +1,14 @@
 /* SPDX-License-Identifier: MIT */
 /* Shared keyboard and arrow styles precede this file. Scope all other rules to GDM. */
-.login-dialog.swg-login {
+#lockDialogGroup.swg-wallpaper {
     background-color: #120816;
     background-image: url("file:///usr/share/backgrounds/spacewar/rassvet.jpg");
     background-size: cover;
+}
+.login-dialog.swg-login {
+    background-gradient-direction: vertical;
+    background-gradient-start: rgba(15,5,21,0.12);
+    background-gradient-end: rgba(21,5,24,0.6);
     color: #ffffff;
 }
 #panel.swg-panel {

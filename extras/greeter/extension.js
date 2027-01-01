@@ -9,6 +9,7 @@ import GnomeDesktop from 'gi://GnomeDesktop';
 import St from 'gi://St';
 import {Extension} from 'resource:///org/gnome/shell/extensions/extension.js';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
+import {getInputSourceManager} from 'resource:///org/gnome/shell/ui/status/keyboard.js';
 import {Avatar} from 'resource:///org/gnome/shell/ui/userWidget.js';
 import {Accounts, createLabel, tr} from './accounts.js';
 import {safeArea, place, recent} from './geometry.js';
@@ -78,6 +79,7 @@ class Greeter {
             !p._spinner || !p._authList || !d._sessionMenuButton?._button ||
             !d._userList?._items || typeof d._getCenterActorAllocation !== 'function')
             throw new Error('Unsupported GNOME login dialog');
+        this._style(d.get_parent(), 'swg-wallpaper');
         this._style(d, 'swg-login');
         const logoVisible = d._logoBin.visible;
         d._logoBin.hide();
@@ -85,16 +87,21 @@ class Greeter {
         this._style(Main.panel, 'swg-panel');
         const panel = Main.panel;
         const panelStyle = panel.style;
+        const leftX = panel._leftBox.translation_x;
+        const rightX = panel._rightBox.translation_x;
         const date = panel.statusArea.dateMenu.container;
         const dateVisible = date.visible;
         date.hide();
         this._undo.push(() => {
             panel.style = panelStyle;
+            panel._leftBox.translation_x = leftX;
+            panel._rightBox.translation_x = rightX;
             date.visible = dateVisible;
         });
         this._clock();
         this._prompt();
         this._sessions();
+        this._sources();
         this._layout();
         const queue = () => this._queue();
         this._watch(p, 'prompted', () => this._sync());
@@ -229,6 +236,34 @@ class Greeter {
         };
         this._undo.push(() => { delete menu.setActiveSession; });
         update();
+    }
+
+    // Shell 48's greeter reads locale1 rather than the input sources in
+    // Debian-gdm's dconf profile. Preserve every system layout and its order.
+    _sources() {
+        const manager = getInputSourceManager();
+        const system = manager._settings;
+        const read = Object.getOwnPropertyDescriptor(Object.getPrototypeOf(system), 'inputSources')?.get;
+        if (!read || Object.hasOwn(system, 'inputSources'))
+            return;
+        const settings = new Gio.Settings({schema_id: 'org.gnome.desktop.input-sources'});
+        Object.defineProperty(system, 'inputSources', {
+            configurable: true,
+            get() {
+                const sources = [...read.call(system)];
+                for (const [type, id] of settings.get_value('sources').recursiveUnpack()) {
+                    if (type === 'xkb' && !sources.some(s => s.type === type && s.id === id))
+                        sources.push({type, id});
+                }
+                return sources;
+            },
+        });
+        this._undo.push(() => {
+            delete system.inputSources;
+            manager.reload();
+        });
+        this._watch(settings, 'changed::sources', () => manager.reload());
+        manager.reload();
     }
 
     _identity(user) {
@@ -388,13 +423,17 @@ class Greeter {
         }
         this._kb = Main.keyboard.visible ? Main.layoutManager.keyboardBox.height : 0;
         const a = this._area = safeArea(this._screen, width, height, this._kb);
-        // Keep the entire camera rectangle free, including the round corners.
-        const left = side === 'top' ? inset : a.left;
+        // Panel.vfunc_allocate uses the full width even when the stylesheet
+        // specifies padding. Move the actual boxes, including their hit areas.
+        const left = side === 'top' ? inset : Math.max(a.left, 26);
         const right = Math.max(width - a.right, 26);
-        const panel = 'height: ' + a.top + 'px; padding-left: ' + left +
-            'px; padding-right: ' + right + 'px;';
-        if (Main.panel.style !== panel)
-            Main.panel.style = panel;
+        const panel = Main.panel;
+        const rtl = panel.get_text_direction() === Clutter.TextDirection.RTL;
+        panel._leftBox.translation_x = rtl ? -right : left;
+        panel._rightBox.translation_x = rtl ? left : -right;
+        const style = 'height: ' + a.top + 'px;';
+        if (panel.style !== style)
+            panel.style = style;
         for (const actor of [this.d, this.clock]) {
             for (const [name, on] of [['swg-wide', a.wide], ['swg-compact', a.compact]]) {
                 if (on)

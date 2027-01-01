@@ -8,6 +8,7 @@ import GObject from 'gi://GObject';
 import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {sleep, disableHelperAutoExit} from 'resource:///org/gnome/shell/ui/scripting.js';
+import {getInputSourceManager} from 'resource:///org/gnome/shell/ui/status/keyboard.js';
 import {LoginDialog} from 'resource:///org/gnome/shell/gdm/loginDialog.js';
 import {AuthPrompt, AuthPromptStatus} from 'resource:///org/gnome/shell/gdm/authPrompt.js';
 
@@ -155,6 +156,9 @@ async function test() {
         must(selection === 'plasma', 'GDM session activation');
         menu.setActiveSession('gnome');
     }
+    const sources = Object.values(getInputSourceManager().inputSources);
+    const group = id => sources.find(source => source.id === id);
+    must(group('us') && group('ru'), 'missing GDM keyboard layout');
     const failures = [];
     function measure(typing) {
         try {
@@ -167,6 +171,7 @@ async function test() {
     for (const [scale, angle] of multi ? [[2, 0], [2, 1], [2, 2], [2, 3], [1.5, 0], [1.5, 1]] : [[2, 0]]) {
         await display(scale, angle);
         const id = (multi ? 'multi-' : 'single-') + scale + '-' + angle;
+        group(angle === 3 ? 'ru' : 'us').activate(false);
         Main.keyboard.close();
         await sleep(650);
         await shot(id + '-rest');
@@ -179,6 +184,7 @@ async function test() {
         measure(true);
     }
     await display(2, 0);
+    group('us').activate(false);
     Main.keyboard.close();
     await sleep(500);
     ui.who.emit('clicked', 1);
@@ -192,6 +198,16 @@ async function test() {
     Main.keyboard.open(Main.layoutManager.primaryIndex);
     await sleep(800);
     await shot('create');
+    if (multi) {
+        await display(2, 1);
+        await sleep(550);
+        await shot('create-wide');
+        const [, y, , h] = rect(ui._accounts._modal.contentLayout.get_parent());
+        must(y > 0 && y + h <= global.screen_height - Main.layoutManager.keyboardBox.height,
+            'landscape creation dialog behind keyboard ' + [y, h]);
+        await display(2, 0);
+        await sleep(550);
+    }
     const form = ui._accounts._modal;
     const [, top, , tall] = rect(form.contentLayout.get_parent());
     must(top > 0 && top + tall <= global.screen_height - Main.layoutManager.keyboardBox.height,
