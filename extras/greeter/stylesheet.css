@@ -224,3 +224,23 @@
 .swg-confirm.swg-short .prompt-dialog-password-layout { spacing: 2px; }
 .swg-confirm.swg-short .modal-dialog-button-box { padding-top: 0; }
 .swg-confirm .modal-dialog-button { min-height: 44px; padding: 0 12px; }
+/* At 250% in landscape the keyboard leaves 251 logical pixels.
+ * Keep the field and button targets at least 44px tall. */
+.swg-login.swg-tight .login-dialog-prompt-layout { spacing: 2px; }
+.swg-tight .swg-avatar {
+    width: 44px;
+    height: 44px;
+    icon-size: 44px;
+    border-radius: 22px;
+    font-size: 22px;
+}
+.swg-tight .swg-identity { margin-bottom: 2px; }
+.swg-tight .swg-capsule { min-height: 48px; }
+.swg-tight .swg-action { padding: 0 9px; }
+.swg-add.swg-tight { padding: 5px 18px; spacing: 2px; border-radius: 20px; }
+.swg-add.swg-tight .modal-dialog-content-box { width: 620px; max-width: 620px; spacing: 3px; }
+.swg-add.swg-tight .modal-dialog-button-box { padding-top: 0; }
+.swg-add.swg-tight StEntry { min-height: 42px; }
+.swg-confirm.swg-tight.modal-dialog { padding: 6px 20px; spacing: 3px; }
+.swg-confirm.swg-tight .user-icon { icon-size: 28px; }
+.swg-confirm.swg-narrow.modal-dialog { width: 370px; padding: 18px; }

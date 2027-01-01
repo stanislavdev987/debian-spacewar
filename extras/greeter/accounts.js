@@ -14,10 +14,17 @@ export const createLabel = tr('Создать пользователя', 'Create
 const helper = '/usr/lib/spacewar/greeter-add-user';
 
 function moveAboveKeyboard(layout, width, height, kb) {
-    if (width > height && height - kb < 420)
-        layout.add_style_class_name('swg-short');
-    else
-        layout.remove_style_class_name('swg-short');
+    const remaining = height - kb;
+    for (const [style, enabled] of [
+        ['swg-short', width > height && remaining < 420],
+        ['swg-tight', width > height && remaining < 280],
+        ['swg-narrow', width < 510],
+    ]) {
+        if (enabled)
+            layout.add_style_class_name(style);
+        else
+            layout.remove_style_class_name(style);
+    }
     layout.translation_y = -Math.round(kb / 2);
 }
 
@@ -144,8 +151,8 @@ export class Accounts {
             layout.add_style_class_name('swg-confirm');
             this._restoreConfirmation = () => {
                 layout.disconnect(id);
-                layout.remove_style_class_name('swg-short');
-                layout.remove_style_class_name('swg-confirm');
+                for (const style of ['swg-short', 'swg-tight', 'swg-narrow', 'swg-confirm'])
+                    layout.remove_style_class_name(style);
                 layout.translation_y = saved;
                 this._restoreConfirmation = null;
             };

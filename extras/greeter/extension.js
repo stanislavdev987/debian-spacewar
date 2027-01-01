@@ -462,8 +462,9 @@ class Greeter {
         const style = 'height: ' + a.top + 'px;';
         if (panel.style !== style)
             panel.style = style;
+        const tight = a.wide && height - this._kb < 280;
         for (const actor of [this.d, this.clock]) {
-            for (const [name, on] of [['swg-wide', a.wide], ['swg-compact', a.compact]]) {
+            for (const [name, on] of [['swg-wide', a.wide], ['swg-compact', a.compact], ['swg-tight', tight]]) {
                 if (on)
                     actor.add_style_class_name(name);
                 else
@@ -488,6 +489,7 @@ class Greeter {
         this._detach();
         this.d.remove_style_class_name('swg-wide');
         this.d.remove_style_class_name('swg-compact');
+        this.d.remove_style_class_name('swg-tight');
         for (const undo of this._undo.reverse()) {
             try {
                 undo();

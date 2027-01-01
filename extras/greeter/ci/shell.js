@@ -323,8 +323,10 @@ async function test() {
         await sleep(600);
         await shot((angle ? 'retry-wide' : 'retry') + suffix);
         measure(true);
-        const [, y, , tall] = rect(p._message);
-        if (y + tall > global.screen_height - Main.layoutManager.keyboardBox.height + 1)
+        const [, y, width, tall] = rect(p._message);
+        const textHeight = p._message.clutter_text.get_preferred_height(width)[1];
+        print('OK error message ' + [y, width, tall, textHeight]);
+        if (tall + 1 < textHeight || y + tall > global.screen_height - Main.layoutManager.keyboardBox.height + 1)
             failures.push('authentication error behind keyboard');
         p.setMessage(null, MessageType.INFO);
         p._message.hide();
