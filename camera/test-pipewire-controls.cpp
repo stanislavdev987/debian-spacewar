@@ -5,6 +5,14 @@
 #include <cstdio>
 #include <set>
 #include <span>
+#include <fcntl.h>
+#include <sys/mman.h>
+#include <unistd.h>
+
+#include <spa/buffer/buffer.h>
+#include <spa/utils/list.h>
+#include <spa/utils/ringbuffer.h>
+#include <libcamera/base/shared_fd.h>
 
 #include <spa/node/node.h>
 #include <spa/param/param.h>
@@ -21,7 +29,42 @@ struct Fixture {
 };
 
 struct impl { Fixture *camera; };
-struct port {};
+#include "camera-buffer.inc"
+struct port {
+	struct buffer buffers[1]{};
+	uint32_t n_buffers = 1;
+	struct spa_ringbuffer ring = SPA_RINGBUFFER_INIT();
+};
+static void spa_libcamera_buffer_recycle(impl *, port *, uint32_t) { assert(false); }
+static void freeBuffers(impl *, port *) {}
+#undef spa_log_debug
+#define spa_log_debug(...) ((void)0)
+#include "camera-clear.inc"
+
+static void testBufferRelease()
+{
+	/* A pair of planes sharing one libcamera-owned descriptor. */
+	SharedFD owner(open("/dev/null", O_RDONLY | O_CLOEXEC));
+	assert(owner.isValid());
+	spa_data planes[2]{};
+	for (auto &plane : planes) {
+		plane.type = SPA_DATA_DmaBuf;
+		plane.fd = owner.get();
+	}
+	spa_buffer output{};
+	output.n_datas = 2;
+	output.datas = planes;
+	port stream;
+	stream.buffers[0].outbuf = &output;
+	stream.buffers[0].flags = BUFFER_FLAG_ALLOCATED;
+	assert(spa_libcamera_clear_buffers(nullptr, &stream) == 0);
+	assert(stream.n_buffers == 0);
+	assert(fcntl(owner.get(), F_GETFD) >= 0);
+	for (const auto &plane : planes)
+		assert(plane.type == SPA_ID_INVALID && plane.fd == -1);
+	std::puts("SPACEWAR_SPA_BUFFERS_OK borrowed plane descriptors");
+}
+
 static std::set<uint32_t> ids;
 static uint32_t nextIndex;
 
@@ -41,6 +84,7 @@ static void collect(const spa_result_node_params &result)
 
 int main()
 {
+	testBufferRelease();
 	float gains[] = { 0.1f, 0.1f };
 	const ControlValue pair{std::span<const float, 2>{gains}};
 	Fixture fake{ControlInfoMap({

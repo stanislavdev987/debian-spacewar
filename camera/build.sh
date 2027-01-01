@@ -46,6 +46,10 @@ ninja -C pw-build -j4 "$plugin"
 # Compile the same control enumeration used by the SPA into a device-free test.
 sed -n '/^static struct {$/,/^struct val {$/ { /^struct val {$/!p; }' \
     pipewire/spa/plugins/libcamera/libcamera-utils.cpp >camera-controls.inc
+sed -n '/^#define BUFFER_FLAG_OUTSTANDING/,/^};$/p' \
+    pipewire/spa/plugins/libcamera/libcamera-source.cpp >camera-buffer.inc
+sed -n '/^static int spa_libcamera_clear_buffers(/,/^}$/p' \
+    pipewire/spa/plugins/libcamera/libcamera-utils.cpp >camera-clear.inc
 g++ -std=gnu++20 -I. -Ipipewire/spa/include "$here/test-pipewire-controls.cpp" \
     $(pkg-config --cflags --libs libcamera) -o test-pipewire-controls
 ./test-pipewire-controls

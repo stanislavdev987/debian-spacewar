@@ -20,7 +20,24 @@
  	int fd = -1;
  	uint32_t buffers_blocks = 0;
  
-@@ -493,6 +495,19 @@
+@@ -165,10 +167,12 @@
+ 			munmap(SPA_PTROFF(b->ptr, -d[0].mapoffset, void),
+ 					d[0].maxsize - d[0].mapoffset);
+ 		}
+-		if (SPA_FLAG_IS_SET(b->flags, BUFFER_FLAG_ALLOCATED)) {
+-			close(d[0].fd);
+-		}
+-		d[0].type = SPA_ID_INVALID;
++		/* mmap_init() borrows each plane's SharedFD. freeBuffers()
++		 * releases the allocator and hence the actual owner below. */
++		for (uint32_t j = 0; j < b->outbuf->n_datas; j++) {
++			d[j].fd = -1;
++			d[j].type = SPA_ID_INVALID;
++		}
+ 	}
+ 
+ 	freeBuffers(impl, port);
+@@ -493,6 +497,19 @@
  	return SPA_ID_INVALID;
  }
  
@@ -40,7 +57,7 @@
  static int
  spa_libcamera_enum_controls(struct impl *impl, struct port *port, int seq,
  		       uint32_t start, uint32_t num,
-@@ -512,6 +527,8 @@
+@@ -512,6 +529,8 @@
  	result.id = SPA_PARAM_PropInfo;
  	result.next = start;
  
@@ -49,7 +66,7 @@
  	auto it = info.begin();
  	for (skip = result.next; skip; skip--)
  		it++;
-@@ -525,6 +542,8 @@
+@@ -525,6 +544,8 @@
  		goto enum_end;
  
  	ctrl_id = it->first;
@@ -58,7 +75,7 @@
  	ctrl_info = it->second;
  
  	id = control_to_prop_id(impl, ctrl_id->id());
-@@ -570,7 +589,7 @@
+@@ -570,7 +591,7 @@
  		int32_t def;
  
  		if (ctrl_info.def().isNone())
@@ -67,7 +84,7 @@
  		else
  			def = ctrl_info.def().get<int32_t>();
  
-@@ -644,11 +663,13 @@
+@@ -644,11 +665,13 @@
  	if (control_id == SPA_ID_INVALID)
  		return -ENOENT;
  

@@ -44,9 +44,13 @@ spacewar-cam --version
 spacewar-cam -l
 spacewar-camera status
 wpctl status
+systemctl --user show pipewire wireplumber -p Id -p ActiveState -p NRestarts
+busctl --user get-property org.freedesktop.portal.Desktop /org/freedesktop/portal/desktop org.freedesktop.portal.Camera IsCameraPresent
 journalctl -b -u spacewar-camera.service --no-pager
 journalctl --user -b -u wireplumber -u pipewire --no-pager | grep -Ei 'libcamera|tuning file|focus|lens|softisp|debayer'
 ```
+
+Для GNOME «Камера» проверьте три источника в разделе `Video` команды `wpctl status`, ответ портала `b true` и состояние обеих служб `active`. При закрытой камере счётчик `NRestarts` должен оставаться постоянным, а оба привода через несколько секунд переходят в `suspended`. Во время предпросмотра команда `pw-top -b -n 2` показывает работающий источник и поток `org.gnome.Snapshot`. Ни одна из этих проверок не сохраняет кадры.
 
 В журнале службы проверьте, для каких датчиков приняты `awb`, `lsc` и `focus`. Команда `status` показывает найденный файл профиля и состояние приводов, не захватывая камеру. Наличие EEPROM ещё не означает, что все блоки прошли проверку. Вызов `cam` без префикса, если установлен, относится к штатной библиотеке Debian.
 
