@@ -4,6 +4,7 @@
  * Its software renderer accepts mmap-able memfds without a camera or GPU.
  * A deliberately incomplete framebuffer simulates a failed render target.
  */
+#include <algorithm>
 #include <array>
 #include <cmath>
 #include <cstdlib>
@@ -24,6 +25,74 @@ namespace libcamera {
 
 class DebayerEGLTest
 {
+	/* Sharp and slightly defocused white strokes on black, a neutral
+	 * plateau, and genuinely coloured yellow and magenta patches. */
+	static void strokes(DebayerEGL &gpu, FrameBuffer &input, FrameBuffer &output,
+			    int fd, unsigned int phase, bool packed, bool soft,
+			    double intensity, unsigned int frame)
+	{
+		DebayerParams params;
+		params.analogueGain = 8.0f;
+		params.blackLevel = RGB<double>(16.0 / 255.0);
+		params.gains = { { 1.8, 1.0, 1.6 } };
+		params.gamma = 1.0f / 2.2f;
+		params.contrastExp = 1.08f;
+		params.combinedMatrix = { { 1.55f, -0.48f, -0.07f,
+					   -0.20f, 1.35f, -0.15f,
+					   0.02f, -0.70f, 1.68f } };
+		std::array<uint8_t, 256 * 64> pixels{};
+		for (int y = 0; y < 64; ++y) {
+			auto row = &pixels[256 * y];
+			for (int x = 0; x < 64; ++x) {
+				const int distance = std::abs(x % 11 - 5);
+				const double blur[] = { 1.0, 0.84, 0.15, 0.003 };
+				const double stroke = soft ? blur[std::min(3, distance)] : double(distance <= 1);
+				double neutral = x < 22 ? stroke : double(x >= 25 && x < 36);
+				RGB<double> light(intensity * neutral);
+				if (x >= 39 && x < 50)
+					light = { { 0.55, 0.46, 0.10 } };
+				if (x >= 53)
+					light = { { 0.50, 0.14, 0.45 } };
+				unsigned int site = ((y % 2) * 2 + x % 2) ^ phase;
+				unsigned int channel = site == 0 ? 0 : site == 3 ? 2 : 1;
+				double signal = light[channel] / params.gains[channel];
+				unsigned int value = std::min(1023L, 64L + std::lround(956.0 * signal));
+				if (packed) {
+					row[x / 4 * 5 + x % 4] = value >> 2;
+					row[x / 4 * 5 + 4] |= (value & 3) << (2 * (x % 4));
+				} else {
+					row[x * 2] = value & 255;
+					row[x * 2 + 1] = value >> 8;
+				}
+			}
+		}
+
+		CHECK(pwrite(fd, pixels.data(), pixels.size(), 0) == static_cast<ssize_t>(pixels.size()));
+		gpu.process(frame, &input, &output, params);
+		CHECK(output.metadata().status == FrameMetadata::FrameSuccess);
+		std::array<uint8_t, 4 * 32 * 32> rgb{};
+		glReadPixels(0, 0, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, rgb.data());
+		CHECK(glGetError() == GL_NO_ERROR);
+		for (int y = 2; y < 30; ++y) {
+			auto row = &rgb[y * 32 * 4];
+			int darkest = 255, lightest = 0;
+			for (int x = 0; x < 11; ++x) {
+				auto p = row + x * 4;
+				CHECK(std::abs(2 * p[1] - p[0] - p[2]) < 14);
+				darkest = std::min(darkest, int(p[1]));
+				lightest = std::max(lightest, int(p[1]));
+			}
+			CHECK(darkest < 27 && lightest > 205);
+			auto white = row + 15 * 4;
+			CHECK(white[1] > 215 && std::abs(white[0] - white[1]) < 4 &&
+			      std::abs(white[2] - white[1]) < 4);
+			auto yellow = row + 22 * 4;
+			CHECK(yellow[0] > yellow[2] + 85 && yellow[1] > yellow[2] + 85);
+			auto magenta = row + 29 * 4;
+			CHECK(magenta[0] > magenta[1] + 85 && magenta[2] > magenta[1] + 85);
+		}
+	}
+
 public:
 	static void run()
 	{
@@ -169,12 +238,20 @@ public:
 							std::cout << "RAW10 dark chroma " << double(chroma) / n
 								  << " green " << double(green) / n << std::endl;
 						}
+						if (!wide && !lsc) {
+							for (bool soft : { false, true }) {
+								for (double intensity : { 0.76, 1.30 })
+									strokes(gpu, input, output, src.get(), phase,
+										packed, soft, intensity, 3 * events);
+							}
+							CHECK(pwrite(src.get(), pixels.data(), bytes, 0) == bytes);
+						}
 						gpu.stop();
 					}
 				}
 			}
 		}
-		CHECK(inputs == 66 && outputs == 66 && events == 66);
+		CHECK(inputs == 98 && outputs == 98 && events == 98);
 		munmap(const_cast<SwIspStats *>(stats), sizeof(SwIspStats));
 	}
 };

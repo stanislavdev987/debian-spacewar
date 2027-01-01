@@ -44,12 +44,15 @@ float raw10(vec2 pos)
 
 /* The 5x5 footprint contains two interleaved grids along each axis.
  * x and y average the even and odd offsets, z retains the centre. */
-vec3 rowAt(vec2 pos)
+vec3 rowAt(vec2 pos, out vec2 maxima)
 {
+	float a = raw10(pos - vec2(2.0, 0.0));
+	float b = raw10(pos - vec2(1.0, 0.0));
 	float c = raw10(pos);
-	float outer = raw10(pos - vec2(2.0, 0.0)) + raw10(pos + vec2(2.0, 0.0));
-	float inner = raw10(pos - vec2(1.0, 0.0)) + raw10(pos + vec2(1.0, 0.0));
-	return vec3(0.25 * (outer + 2.0 * c), 0.5 * inner, c);
+	float d = raw10(pos + vec2(1.0, 0.0));
+	float e = raw10(pos + vec2(2.0, 0.0));
+	maxima = vec2(max(c, max(a, e)), max(b, d));
+	return vec3(0.25 * (a + e + 2.0 * c), 0.5 * (b + d), c);
 }
 
 float peak(vec3 p)
@@ -61,25 +64,33 @@ void main(void)
 {
 	vec2 pos = floor(textureOut * tex_size);
 	vec2 phase = mod(pos + tex_bayer_first_red, 2.0);
-	vec3 mid = rowAt(pos);
-	vec3 outer = 0.25 * (rowAt(pos - vec2(0.0, 2.0)) + 2.0 * mid +
-	                     rowAt(pos + vec2(0.0, 2.0)));
-	vec3 inner = 0.5 * (rowAt(pos - vec2(0.0, 1.0)) +
-	                    rowAt(pos + vec2(0.0, 1.0)));
+	vec2 a, b, c, d, e;
+	vec3 mid = rowAt(pos, c);
+	vec3 outer = 0.25 * (rowAt(pos - vec2(0.0, 2.0), a) + 2.0 * mid +
+	                     rowAt(pos + vec2(0.0, 2.0), e));
+	vec3 inner = 0.5 * (rowAt(pos - vec2(0.0, 1.0), b) +
+	                    rowAt(pos + vec2(0.0, 1.0), d));
+	vec2 outerMax = max(c, max(a, e));
+	vec2 innerMax = max(b, d);
 
+	vec3 brightest;
 	vec3 detail;
 	vec3 smoothRgb;
 	if (phase.x == phase.y) {
+		brightest = vec3(outerMax.x, max(outerMax.y, innerMax.x), innerMax.y);
 		detail = vec3(mid.z, 0.5 * (mid.y + inner.z), inner.y);
 		smoothRgb = vec3(outer.x, 0.5 * (outer.y + inner.x), inner.y);
 	} else {
+		brightest = vec3(outerMax.y, max(outerMax.x, innerMax.y), innerMax.x);
 		detail = vec3(mid.y, mid.z, inner.z);
 		smoothRgb = vec3(outer.y, 0.5 * (outer.x + inner.y), inner.x);
 	}
 	if (phase.y > 0.5) {
+		brightest = brightest.bgr;
 		detail = detail.bgr;
 		smoothRgb = smoothRgb.bgr;
 	}
+	brightest = (brightest - blacklevel) / (1.0 - blacklevel);
 	detail = (detail - blacklevel) / (1.0 - blacklevel);
 	smoothRgb = (smoothRgb - blacklevel) / (1.0 - blacklevel);
 
@@ -93,11 +104,36 @@ void main(void)
 	                        peak(abs(delta)));
 	float amount = min(1.0, 0.18 + 0.57 * gain + 0.50 * dark) * (1.0 - edge);
 	float keepY = mix(0.93, 0.20, max(dark, 0.7 * gain));
-	vec3 rgb = mix(detail, smoothRgb + keepY * dot(luma, delta), amount);
+	vec3 scale = awb;
 #ifdef APPLY_LSC
-	rgb *= texture2D(lsc_tex, textureOut).rgb * (255.0 / 64.0);
+	scale *= texture2D(lsc_tex, textureOut).rgb * (255.0 / 64.0);
 #endif
-	rgb = ccm * (rgb * awb);
+	/* Restore detail in balanced RGB. Adding equal RAW values before
+	 * white balance would tint a change in brightness red and blue. */
+	vec3 base = smoothRgb * scale;
+	vec3 rgb = mix(detail * scale, base + keepY * dot(luma, delta * scale), amount);
+
+	/* Near a white stroke the different Bayer phases sample different
+	 * positions on the slope. Use the brightest sample of each phase
+	 * from the same footprint to tell a neutral edge from a coloured
+	 * one. At the dark foot of a steep edge, one phase can miss the
+	 * bright side altogether. Chroma there is especially unreliable. */
+	vec3 highs = brightest * scale;
+	float hi = max(0.001, peak(highs));
+	float green = highs.g / hi;
+	float slope = 1.0 - dot(luma, base) / max(0.001, dot(luma, highs));
+	float neutral = smoothstep(0.68, 0.90, -peak(-highs) / hi);
+	float fringe = smoothstep(0.045, 0.23, slope) * neutral * smoothstep(0.08, 0.27, hi);
+	float foot = smoothstep(0.68, 0.88, slope) * smoothstep(0.04, 0.16, hi)
+	             * smoothstep(0.35, 0.68, green);
+
+	/* Green can saturate before the other RAW channels. Only reconstruct
+	 * a neutral highlight if both balanced red and blue are also bright.
+	 * Do this before the colour matrix amplifies the clipping error. */
+	float white = smoothstep(0.86, 0.99, brightest.g)
+	              * smoothstep(0.72, 0.97, min(highs.r, highs.b))
+	              * smoothstep(0.28, 0.50, green);
+	rgb = ccm * mix(rgb, vec3(dot(luma, rgb)), max(white, max(fringe, foot)));
 
 	/* Colour differences at the read-noise floor are unreliable.
 	 * Desaturate only those shadows, before gamma magnifies their error. */
