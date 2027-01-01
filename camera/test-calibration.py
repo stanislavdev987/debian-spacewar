@@ -16,7 +16,7 @@ def put(data, offset, raw):
     data[offset:offset + len(raw) + 2] = raw + bytes([1, sum(raw) % 255])
 
 
-def eeprom():
+def eeprom(sample=None):
     data = bytearray(0x528)
     put(data, 0x92, struct.pack('<3H', 820, 120, 330))
     put(data, 0x20, struct.pack('<8H', 100, 160, 160, 120, 110, 160, 160, 108))
@@ -25,6 +25,8 @@ def eeprom():
         for x in range(17):
             v = 64 + 12 * abs(y - 6)
             values = [v + 32 * abs(x - 8), v, v, v + 4 * abs(x - 8)]
+            if sample:
+                values = sample(x, y)
             packed.extend([c & 255 for c in values])
             packed.append(sum((c >> 8) << (6 - 2 * i) for i, c in enumerate(values)))
     raw = b''.join(packed[i:i + 255] + b'\xff' for i in range(0, len(packed), 255))
@@ -47,6 +49,32 @@ class TestCal(unittest.TestCase):
         self.assertEqual(cal['lsc']['b'][0], 168)
         self.assertEqual(cal['lsc']['g'][17], 127)
         self.assertEqual(cal['lsc']['g'][-1], 136)
+
+    def test_lsc_sensitivity(self):
+        def sample(x, y):
+            radius = (x - 8)**2 + (y - 6)**2
+            return [1023 - k * radius for k in (8, 6, 4, 7)]
+        data = eeprom(sample)
+        for sensor in cam['CAMERAS']:
+            grid = cam['calibration'](sensor, data)['lsc']
+            for plane in grid.values():
+                self.assertEqual(len(plane), 289)
+                self.assertEqual(plane[144], 64)
+                self.assertTrue(all(64 <= gain <= 255 for gain in plane))
+            self.assertEqual(grid['r'][0], 255)
+            self.assertEqual(grid['g'][-1], round(64 * 1023 / 523))
+            self.assertEqual(grid['b'][0], round(64 * 1023 / 323))
+            self.assertEqual(grid['b'][17], round(16 * 1023 * (1/323 + 3/400)))
+
+        for x, y, value in [(0, 0, 0), (0, 0, 75), (8, 6, 1022),
+                            (0, 12, 1023), (8, 5, 120)]:
+            def bad(sx, sy):
+                values = sample(sx, sy)
+                if (sx, sy) == (x, y):
+                    values[2] = value
+                return values
+            cal = cam['calibration']('imx766', eeprom(bad))
+            self.assertEqual(set(cal), {'awb', 'focus'})
 
     def test_bad_blocks_are_independent(self):
         for offset, key in [(0x20, 'awb'), (0x98, 'focus'), (0x527, 'lsc')]:

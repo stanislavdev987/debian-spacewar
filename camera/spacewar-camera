@@ -158,12 +158,28 @@ def shading(raw):
     packed = b''.join(raw[i:i + 255] for i in range(0, len(raw), 256))[:17 * 13 * 5]
     if len(packed) != 17 * 13 * 5:
         return None
-    grid = []
+    samples = []
     for *lo, hi in struct.iter_unpack('5B', packed):
-        r, gr, gb, b = [v + ((hi >> (6 - 2 * c)) & 3) * 256 for c, v in enumerate(lo)]
-        if min(r, gr, gb, b) == 0:
+        site = tuple(v + ((hi >> (6 - 2 * c)) & 3) * 256 for c, v in enumerate(lo))
+        if min(site) == 0:
             return None
-        grid.append((r, (gr + gb) / 2, b))
+        samples.append(site)
+    grid = [(r, (gr + gb) / 2, b) for r, gr, gb, b in samples]
+    # The A063 EEPROMs also carry relative sensitivity, with all four
+    # centre samples at full scale. Require a smooth falloff in every
+    # plane and reject implausibly low values before taking reciprocals.
+    if samples[6 * 17 + 8] == (1023,) * 4 and any(min(p) < 512 for p in samples):
+        if any(max(samples[i]) >= 768 for i in (0, 16, 204, 220)):
+            return None
+        for i, site in enumerate(samples):
+            if min(site) < 103:
+                return None
+            for step in (1, 17):
+                if i < step or (step == 1 and i % 17 == 0):
+                    continue
+                if any(abs(a - b) > 256 for a, b in zip(site, samples[i - step])):
+                    return None
+        grid = [tuple(1023 / v for v in site) for site in grid]
     # Normalise each plane at its optical centre. libipa's table path
     # expects already quantised UQ2.6 register values, not float multipliers.
     planes = {}
