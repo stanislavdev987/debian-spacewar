@@ -54,3 +54,48 @@ jobs:
           name: greeter-synthetic
           path: ${{ runner.temp }}/shots/*.png
           retention-days: 3
+  guest:
+    # Explicit integration check against an existing main artifact, no kernel rebuild.
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[gdm-qa]'))
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 22
+    permissions:
+      contents: read
+      actions: read
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - id: main
+        name: Find a successful push to main
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          read -r run number < <(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/spacewar.yml/runs?branch=main&event=push&status=success&per_page=1" \
+            --jq '.workflow_runs[0] | [.id, .run_number] | @tsv')
+          [[ $run =~ ^[0-9]+$ && $number =~ ^[0-9]+$ ]]
+          echo "run=$run" >> "$GITHUB_OUTPUT"
+          echo "number=$number" >> "$GITHUB_OUTPUT"
+      - uses: actions/download-artifact@37930b1c2abaa49bbe596cd826c3c89aef350131
+        with:
+          github-token: ${{ github.token }}
+          run-id: ${{ steps.main.outputs.run }}
+          name: spacewar-${{ steps.main.outputs.number }}
+          path: ${{ runner.temp }}/baseline
+      - name: Boot the private overlay, verify polkit and PAM login
+        env:
+          SPACEWAR_BUILD_ID: ${{ github.run_id }}
+        run: |
+          set -euo pipefail
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y --no-install-recommends e2fsprogs kmod zstd qemu-system-arm qemu-utils cpio xz-utils openssl
+          w=$(mktemp -d "$RUNNER_TEMP/greeter.XXXXXXXX")
+          bash extras/package.sh "$w/packages"
+          dpkg-deb --extract "$w"/packages/spacewar-workstation_*.deb "$w/pkg"
+          python3 -IB extras/greeter/ci/guest.py "$w"
+          (cd "$RUNNER_TEMP/baseline"; sha256sum --quiet --strict -c SHA256SUMS; \
+            cat rootfs.img.zst.* | zstd -qd --sparse -o rootfs.img)
+          bash "$w/qa/start.sh" "$RUNNER_TEMP/baseline" | tee "$w/check.log"
+          grep -Fxq SPACEWAR_GUEST_CREATE_USER_OK "$w/check.log"
+          grep -Fxq SPACEWAR_QA_GNOME_AUTH_SESSION_AND_DISPLAY_OK "$w/check.log"
