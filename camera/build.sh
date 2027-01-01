@@ -31,6 +31,7 @@ meson setup build libcamera --prefix="$prefix" --libdir=lib --sysconfdir=/etc \
     -Dcam=enabled -Dcam-jpeg=enabled -Dtest=true
 ninja -C build -j4
 meson test -C build --no-rebuild --print-errorlogs spacewar spacewar-cpu spacewar-gpu af histogram interpolator fixedpoint pwl quantized
+grep -F 'max step EV=' build/meson-logs/testlog.txt || :
 # The test configuration implicitly includes VIMC. Ship only Simple and SoftISP.
 meson configure build -Dtest=false
 ninja -C build -j4

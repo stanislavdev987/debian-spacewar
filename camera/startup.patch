@@ -1,0 +1,149 @@
+--- a/src/ipa/softisp/algorithms/agc.h
++++ b/src/ipa/softisp/algorithms/agc.h
+@@ -36,6 +36,7 @@
+ private:
+ 	AgcAlgorithm agc_;
+ 	uint32_t flickerPeriodUs_ = 0;
++	bool seedFromSensor_ = false;
+ 	uint32_t previousLines_ = 0;
+ 	double previousGain_ = 1.0;
+ };
+--- a/src/ipa/softisp/algorithms/agc.cpp
++++ b/src/ipa/softisp/algorithms/agc.cpp
+@@ -65,6 +65,7 @@
+ 
+ int Agc::configure(IPAContext &context, [[maybe_unused]] const IPAConfigInfo &configInfo)
+ {
++	seedFromSensor_ = true;
+ 	previousLines_ = 0;
+ 	return agc_.configure(context.configuration.agc, context.activeState.agc, {
+ 		.sensorInfo = context.sensorInfo,
+@@ -146,6 +147,25 @@
+ 		  const SwIspStats *stats,
+ 		  ControlList &metadata)
+ {
++	/*
++	 * DelayedControls reads the real V4L2 state at stream-on, including
++	 * exposure and gain retained from a previous application. Do not send
++	 * the driver's default on the first frame and then undo it a few
++	 * frames later when the statistics arrive.
++	 */
++	auto &settings = frameContext.agc;
++	if (seedFromSensor_ && settings.autoExposureEnabled && settings.autoGainEnabled &&
++	    frameContext.sensor.exposure && frameContext.sensor.gain > 0) {
++		auto &automatic = context.activeState.agc.automatic;
++		previousLines_ = frameContext.sensor.exposure;
++		previousGain_ = frameContext.sensor.gain;
++		settings.exposure = previousLines_;
++		settings.gain = previousGain_;
++		automatic.exposure = previousLines_;
++		automatic.gain = previousGain_;
++	}
++	seedFromSensor_ = false;
++
+ 	if (stats->valid) {
+ 		/* \todo The histogram should come already adjusted. */
+ 		auto histogram = stats->yHistogram;
+--- a/include/libcamera/internal/software_isp/software_isp.h
++++ b/include/libcamera/internal/software_isp/software_isp.h
+@@ -103,7 +103,12 @@
+ 	Thread ispWorkerThread_;
+ 	bool running_ = false;
+ 	SharedMemObject<DebayerParams> sharedParams_;
+-	DebayerParams debayerParams_;
++	struct PendingFrame {
++		uint32_t frame;
++		FrameBuffer *input;
++		FrameBuffer *output;
++	};
++	std::deque<PendingFrame> pendingParams_;
+ 	DmaBufAllocator dmaHeap_;
+ 	bool ccmEnabled_;
+ 	bool lscEnabled_;
+--- a/src/libcamera/software_isp/software_isp.cpp
++++ b/src/libcamera/software_isp/software_isp.cpp
+@@ -448,6 +448,7 @@
+ 		return;
+ 
+ 	running_ = false;
++	pendingParams_.clear();
+ 
+ 	/* The blocking call runs after the frames queued to the debayer. */
+ 	debayer_->invokeMethod(&Debayer::stop,
+@@ -478,14 +479,28 @@
+  */
+ void SoftwareIsp::process(uint32_t frame, FrameBuffer *input, FrameBuffer *output)
+ {
+-	ipa_->computeParams(frame);
+-	debayer_->invokeMethod(&Debayer::process,
+-			       ConnectionTypeQueued, frame, input, output, debayerParams_);
+-}
+-
+-void SoftwareIsp::saveIspParams([[maybe_unused]] uint32_t frame)
+-{
+-	debayerParams_ = *sharedParams_;
++	/*
++	 * computeParams is asynchronous. Submitting the image immediately
++	 * renders frame zero with identity colour, gamma 1 and zero black.
++	 * Serialize only the shared parameter slot, leaving rendering queued.
++	 */
++	pendingParams_.push_back({ frame, input, output });
++	if (pendingParams_.size() == 1)
++		ipa_->computeParams(frame);
++}
++
++void SoftwareIsp::saveIspParams(uint32_t frame)
++{
++	if (!running_ || pendingParams_.empty() || pendingParams_.front().frame != frame)
++		return;
++
++	const auto next = pendingParams_.front();
++	pendingParams_.pop_front();
++	DebayerParams params = *sharedParams_;
++	debayer_->invokeMethod(&Debayer::process, ConnectionTypeQueued,
++			       frame, next.input, next.output, params);
++	if (!pendingParams_.empty())
++		ipa_->computeParams(pendingParams_.front().frame);
+ }
+ 
+ void SoftwareIsp::setSensorCtrls(const ControlList &sensorControls, const ControlList &lensControls)
+--- a/src/ipa/libipa/ccm.cpp
++++ b/src/ipa/libipa/ccm.cpp
+@@ -6,6 +6,9 @@
+  */
+ 
+ #include "ccm.h"
++
++#include <algorithm>
++#include <cmath>
+ 
+ /**
+  * \file ccm.h
+@@ -180,6 +183,27 @@
+ 	context.ccm = ccm_.getInterpolated(ct_);
+ 	context.offsets = offsets_.getInterpolated(ct_);
+ 
++	/*
++	 * Even a small colour-temperature change can cross a steep section
++	 * of the module's matrix table. Slew the matrix as one unit so its
++	 * row sums and neutral axis survive interpolation.
++	 */
++	auto target = context.ccm.data();
++	const auto previous = state.automatic.ccm.data();
++	float distance = 0.0f;
++	for (size_t i = 0; i < target.size(); ++i)
++		distance = std::max(distance, std::abs(target[i] - previous[i]));
++
++	constexpr float maxStep = 0.014f;
++	if (frame && distance > maxStep) {
++		const float amount = maxStep / distance;
++		for (size_t i = 0; i < target.size(); ++i)
++			target[i] = previous[i] + (target[i] - previous[i]) * amount;
++
++		/* Do not cache a partially applied matrix. */
++		ct_ = 0;
++	}
++
+ 	state.automatic = context;
+ }
+ 
