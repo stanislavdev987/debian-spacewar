@@ -120,12 +120,61 @@ public:
 						}
 						if (lsc)
 							CHECK(rgb[(8 * 32 + 6) * 4] - rgb[(8 * 32 + 26) * 4] > 35);
+						if (!wide && !phase && lsc) {
+							for (unsigned int cell = 0; cell < 17 * 17; ++cell)
+								params.lscLut[cell * 4] = 64;
+							params.lscLutVersion++;
+							/* Read noise beside a sharp colour edge, including the low RAW10 bits. */
+							uint32_t noise = 17;
+							pixels.fill(0);
+							for (unsigned int y = 0; y < 64; ++y) {
+								auto row = &pixels[256 * y];
+								for (unsigned int x = 0; x < 64; ++x) {
+									noise = 1664525u * noise + 1013904223u;
+									unsigned int value = 56 + (noise >> 28);
+									if (x >= 32)
+										value = y % 2 ? (x % 2 ? 272 : 448)
+											      : (x % 2 ? 448 : 656);
+									if (packed) {
+										auto offset = x / 4 * 5;
+										row[offset + x % 4] = value >> 2;
+										row[offset + 4] |= (value & 3) << (2 * (x % 4));
+									} else {
+										row[x * 2] = value & 255;
+										row[x * 2 + 1] = value >> 8;
+									}
+								}
+							}
+							CHECK(pwrite(src.get(), pixels.data(), bytes, 0) == bytes);
+							params.analogueGain = 16.0f;
+							params.blackLevel = RGB<double>(16.0 / 255.0);
+							params.gains = { { 1.6, 1.0, 1.4 } };
+							params.gamma = 1.0f / 2.2f;
+							gpu.process(3 * events, &input, &output, params);
+							CHECK(output.metadata().status == FrameMetadata::FrameSuccess);
+							glReadPixels(0, 0, 32, 32, GL_RGBA, GL_UNSIGNED_BYTE, rgb.data());
+							CHECK(glGetError() == GL_NO_ERROR);
+							int n = 0, chroma = 0, green = 0;
+							for (int y = 2; y < 30; ++y) {
+								for (int x = 2; x < 15; ++x) {
+									auto p = &rgb[(y * 32 + x) * 4];
+									chroma += std::abs(2 * p[1] - p[0] - p[2]);
+									green += p[1];
+									++n;
+								}
+								auto edge = &rgb[(y * 32 + 17) * 4];
+								CHECK(edge[0] > edge[1] + 45 && edge[1] > edge[2] + 10);
+							}
+							CHECK(chroma < 5 * n && green < 18 * n);
+							std::cout << "RAW10 dark chroma " << double(chroma) / n
+								  << " green " << double(green) / n << std::endl;
+						}
 						gpu.stop();
 					}
 				}
 			}
 		}
-		CHECK(inputs == 64 && outputs == 64 && events == 64);
+		CHECK(inputs == 66 && outputs == 66 && events == 66);
 		munmap(const_cast<SwIspStats *>(stats), sizeof(SwIspStats));
 	}
 };
