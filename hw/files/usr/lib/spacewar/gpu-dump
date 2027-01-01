@@ -1,0 +1,96 @@
+#!/usr/bin/python3
+# SPDX-License-Identifier: MIT
+"""Сохранить дамп зависшего GPU, пока ядро его не удалило.
+
+Драйвер msm держит один дамп, ядро удаляет его через 5 минут. Сам дамп здесь не
+освобождаем: пока он занят, новый не создаётся, и поток ошибок не забивает диск.
+"""
+import os
+import re
+import sys
+import time
+import zlib
+from pathlib import Path
+
+GPU = '3d00000.gpu'
+STATE = 'var/lib/spacewar-gpu'
+PER_BOOT = 3            # первые дампы загрузки ценнее: дальше идут последствия
+KEEP = 10
+LIMIT = 64 << 20        # сжатых байт на один дамп
+FREE = 1 << 30
+SYNC = 1 << 20
+
+
+def sync_dir(path):
+    fd = os.open(path, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        os.fsync(fd)
+    finally:
+        os.close(fd)
+
+
+def copy(src, dst, limit=LIMIT):
+    """Сжать src в dst. Телефон может повиснуть, поэтому сбрасываем на диск по частям."""
+    pack = zlib.compressobj(1, zlib.DEFLATED, 31)
+    total = size = pending = 0
+    def put(data):
+        nonlocal size
+        dst.write(data)
+        size += len(data)
+    try:
+        while data := os.read(src, 1 << 16):
+            total += len(data)
+            pending += len(data)
+            put(pack.compress(data))
+            if pending >= SYNC:
+                pending = 0
+                put(pack.flush(zlib.Z_SYNC_FLUSH))
+                dst.flush()
+                os.fsync(dst.fileno())
+            if size > limit:
+                raise RuntimeError('Дамп больше предела, сохранено только начало.')
+    finally:
+        put(pack.flush())
+        dst.flush()
+        os.fsync(dst.fileno())
+    return total
+
+
+def run(root, name, now=time.localtime):
+    if not re.fullmatch(r'devcd[0-9]+', name):
+        raise RuntimeError('Неверное имя дампа.')
+    dev = root/'sys/class/devcoredump'/name
+    if (dev/'failing_device').resolve().name != GPU:
+        return f'{name}: дамп не от GPU, пропущен.'
+    state = root/STATE
+    boot = (root/'proc/sys/kernel/random/boot_id').read_text().strip()[:8]
+    saved = sorted(p for p in state.iterdir() if re.search(r'\.txt\.gz(\.part)?$', p.name))
+    if sum(f'-{boot}-' in p.name for p in saved) >= PER_BOOT:
+        return f'{name}: за эту загрузку уже сохранено {PER_BOOT}, пропущен.'
+    disk = os.statvfs(state)
+    if disk.f_bavail*disk.f_frsize < FREE:
+        raise RuntimeError('Мало места на диске, дамп не сохранён.')
+    target = state/f'{time.strftime("%Y%m%d-%H%M%S", now())}-{boot}-{name}.txt.gz'
+    part = target.with_name(target.name+'.part')
+    src = os.open(dev/'data', os.O_RDONLY)
+    try:
+        with open(os.open(part, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), 'wb') as dst:
+            sync_dir(state)
+            total = copy(src, dst)
+    finally:
+        os.close(src)
+    if not total:
+        part.unlink()
+        raise RuntimeError('Дамп пуст.')
+    part.rename(target)
+    sync_dir(state)
+    for old in saved[:max(0, len(saved)+1-KEEP)]:
+        old.unlink()
+    return f'Дамп GPU сохранён: /{target.relative_to(root)}, {total} байт до сжатия.'
+
+
+if __name__ == '__main__':
+    try:
+        print(run(Path('/'), sys.argv[1] if len(sys.argv) == 2 else ''))
+    except (OSError, RuntimeError) as err:
+        sys.exit(str(err))

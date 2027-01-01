@@ -2,3 +2,5 @@
 SUBSYSTEM=="platform", ACTION=="add|bind", KERNEL=="1d84000.ufshc", TEST=="clkscale_enable", ATTR{clkscale_enable}="0"
 SUBSYSTEM=="platform", ACTION=="add|bind", KERNEL=="1e40000.ipa", TEST=="power/control", ATTR{power/control}="on"
 ACTION=="add", SUBSYSTEM=="bluetooth", KERNEL=="hci[0-9]*", KERNEL!="*:*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="spacewar-bt.service"
+# Дамп зависшего GPU живёт 5 минут. Чужие дампы служба пропускает.
+ACTION=="add", SUBSYSTEM=="devcoredump", KERNEL=="devcd[0-9]*", TAG+="systemd", ENV{SYSTEMD_WANTS}+="spacewar-gpu-dump@%k.service"

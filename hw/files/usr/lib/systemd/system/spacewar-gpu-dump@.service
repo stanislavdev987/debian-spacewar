@@ -1,0 +1,19 @@
+[Unit]
+Description=Сохранение дампа GPU после зависания (%i)
+ConditionFirmware=device-tree-compatible(nothing,spacewar)
+
+[Service]
+Type=oneshot
+ExecStart=/usr/lib/spacewar/gpu-dump %i
+# Ядро удаляет дамп через 5 минут.
+TimeoutStartSec=330
+StateDirectory=spacewar-gpu
+StateDirectoryMode=0700
+UMask=0077
+CapabilityBoundingSet=
+NoNewPrivileges=yes
+PrivateNetwork=yes
+PrivateTmp=yes
+ProtectHome=yes
+ProtectSystem=strict
+ReadOnlyPaths=/sys

@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Без доступа к реальным устройствам, SIM и сетям."""
 from pathlib import Path
-import tempfile, subprocess, re, os, shutil, runpy, unittest, hashlib
+import gzip, tempfile, subprocess, re, os, shutil, runpy, time, unittest, hashlib
+from unittest import mock
 HERE=Path(__file__).resolve().parent
 FW=runpy.run_path(HERE/'local-firmware.py')
 CHOOSE=runpy.run_path(HERE/'files/usr/lib/spacewar/uim')['choose']
@@ -136,6 +137,7 @@ class Hardware(unittest.TestCase):
 UIM=runpy.run_path(HERE/'files/usr/lib/spacewar/uim')
 SWAP=runpy.run_path(HERE/'files/usr/lib/spacewar/sim-hotswap')
 AUDIO=runpy.run_path(HERE/'files/usr/lib/spacewar/audio-reprobe')
+DUMP=runpy.run_path(HERE/'files/usr/lib/spacewar/gpu-dump')
 class Runtime(unittest.TestCase):
     def setUp(self):
         d=tempfile.TemporaryDirectory()
@@ -599,6 +601,69 @@ esac
         for freq,ok in [('5180.0',True),('5180',True),('5955',False),('5180.0 MHz (disabled)',False)]:
             data=f'* 2412.0 MHz [1]\n* {freq} MHz [36]\n'
             self.assertEqual(subprocess.run(['bash','-c',script],input=data,text=True).returncode==0,ok)
+    def gpu_dump(self,name='devcd1',data=b'kernel: 7.2.9\ngmu-log:\n',owner='3d00000.gpu',boot='aaaaaaaa',sec=0):
+        self.write('proc/sys/kernel/random/boot_id',boot+'-0000-0000-0000-000000000000\n')
+        (self.r/'var/lib/spacewar-gpu').mkdir(parents=True,exist_ok=True)
+        (self.r/'devices'/owner).mkdir(parents=True,exist_ok=True)
+        node=self.write(f'sys/class/devcoredump/{name}/data',data)
+        link=node.parent/'failing_device'
+        link.unlink(missing_ok=True)
+        link.symlink_to(self.r/'devices'/owner)
+        return DUMP['run'](self.r,name,lambda: time.gmtime(sec))
+    def dumps(self):
+        return sorted((self.r/'var/lib/spacewar-gpu').iterdir())
+    def test_gpu_dump_saved(self):
+        data=os.urandom(3<<20)
+        self.assertIn('сохранён',self.gpu_dump(data=data))
+        saved,=self.dumps()
+        self.assertRegex(saved.name,r'^\d{8}-\d{6}-aaaaaaaa-devcd1\.txt\.gz$')
+        self.assertEqual(gzip.decompress(saved.read_bytes()),data)
+        self.assertEqual(saved.stat().st_mode&0o777,0o600)
+        # Дамп не освобождаем, иначе драйвер сразу снимет следующий.
+        self.assertEqual((self.r/'sys/class/devcoredump/devcd1/data').read_bytes(),data)
+    def test_gpu_dump_skipped(self):
+        self.assertIn('не от GPU',self.gpu_dump(owner='17a10040.wifi'))
+        self.assertEqual(self.dumps(),[])
+        for name in ('','../devcd1','devcd1/..','devcd'):
+            with self.assertRaisesRegex(RuntimeError,'имя'):
+                DUMP['run'](self.r,name)
+        with self.assertRaisesRegex(RuntimeError,'пуст'):
+            self.gpu_dump(data=b'')
+        self.assertEqual(self.dumps(),[])
+    def test_gpu_dump_limits(self):
+        for n in range(1,5):
+            out=self.gpu_dump(name=f'devcd{n}',sec=n)
+        self.assertIn('уже сохранено 3',out)
+        self.assertEqual([p.name.split('-')[-1] for p in self.dumps()],[f'devcd{n}.txt.gz' for n in (1,2,3)])
+        for n in range(12):
+            self.gpu_dump(name=f'devcd{n+5}',boot=f'{n:08x}',sec=n+5)
+        self.assertEqual([p.name.split('-')[-1] for p in self.dumps()],[f'devcd{n}.txt.gz' for n in range(7,17)])
+    def test_gpu_dump_interrupted(self):
+        """Ядро удалило дамп посреди чтения: начало остаётся и распаковывается."""
+        head=os.urandom(1<<16)
+        reads=iter([head])
+        def read(fd,size):
+            try:
+                return next(reads)
+            except StopIteration:
+                raise OSError(19,'No such device') from None
+        with mock.patch.object(os,'read',read), self.assertRaises(OSError):
+            self.gpu_dump()
+        part,=self.dumps()
+        self.assertTrue(part.name.endswith('.txt.gz.part'))
+        self.assertEqual(gzip.decompress(part.read_bytes()),head)
+        with (self.r/'raw').open('wb+') as src, (self.r/'big').open('wb') as f:
+            src.write(os.urandom(4<<20))
+            src.seek(0)
+            with self.assertRaisesRegex(RuntimeError,'предела'):
+                DUMP['copy'](src.fileno(),f,limit=1<<20)
+    def test_gpu_dump_unit(self):
+        unit=(HERE/'files/usr/lib/systemd/system/spacewar-gpu-dump@.service').read_text().splitlines()
+        self.assertIn('StateDirectory='+Path(DUMP['STATE']).name,unit)
+        self.assertIn('StateDirectoryMode=0700',unit)
+        rules=(HERE/'files/usr/lib/udev/rules.d/89-spacewar.rules').read_text()
+        self.assertIn('SUBSYSTEM=="devcoredump"',rules)
+        self.assertIn('+="spacewar-gpu-dump@%k.service"',rules)
     def test_units_and_idle(self):
         units=HERE/'files/usr/lib/systemd/system'
         ims=(units/'81voltd.service.d/spacewar.conf').read_text().splitlines()
