@@ -1,0 +1,180 @@
+--- a/src/ipa/libipa/agc_mean_luminance.cpp
++++ b/src/ipa/libipa/agc_mean_luminance.cpp
+@@ -33,12 +33,6 @@
+ LOG_DEFINE_CATEGORY(AgcMeanLuminance)
+ 
+ namespace ipa {
+-
+-/*
+- * Number of frames for which to run the algorithm at full speed, before slowing
+- * down to prevent large and jarring changes in exposure from frame to frame.
+- */
+-static constexpr uint32_t kNumStartupFrames = 10;
+ 
+ /*
+  * Default relative luminance target
+@@ -616,8 +610,9 @@
+ 
+ 		double target = constraint.yTarget.eval(
+ 			constraint.yTarget.domain().clamp(lux));
+-		double newGain = target * params.yHist.bins() /
+-				 params.yHist.interQuantileMean(constraint.qLo, constraint.qHi);
++		const double mean = params.yHist.interQuantileMean(constraint.qLo, constraint.qHi);
++		/* Empty/black quantiles cannot give an unbounded EV correction. */
++		double newGain = target * params.yHist.bins() / std::max(mean, 0.5);
+ 
+ 		if (constraint.bound == AgcConstraint::Bound::Lower &&
+ 		    newGain > gain) {
+@@ -687,37 +682,18 @@
+  * \brief Apply a filter on the exposure value to limit the speed of changes
+  * \param[in] exposureValue The target exposure from the AGC algorithm
+  *
+- * The speed of the filter is adaptive, and will produce the target quicker
+- * during startup, or when the target exposure is within 20% of the most recent
+- * filter output.
++ * Work in stops: no startup bypass, no instantaneous change on a bright
++ * scene cut, no overshoot from multiplying an already large requested EV.
++ * Sensor statistics arrive only on every third frame on this pipeline.
+  *
+  * \return The filtered exposure
+  */
+ utils::Duration AgcMeanLuminance::filterExposure(utils::Duration exposureValue)
+ {
+-	double speed = 0.2;
+-
+-	/*
+-	 * Adapt instantly if we are in startup phase, or to a scene that got
+-	 * much brighter: the image is overexposed until then, and the
+-	 * reduction estimated from its clipped statistics falls short rather
+-	 * than overshoots.
+-	 */
+-	if (frameCount_ < kNumStartupFrames ||
+-	    exposureValue < filteredExposure_ / 2)
+-		speed = 1.0;
+-
+-	/*
+-	 * If we are close to the desired result, go faster to avoid making
+-	 * multiple micro-adjustments.
+-	 * \todo Make this customisable?
+-	 */
+-	if (filteredExposure_ < 1.2 * exposureValue &&
+-	    filteredExposure_ > 0.8 * exposureValue)
+-		speed = sqrt(speed);
+-
+-	filteredExposure_ = speed * exposureValue +
+-			    filteredExposure_ * (1.0 - speed);
++	const double ratio = std::clamp<double>(exposureValue / filteredExposure_, 0.0625, 16.0);
++	const double error = std::log2(ratio);
++	if (std::abs(error) > 0.045)
++		filteredExposure_ = filteredExposure_ * std::exp2(std::clamp(error * 0.27, -0.27, 0.25));
+ 
+ 	return filteredExposure_;
+ }
+@@ -795,6 +771,7 @@
+ 
+ 	double gain = estimateInitialGain(params.traits, yTarget);
+ 	gain = constraintClampGain(params, gain);
++	gain = std::isfinite(gain) ? std::clamp(gain, 0.0625, 16.0) : 1.0;
+ 
+ 	/*
+ 	 * We don't check whether we're already close to the target, because
+@@ -809,6 +786,8 @@
+ 	 * We filter the exposure value to make sure changes are not too jarring
+ 	 * from frame to frame.
+ 	 */
++	if (filteredExposure_ == 0s)
++		filteredExposure_ = params.effectiveExposureValue;
+ 	newExposureValue = filterExposure(newExposureValue);
+ 
+ 	frameCount_++;
+--- a/src/ipa/softisp/algorithms/agc.h
++++ b/src/ipa/softisp/algorithms/agc.h
+@@ -36,6 +36,8 @@
+ private:
+ 	AgcAlgorithm agc_;
+ 	uint32_t flickerPeriodUs_ = 0;
++	uint32_t previousLines_ = 0;
++	double previousGain_ = 1.0;
+ };
+ 
+ } /* namespace ipa::softisp::algorithms */
+--- a/src/ipa/softisp/algorithms/agc.cpp
++++ b/src/ipa/softisp/algorithms/agc.cpp
+@@ -65,6 +65,7 @@
+ 
+ int Agc::configure(IPAContext &context, [[maybe_unused]] const IPAConfigInfo &configInfo)
+ {
++	previousLines_ = 0;
+ 	return agc_.configure(context.configuration.agc, context.activeState.agc, {
+ 		.sensorInfo = context.sensorInfo,
+ 		.sensorControls = context.sensorControls,
+@@ -84,6 +85,35 @@
+ 	agc_.prepare(context.activeState.agc, frameContext.agc);
+ 	auto &settings = frameContext.agc;
+ 	const auto &limits = context.configuration.agc;
++
++	/*
++	 * Statistics and sensor controls are asynchronous. Slew the actual
++	 * command on every frame, including frames with no new statistics.
++	 * Use the pre-flicker shutter for interpolation so that a lamp-cycle
++	 * snap does not feed back into the next frame. Leave manual modes alone.
++	 */
++	if (settings.autoExposureEnabled && settings.autoGainEnabled && context.camHelper &&
++	    settings.exposure && settings.gain > 0.0) {
++		if (previousLines_) {
++			const double previous = previousLines_ * previousGain_;
++			const double desired = settings.exposure * settings.gain;
++			const double stops = std::log2(desired / previous);
++			if (std::abs(stops) > 0.09) {
++				const double step = std::copysign(0.09, stops);
++				const double scale = std::pow(double(settings.exposure) / previousLines_,
++							      step / stops);
++				const auto lines = static_cast<uint32_t>(std::lround(previousLines_ * scale));
++				settings.exposure = std::max(lines, limits.minExposure);
++				settings.gain = std::clamp(previous * std::exp2(step) / settings.exposure,
++							   limits.minAnalogueGain, limits.maxAnalogueGain);
++			}
++		}
++		previousLines_ = settings.exposure;
++		previousGain_ = settings.gain;
++	} else {
++		previousLines_ = 0;
++	}
++
+ 	/*
+ 	 * Keep automatic shutters on whole lamp cycles, compensating the
+ 	 * shorter integration with analogue gain. A fractional line rounds
+--- a/src/ipa/libipa/awb.cpp
++++ b/src/ipa/libipa/awb.cpp
+@@ -7,6 +7,7 @@
+ 
+ #include "awb.h"
+ 
++#include <algorithm>
+ #include <cmath>
+ 
+ #include <libcamera/base/log.h>
+@@ -381,9 +382,21 @@
+ 	 */
+ 	awbResult.gains = awbResult.gains.clamp(gainMin_, gainMax_);
+ 
+-	/* Smooth color gains adjustments. */
+-	double speed = 0.2;
++	/*
++	 * Limit red, blue and the CCM interpolation temperature together.
++	 * A new estimate can cross the entire illuminant range in one sample.
++	 * These limits also apply when the first valid statistics arrive.
++	 */
++	const auto &previous = state.automatic.gains;
++	const auto &desired = awbResult.gains;
+ 	double ct = awbResult.colourTemperature;
++	const double delta = std::abs(ct - state.automatic.colourTemperature);
++	const double red = std::abs(desired.r() - previous.r()) / std::max(0.01, previous.r());
++	const double blue = std::abs(desired.b() - previous.b()) / std::max(0.01, previous.b());
++	if (!std::isfinite(red) || !std::isfinite(blue) || !std::isfinite(delta))
++		return;
++
++	const double speed = 1.0 / std::max({ 6.0, delta / 100.0, red / 0.024, blue / 0.024 });
+ 	ct = ct * speed + state.automatic.colourTemperature * (1 - speed);
+ 
+ 	/* Keep the CCM interpolation in step with the filtered colour gains. */

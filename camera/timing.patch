@@ -1,0 +1,60 @@
+--- a/src/ipa/softisp/algorithms/agc.h
++++ b/src/ipa/softisp/algorithms/agc.h
+@@ -36,6 +36,7 @@
+ private:
+ 	AgcAlgorithm agc_;
+ 	uint32_t flickerPeriodUs_ = 0;
++	uint32_t imx471Clock_ = 0;
+ 	bool seedFromSensor_ = false;
+ 	unsigned int startupFrames_ = 0;
+ 	uint32_t previousLines_ = 0;
+--- a/src/ipa/softisp/algorithms/agc.cpp
++++ b/src/ipa/softisp/algorithms/agc.cpp
+@@ -48,16 +48,37 @@
+ 	const Histogram &yHist_;
+ };
+ 
++/*
++ * A063 originally reported the IMX471 PLL rate for a 24 MHz external
++ * clock and an HBLANK minimum of zero on a fixed 2560-pixel line.
++ * Match that exact mode and a measured 19.2 MHz device-tree clock.
++ * Corrected drivers and other clock configurations pass through.
++ */
++IPACameraSensorInfo sensorTiming(IPACameraSensorInfo info, uint32_t clock)
++{
++	if (clock == 19200000 && info.model == "imx471" &&
++	    info.outputSize == Size(2304, 1728) && info.pixelRate == 137000000 &&
++	    info.minLineLength == 2304 && info.maxLineLength == 2304 + 65535 &&
++	    info.minFrameLength == 1782 && info.maxFrameLength == 2602) {
++		info.minLineLength = 2560;
++		info.maxLineLength = 2560;
++		info.pixelRate = 109600000;
++	}
++
++	return info;
++}
++
+ } /* namespace */
+ 
+ int Agc::init(IPAContext &context, const ValueNode &tuningData)
+ {
++	imx471Clock_ = tuningData["imx471-xclk-hz"].get<uint32_t>(0);
+ 	flickerPeriodUs_ = tuningData["flicker-period-us"].get<uint32_t>(0);
+ 	if (flickerPeriodUs_ && (flickerPeriodUs_ < 1000 || flickerPeriodUs_ > 50000))
+ 		return -EINVAL;
+ 
+ 	return agc_.init(tuningData, context.camHelper.get(), {
+-		.sensorInfo = context.sensorInfo,
++		.sensorInfo = sensorTiming(context.sensorInfo, imx471Clock_),
+ 		.sensorControls = context.sensorControls,
+ 		.ctrlMap = context.ctrlMap,
+ 	});
+@@ -69,7 +90,7 @@
+ 	startupFrames_ = 0;
+ 	previousLines_ = 0;
+ 	return agc_.configure(context.configuration.agc, context.activeState.agc, {
+-		.sensorInfo = context.sensorInfo,
++		.sensorInfo = sensorTiming(context.sensorInfo, imx471Clock_),
+ 		.sensorControls = context.sensorControls,
+ 		.ctrlMap = context.ctrlMap,
+ 	});

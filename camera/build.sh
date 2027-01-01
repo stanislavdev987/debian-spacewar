@@ -31,6 +31,7 @@ meson setup build libcamera --prefix="$prefix" --libdir=lib --sysconfdir=/etc \
     -Dcam=enabled -Dcam-jpeg=enabled -Dtest=true
 ninja -C build -j4
 meson test -C build --no-rebuild --print-errorlogs spacewar spacewar-cpu spacewar-gpu af histogram interpolator fixedpoint pwl quantized
+grep -F 'max step EV=' build/meson-logs/testlog.txt || :
 # The test configuration implicitly includes VIMC. Ship only Simple and SoftISP.
 meson configure build -Dtest=false
 ninja -C build -j4
@@ -43,6 +44,16 @@ meson setup pw-build pipewire --wrap-mode=nodownload --buildtype=release \
     -Dtests=disabled -Dexamples=disabled -Dpipewire-jack=disabled -Dpipewire-v4l2=disabled
 plugin=spa/plugins/libcamera/libspa-libcamera.so
 ninja -C pw-build -j4 "$plugin"
+# Compile the same control enumeration used by the SPA into a device-free test.
+sed -n '/^static struct {$/,/^struct val {$/ { /^struct val {$/!p; }' \
+    pipewire/spa/plugins/libcamera/libcamera-utils.cpp >camera-controls.inc
+sed -n '/^#define BUFFER_FLAG_OUTSTANDING/,/^};$/p' \
+    pipewire/spa/plugins/libcamera/libcamera-source.cpp >camera-buffer.inc
+sed -n '/^static int spa_libcamera_clear_buffers(/,/^}$/p' \
+    pipewire/spa/plugins/libcamera/libcamera-utils.cpp >camera-clear.inc
+g++ -std=gnu++20 -I. -Ipipewire/spa/include "$here/test-pipewire-controls.cpp" \
+    $(pkg-config --cflags --libs libcamera) -o test-pipewire-controls
+./test-pipewire-controls
 ldd -r "pw-build/$plugin" | tee linked.txt
 grep -F "libcamera.so.0.8 => $prefix/lib/" linked.txt
 if grep -E 'not found|undefined symbol|libcamera[^ ]*\.so\.0\.4' linked.txt; then exit 1; fi

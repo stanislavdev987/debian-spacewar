@@ -1,0 +1,88 @@
+--- a/src/ipa/softisp/algorithms/agc.h
++++ b/src/ipa/softisp/algorithms/agc.h
+@@ -35,6 +35,7 @@
+ 
+ private:
+ 	AgcAlgorithm agc_;
++	uint32_t flickerPeriodUs_ = 0;
+ };
+ 
+ } /* namespace ipa::softisp::algorithms */
+--- a/src/ipa/softisp/algorithms/agc.cpp
++++ b/src/ipa/softisp/algorithms/agc.cpp
+@@ -6,6 +6,9 @@
+  */
+ 
+ #include "agc.h"
++
++#include <algorithm>
++#include <cmath>
+ 
+ #include <libcamera/base/log.h>
+ 
+@@ -49,6 +52,10 @@
+ 
+ int Agc::init(IPAContext &context, const ValueNode &tuningData)
+ {
++	flickerPeriodUs_ = tuningData["flicker-period-us"].get<uint32_t>(0);
++	if (flickerPeriodUs_ && (flickerPeriodUs_ < 1000 || flickerPeriodUs_ > 50000))
++		return -EINVAL;
++
+ 	return agc_.init(tuningData, context.camHelper.get(), {
+ 		.sensorInfo = context.sensorInfo,
+ 		.sensorControls = context.sensorControls,
+@@ -75,7 +82,32 @@
+ 		  IPAFrameContext &frameContext, DebayerParams *params)
+ {
+ 	agc_.prepare(context.activeState.agc, frameContext.agc);
+-	params->analogueGain = frameContext.agc.gain;
++	auto &settings = frameContext.agc;
++	const auto &limits = context.configuration.agc;
++	/*
++	 * Keep automatic shutters on whole lamp cycles, compensating the
++	 * shorter integration with analogue gain. A fractional line rounds
++	 * down in the sensor conversion. Accept a one-line tolerance there.
++	 */
++	if (flickerPeriodUs_ && context.camHelper && settings.autoExposureEnabled &&
++	    settings.autoGainEnabled && limits.lineDuration.get<std::micro>() > 0) {
++		const double period = flickerPeriodUs_ / limits.lineDuration.get<std::micro>();
++		const double cycles = std::floor((settings.exposure + 1.0) / period);
++		const double lines = std::min<double>(settings.exposure, std::round(cycles * period));
++		if (lines >= limits.minExposure && lines > 0 && lines < settings.exposure) {
++			const double gain = settings.gain * settings.exposure / lines;
++			if (gain <= limits.maxAnalogueGain) {
++				const auto &sensor = context.camHelper;
++				double actual = sensor->gain(sensor->gainCode(gain));
++				/* Coarse legacy gain controls must not cause brightness steps. */
++				if (std::abs(actual - gain) <= 0.025 * gain) {
++					settings.exposure = static_cast<uint32_t>(lines);
++					settings.gain = gain;
++				}
++			}
++		}
++	}
++	params->analogueGain = settings.gain;
+ }
+ 
+ void Agc::process(IPAContext &context,
+--- a/src/ipa/libipa/awb.cpp
++++ b/src/ipa/libipa/awb.cpp
+@@ -6,6 +6,8 @@
+  */
+ 
+ #include "awb.h"
++
++#include <cmath>
+ 
+ #include <libcamera/base/log.h>
+ 
+@@ -384,7 +386,8 @@
+ 	double ct = awbResult.colourTemperature;
+ 	ct = ct * speed + state.automatic.colourTemperature * (1 - speed);
+ 
+-	state.automatic.colourTemperature = awbResult.colourTemperature;
++	/* Keep the CCM interpolation in step with the filtered colour gains. */
++	state.automatic.colourTemperature = std::lround(ct);
+ 	state.automatic.gains = awbResult.gains * speed +
+ 				state.automatic.gains * (1 - speed);
+ 

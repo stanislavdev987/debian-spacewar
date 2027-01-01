@@ -1,0 +1,61 @@
+--- a/src/libcamera/pipeline/simple/simple.cpp
++++ b/src/libcamera/pipeline/simple/simple.cpp
+@@ -305,7 +305,7 @@
+ 	SimplePipelineHandler *pipe();
+ 
+ 	int init();
+-	int setupLinks();
++	int setupLinks(bool acquired = false);
+ 	int setupFormats(V4L2SubdeviceFormat *format,
+ 			 V4L2Subdevice::Whence whence,
+ 			 Transform transform = Transform::Identity);
+@@ -795,9 +795,18 @@
+ 	}
+ }
+ 
+-int SimpleCameraData::setupLinks()
++int SimpleCameraData::setupLinks(bool acquired)
+ {
+ 	int ret;
++
++	/*
++	 * CAMSS shares a CSID sink between all three camera paths. A different
++	 * CameraManager (such as a cam process between two PipeWire sessions)
++	 * can change its routing while this process holds a cached topology.
++	 * Reassert the mutable links on the pads owned by our pipeline. The
++	 * kernel treats a request for the current link state as a no-op.
++	 */
++	const bool refresh = acquired && sensor_->entity()->device()->driver() == "qcom-camss";
+ 
+ 	/*
+ 	 * Configure all links along the pipeline. Some entities may not allow
+@@ -832,7 +841,8 @@
+ 				if (link == sinkLink)
+ 					continue;
+ 
+-				if ((link->flags() & MEDIA_LNK_FL_ENABLED) &&
++				const bool alternate = refresh && link->sink() == sinkLink->sink();
++				if ((alternate || (link->flags() & MEDIA_LNK_FL_ENABLED)) &&
+ 				    !(link->flags() & MEDIA_LNK_FL_IMMUTABLE)) {
+ 					ret = link->setEnabled(false);
+ 					if (ret < 0)
+@@ -841,7 +851,9 @@
+ 			}
+ 		}
+ 
+-		if (!(sinkLink->flags() & MEDIA_LNK_FL_ENABLED)) {
++		if (!(sinkLink->flags() & MEDIA_LNK_FL_ENABLED) ||
++		    (refresh && sinkLink->sink()->links().size() > 1 &&
++		     !(sinkLink->flags() & MEDIA_LNK_FL_IMMUTABLE))) {
+ 			ret = sinkLink->setEnabled(true);
+ 			if (ret < 0)
+ 				return ret;
+@@ -1613,7 +1625,7 @@
+ 	 * Configure links on the pipeline and propagate formats from the
+ 	 * sensor to the video node.
+ 	 */
+-	ret = data->setupLinks();
++	ret = data->setupLinks(true);
+ 	if (ret < 0)
+ 		return ret;
+ 

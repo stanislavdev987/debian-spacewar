@@ -1,0 +1,95 @@
+--- a/src/libcamera/shaders/meson.build
++++ b/src/libcamera/shaders/meson.build
+@@ -3,6 +3,7 @@
+ # List of shader files to convert to header hex
+ # for the purposes of inclusion in OpenGL debayering
+ shader_files = files([
++    'spacewar_raw10.frag',
+     'bayer_1x_packed.frag',
+     'bayer_unpacked.frag',
+     'bayer_unpacked.vert',
+--- a/include/libcamera/internal/software_isp/debayer_params.h
++++ b/include/libcamera/internal/software_isp/debayer_params.h
+@@ -22,6 +22,7 @@
+ 	Matrix<float, 3, 3> combinedMatrix = { { 1.0, 0.0, 0.0,
+ 						 0.0, 1.0, 0.0,
+ 						 0.0, 0.0, 1.0 } };
++	float analogueGain = 1.0;
+ 	RGB<double> blackLevel = RGB<double>({ 0.0, 0.0, 0.0 });
+ 	float gamma = 1.0;
+ 	float contrastExp = 1.0;
+--- a/src/ipa/softisp/softisp.cpp
++++ b/src/ipa/softisp/softisp.cpp
+@@ -186,6 +186,7 @@
+ 
+ 		params_ = static_cast<DebayerParams *>(mem);
+ 		params_->blackLevel = { { 0.0, 0.0, 0.0 } };
++		params_->analogueGain = 1.0;
+ 		params_->gamma = 1.0 / algorithms::kDefaultGamma;
+ 		params_->contrastExp = 1.0;
+ 		params_->gains = { { 1.0, 1.0, 1.0 } };
+--- a/src/ipa/softisp/algorithms/agc.cpp
++++ b/src/ipa/softisp/algorithms/agc.cpp
+@@ -72,9 +72,10 @@
+ }
+ 
+ void Agc::prepare(IPAContext &context, [[maybe_unused]] const uint32_t frame,
+-		  IPAFrameContext &frameContext, [[maybe_unused]] DebayerParams *params)
++		  IPAFrameContext &frameContext, DebayerParams *params)
+ {
+ 	agc_.prepare(context.activeState.agc, frameContext.agc);
++	params->analogueGain = frameContext.agc.gain;
+ }
+ 
+ void Agc::process(IPAContext &context,
+--- a/src/libcamera/software_isp/debayer_egl.h
++++ b/src/libcamera/software_isp/debayer_egl.h
+@@ -129,6 +129,7 @@
+ 
+ 	/* Contrast */
+ 	GLint contrastExpUniformDataIn_;
++	GLint analogueGainUniform_;
+ 
+ 	float outputScale() const;
+ 
+--- a/src/libcamera/software_isp/debayer_egl.cpp
++++ b/src/libcamera/software_isp/debayer_egl.cpp
+@@ -159,6 +159,7 @@
+ 	blackLevelUniformDataIn_ = glGetUniformLocation(programId_, "blacklevel");
+ 	gammaUniformDataIn_ = glGetUniformLocation(programId_, "gamma");
+ 	contrastExpUniformDataIn_ = glGetUniformLocation(programId_, "contrastExp");
++	analogueGainUniform_ = glGetUniformLocation(programId_, "analogueGain");
+ 
+ 	textureUniformStep_ = glGetUniformLocation(programId_, "tex_step");
+ 	textureUniformSize_ = glGetUniformLocation(programId_, "tex_size");
+@@ -269,17 +270,15 @@
+ 	case libcamera::formats::SGBRG10_CSI2P:
+ 	case libcamera::formats::SGRBG10_CSI2P:
+ 	case libcamera::formats::SRGGB10_CSI2P:
+-		egl_.pushEnv(shaderEnv, "#define RAW10P");
++		fragmentShaderData = spacewar_raw10_frag;
++		vertexShaderData = identity_vert;
+ 		if (BayerFormat::fromPixelFormat(inputFormat).packing == BayerFormat::Packing::None) {
+-			fragmentShaderData = bayer_unpacked_frag;
+-			vertexShaderData = bayer_unpacked_vert;
++			egl_.pushEnv(shaderEnv, "#define RAW10_UNPACKED");
+ 			glFormat_ = GL_RG;
+ 			bytesPerPixel_ = 2;
+-		} else {
+-			fragmentShaderData = bayer_1x_packed_frag;
+-			vertexShaderData = identity_vert;
+-			shaderStridePixels_ = width_;
+ 		}
++		/* textureOut covers the active array. tex_step accounts for padding. */
++		shaderStridePixels_ = width_ * bytesPerPixel_;
+ 		break;
+ 	case libcamera::formats::SBGGR12_CSI2P:
+ 	case libcamera::formats::SGBRG12_CSI2P:
+@@ -593,6 +592,7 @@
+ 	 * Contrast
+ 	 */
+ 	glUniform1f(contrastExpUniformDataIn_, params.contrastExp);
++	glUniform1f(analogueGainUniform_, params.analogueGain);
+ 	LOG(Debayer, Debug) << " contrastExpUniformDataIn_ " << contrastExpUniformDataIn_ << " data " << params.contrastExp;
+ 
+ 	return;

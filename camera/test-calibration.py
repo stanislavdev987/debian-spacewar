@@ -16,7 +16,7 @@ def put(data, offset, raw):
     data[offset:offset + len(raw) + 2] = raw + bytes([1, sum(raw) % 255])
 
 
-def eeprom():
+def eeprom(sample=None):
     data = bytearray(0x528)
     put(data, 0x92, struct.pack('<3H', 820, 120, 330))
     put(data, 0x20, struct.pack('<8H', 100, 160, 160, 120, 110, 160, 160, 108))
@@ -25,6 +25,8 @@ def eeprom():
         for x in range(17):
             v = 64 + 12 * abs(y - 6)
             values = [v + 32 * abs(x - 8), v, v, v + 4 * abs(x - 8)]
+            if sample:
+                values = sample(x, y)
             packed.extend([c & 255 for c in values])
             packed.append(sum((c >> 8) << (6 - 2 * i) for i, c in enumerate(values)))
     raw = b''.join(packed[i:i + 255] + b'\xff' for i in range(0, len(packed), 255))
@@ -47,6 +49,32 @@ class TestCal(unittest.TestCase):
         self.assertEqual(cal['lsc']['b'][0], 168)
         self.assertEqual(cal['lsc']['g'][17], 127)
         self.assertEqual(cal['lsc']['g'][-1], 136)
+
+    def test_lsc_sensitivity(self):
+        def sample(x, y):
+            radius = (x - 8)**2 + (y - 6)**2
+            return [1023 - k * radius for k in (8, 6, 4, 7)]
+        data = eeprom(sample)
+        for sensor in cam['CAMERAS']:
+            grid = cam['calibration'](sensor, data)['lsc']
+            for plane in grid.values():
+                self.assertEqual(len(plane), 289)
+                self.assertEqual(plane[144], 64)
+                self.assertTrue(all(64 <= gain <= 255 for gain in plane))
+            self.assertEqual(grid['r'][0], 255)
+            self.assertEqual(grid['g'][-1], round(64 * 1023 / 523))
+            self.assertEqual(grid['b'][0], round(64 * 1023 / 323))
+            self.assertEqual(grid['b'][17], round(16 * 1023 * (1/323 + 3/400)))
+
+        for x, y, value in [(0, 0, 0), (0, 0, 75), (8, 6, 1022),
+                            (0, 12, 1023), (8, 5, 120)]:
+            def bad(sx, sy):
+                values = sample(sx, sy)
+                if (sx, sy) == (x, y):
+                    values[2] = value
+                return values
+            cal = cam['calibration']('imx766', eeprom(bad))
+            self.assertEqual(set(cal), {'awb', 'focus'})
 
     def test_bad_blocks_are_independent(self):
         for offset, key in [(0x20, 'awb'), (0x98, 'focus'), (0x527, 'lsc')]:
@@ -142,6 +170,49 @@ class TestCal(unittest.TestCase):
         self.assertIn('10.00, 820', output)
         self.assertNotIn('serial', output)
 
+    def test_preview_profile(self):
+        for sensor in cam['CAMERAS']:
+            cal = cam['calibration'](sensor, eeprom())
+            tuning = dict(black=4096, near=.1, gains=[[2300, 1.5, 2], [6500, 2, 1.5]],
+                          ccms=[[5000, [1, 0, 0, 0, 1, 0, 0, 0, 1]]])
+            text = cam['render'](sensor, tuning, cal, 19_200_000)
+            self.assertEqual(text.count('flicker-period-us: 10000'), 1)
+            self.assertIn('algorithm: bayes', text)
+            self.assertIn('offsets: [ 0, 0, 0 ]', text)
+            self.assertIn('qLo: 0.985', text)
+            self.assertIn('exposureTime: [ 10000, 20000, 30000, 60000 ]', text)
+            self.assertIn('r: [112,', text)
+            if sensor == 'imx471':
+                self.assertIn('imx471-xclk-hz: 19200000', text)
+                self.assertNotIn('imx471-xclk-hz', cam['render'](sensor, tuning, cal, 24_000_000))
+                self.assertNotIn('Af:', text)
+                self.assertIn('relativeLuminanceTarget: 0.18', text)
+                self.assertIn('yTarget: 0.75', text)
+                self.assertIn('gain: [ 1.5, 2.0, 4.0, 22.0 ]', text)
+            else:
+                self.assertNotIn('imx471-xclk-hz', text)
+                self.assertIn('relativeLuminanceTarget: 0.14', text)
+                self.assertIn('yTarget: 0.74', text)
+                self.assertIn('gain: [ 1.5, 2.0, 4.0, 16.0 ]', text)
+                self.assertIn('skip-frames: 1', text)
+                self.assertIn('scan-drop: 0.15', text)
+                self.assertIn('max-change: 0.42', text)
+
+    def test_module_clock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            node = tree / '17-001a'
+            (node / 'of_node').mkdir(parents=True)
+            (node / 'name').write_text('imx471')
+            clock = node / 'of_node/clock-frequency'
+            self.assertIsNone(cam['sensor_clock']('imx471', tree))
+            for frequency in [19_200_000, 24_000_000]:
+                clock.write_bytes(struct.pack('>I', frequency))
+                self.assertEqual(cam['sensor_clock']('imx471', tree), frequency)
+            clock.write_bytes(b'broken')
+            self.assertIsNone(cam['sensor_clock']('imx471', tree))
+            self.assertIsNone(cam['sensor_clock']('imx766', tree))
+
     def test_wrong_archive(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / 'fake.tar.gz'
@@ -171,7 +242,9 @@ def fixture(out):
     """No personal values. This is the data source for test-isp.cpp."""
     for name in cam['CAMERAS']:
         tuning = dict(black=4096, near=.1, gains=[[2800, 1.5, 2], [6500, 2, 1.5]],
-                      ccms=[[ct, [1, 0, 0, 0, 1, 0, 0, 0, 1]] for ct in (3000, 6500)])
+                      ccms=[[3000, [1.2, -.2, 0, 0, 1, 0, 0, 0, 1]],
+                            [6500, [1, 0, 0, 0, 1, 0, 0, -.2, 1.2]]])
         data = cam['calibration'](name, eeprom())
         for suffix, profile, blocks in [('', tuning, data), ('-eeprom', None, data), ('-neutral', None, {})]:
-            cam['write_atomic'](Path(out, name + suffix + '.yaml'), cam['render'](name, profile, blocks), 0o644)
+            text = cam['render'](name, profile, blocks, 19_200_000)
+            cam['write_atomic'](Path(out, name + suffix + '.yaml'), text, 0o644)
