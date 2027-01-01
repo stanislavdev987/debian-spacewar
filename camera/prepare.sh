@@ -22,7 +22,7 @@ tar -C pipewire --strip-components=1 -xf pipewire.tar.bz2
       "https://raw.githubusercontent.com/patrickjquinn/Marathon-Shell/$marathon/packaging/packages/libcamera/%" -o '%'
     sha256sum --quiet -c "$here/marathon.sha256"
 )
-for p in marathon/*.patch "$here/sensors.patch" "$here/config.patch" "$here/focus.patch" "$here/gpu.patch" "$here/cpu.patch" "$here/lowlight.patch" "$here/stability.patch" "$here/exposure.patch" "$here/startup.patch" "$here/routing.patch" "$here/queued.patch"; do
+for p in marathon/*.patch "$here/sensors.patch" "$here/config.patch" "$here/focus.patch" "$here/gpu.patch" "$here/cpu.patch" "$here/lowlight.patch" "$here/stability.patch" "$here/exposure.patch" "$here/startup.patch" "$here/routing.patch" "$here/queued.patch" "$here/timing.patch"; do
     patch --batch --forward --fuzz=0 -p1 -d libcamera < "$p"
 done
 install -m644 "$here/spacewar_raw10.frag" libcamera/src/libcamera/shaders/

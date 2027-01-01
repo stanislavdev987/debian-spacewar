@@ -108,6 +108,27 @@ static void test(decltype(&ipaCreate) create, const Sensor &s, int peak, Profile
 	config.sensorControls = sensor;
 	config.lensControls = lens;
 	config.scalerCrop = info.activeArea;
+	if (profile == Profile::Full && std::string(s.model) == "imx471") {
+		/* Only the old 19.2 MHz A063 driver needs the clock correction. */
+		auto checkTiming = [&](uint32_t minimum, uint32_t maximum, uint64_t rate, int64_t frameUs) {
+			auto mode = config;
+			auto &front = mode.sensorInfo;
+			front.outputSize = Size(2304, 1728);
+			front.activeArea = front.analogCrop = front.pixelArrayArea = Rectangle(front.outputSize);
+			front.minLineLength = minimum;
+			front.maxLineLength = maximum;
+			front.pixelRate = rate;
+			front.minFrameLength = 1782;
+			front.maxFrameLength = 2602;
+			mode.scalerCrop = front.activeArea;
+			CHECK(ipa->configure(mode, &camera) == 0);
+			const auto duration = camera.at(&controls::FrameDurationLimits).min().get<int64_t>();
+			CHECK(std::abs(duration - frameUs) <= 1);
+		};
+		checkTiming(2304, 2304 + 65535, 137000000, 41623);
+		checkTiming(2560, 2560, 109600000, 41623);
+		checkTiming(2560, 2560, 137000000, 33299);
+	}
 	CHECK(ipa->configure(config, &camera) == 0);
 	CHECK((camera.find(&controls::AfMode) != camera.end()) == (peak >= 0));
 	CHECK(ipa->start() == 0);
@@ -154,7 +175,7 @@ static void test(decltype(&ipaCreate) create, const Sensor &s, int peak, Profile
 		CHECK(std::abs(p.blackLevel.g() - 16.0 / 255) < 0.0001);
 		if (frame == 10) {
 			if (lsc)
-				CHECK(p.lscLut[0] == 255 && p.lscLut[144 * 4] == 64);
+				CHECK(p.lscLut[0] == 112 && p.lscLut[144 * 4] == 64);
 			CHECK(p.gains.r() < 3 && p.gains.b() < 3);
 		}
 		double ev = applied.lines * s.gain(applied.code);
@@ -215,7 +236,7 @@ static void test(decltype(&ipaCreate) create, const Sensor &s, int peak, Profile
 			st.valid = frame % 3 == 0;
 			st.yHistogram.fill(0);
 			double ev = applied.lines * s.gain(applied.code);
-			st.yHistogram[std::clamp(4 + int(ev / 90), 4, 63)] = 1000;
+			st.yHistogram[std::clamp(4 + int(ev / 310), 4, 63)] = 1000;
 			ipa->processStats(frame, 0, v4l2);
 			CHECK(events == frame + 1);
 			auto chosen = settings[frame % 2];
@@ -280,7 +301,7 @@ static void test(decltype(&ipaCreate) create, const Sensor &s, int peak, Profile
 				}
 				history.push_back(chosen);
 			}
-			CHECK(low > 100 && high < 750 && high <= low * 1.1);
+			CHECK(low > 220 && high < 350 && high <= low * 1.1);
 		}
 		std::cout << "max step EV=" << maxStep << " WB=" << maxColour << " CCM=" << maxCcm << std::endl;
 		CHECK(maxStep > 0.04 && maxStep < 0.13);
@@ -290,7 +311,8 @@ static void test(decltype(&ipaCreate) create, const Sensor &s, int peak, Profile
 	ipa->stop();
 	const auto [low, high] = std::minmax_element(tail.begin(), tail.end());
 	std::cout << "EV " << *low << ".." << *high << ", focus " << position << std::endl;
-	CHECK(*low > 300 && *high < 800 && *high < *low * 1.08);
+	const bool front = std::string(s.model) == "imx471";
+	CHECK(*low > (front ? 300 : 130) && *high < (front ? 480 : 220) && *high < *low * 1.08);
 }
 
 int main()

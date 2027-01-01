@@ -170,6 +170,49 @@ class TestCal(unittest.TestCase):
         self.assertIn('10.00, 820', output)
         self.assertNotIn('serial', output)
 
+    def test_preview_profile(self):
+        for sensor in cam['CAMERAS']:
+            cal = cam['calibration'](sensor, eeprom())
+            tuning = dict(black=4096, near=.1, gains=[[2300, 1.5, 2], [6500, 2, 1.5]],
+                          ccms=[[5000, [1, 0, 0, 0, 1, 0, 0, 0, 1]]])
+            text = cam['render'](sensor, tuning, cal, 19_200_000)
+            self.assertEqual(text.count('flicker-period-us: 10000'), 1)
+            self.assertIn('algorithm: bayes', text)
+            self.assertIn('offsets: [ 0, 0, 0 ]', text)
+            self.assertIn('qLo: 0.985', text)
+            self.assertIn('exposureTime: [ 10000, 20000, 30000, 60000 ]', text)
+            self.assertIn('r: [112,', text)
+            if sensor == 'imx471':
+                self.assertIn('imx471-xclk-hz: 19200000', text)
+                self.assertNotIn('imx471-xclk-hz', cam['render'](sensor, tuning, cal, 24_000_000))
+                self.assertNotIn('Af:', text)
+                self.assertIn('relativeLuminanceTarget: 0.18', text)
+                self.assertIn('yTarget: 0.75', text)
+                self.assertIn('gain: [ 1.5, 2.0, 4.0, 22.0 ]', text)
+            else:
+                self.assertNotIn('imx471-xclk-hz', text)
+                self.assertIn('relativeLuminanceTarget: 0.14', text)
+                self.assertIn('yTarget: 0.74', text)
+                self.assertIn('gain: [ 1.5, 2.0, 4.0, 16.0 ]', text)
+                self.assertIn('skip-frames: 1', text)
+                self.assertIn('scan-drop: 0.15', text)
+                self.assertIn('max-change: 0.42', text)
+
+    def test_module_clock(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            tree = Path(tmp)
+            node = tree / '17-001a'
+            (node / 'of_node').mkdir(parents=True)
+            (node / 'name').write_text('imx471')
+            clock = node / 'of_node/clock-frequency'
+            self.assertIsNone(cam['sensor_clock']('imx471', tree))
+            for frequency in [19_200_000, 24_000_000]:
+                clock.write_bytes(struct.pack('>I', frequency))
+                self.assertEqual(cam['sensor_clock']('imx471', tree), frequency)
+            clock.write_bytes(b'broken')
+            self.assertIsNone(cam['sensor_clock']('imx471', tree))
+            self.assertIsNone(cam['sensor_clock']('imx766', tree))
+
     def test_wrong_archive(self):
         with tempfile.TemporaryDirectory() as tmp:
             src = Path(tmp) / 'fake.tar.gz'
@@ -203,7 +246,5 @@ def fixture(out):
                             [6500, [1, 0, 0, 0, 1, 0, 0, -.2, 1.2]]])
         data = cam['calibration'](name, eeprom())
         for suffix, profile, blocks in [('', tuning, data), ('-eeprom', None, data), ('-neutral', None, {})]:
-            text = cam['render'](name, profile, blocks)
-            if not suffix and name == 's5kjn1':
-                text = text.replace('  - Agc:\n', '  - Agc:\n      flicker-period-us: 10000\n')
+            text = cam['render'](name, profile, blocks, 19_200_000)
             cam['write_atomic'](Path(out, name + suffix + '.yaml'), text, 0o644)

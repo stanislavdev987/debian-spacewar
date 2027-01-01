@@ -293,10 +293,29 @@ def read_device(sensor, devices=I2C):
     return cal
 
 
-def render(sensor, tuning, cal):
+def sensor_clock(sensor, devices):
+    """Read the fixed module clock from DT without opening a V4L2 node."""
+    if sensor != 'imx471' or devices is None:
+        return None
+    buses = list(sensor_buses(sensor, devices))
+    if len(buses) != 1:
+        return None
+    path = devices / f'{buses[0]}-{CAMERAS[sensor][0]:04x}/of_node/clock-frequency'
+    try:
+        return struct.unpack('>I', path.read_bytes())[0]
+    except (OSError, struct.error):
+        return None
+
+
+def render(sensor, tuning, cal, clock=None):
     lines = ['%YAML 1.1', '---', 'version: 1', 'algorithms:', '  - BlackLevel:',
              f'      blackLevel: {tuning["black"] if tuning else 4096}', '  - Awb:']
     if tuning:
+        if len(tuning['gains']) >= 2:
+            lines += ['      algorithm: bayes', '      AwbMode:', '        Auto:',
+                      '          lo: 2300', '          hi: 6500', '      priors:',
+                      '        - lux: 500', '          ct: [ 2300, 6500 ]',
+                      '          probability: [ 1.0, 1.0 ]']
         lines.append('      colourGains:')
         red, blue = cal.get('awb', (1, 1))
         for ct, r, b in tuning['gains']:
@@ -304,20 +323,40 @@ def render(sensor, tuning, cal):
         lines += ['  - Ccm:', '      ccms:']
         for ct, matrix in tuning['ccms']:
             values = ', '.join(f'{v:.4f}' for v in matrix)
-            lines += [f'        - ct: {ct}', f'          ccm: [ {values} ]']
+            lines += [f'        - ct: {ct}', f'          ccm: [ {values} ]',
+                      '          offsets: [ 0, 0, 0 ]']
     if 'lsc' in cal:
         lines += ['  - Lsc:', '      sets:', '        - ct: 5000']
         for colour in 'rgb':
-            lines.append(f'          {colour}: ' + json.dumps(cal['lsc'][colour]))
-    lines += ['  - Adjust:', '  - Agc:']
+            # Full edge compensation amplifies shot noise in the preview.
+            table = [round(64 * min(1.75, (v / 64)**0.55)) for v in cal['lsc'][colour]]
+            lines.append(f'          {colour}: ' + json.dumps(table))
+    front = sensor == 'imx471'
+    contrast, luminance, ceiling, max_gain = ((1.025, 0.18, 0.75, 22.0) if front else
+                                               (1.08, 0.14, 0.74, 16.0))
+    lines += ['  - Adjust:', f'      contrast: {contrast}', '  - Agc:',
+              '      flicker-period-us: 10000']
+    if front and clock == 19_200_000:
+        lines.append('      imx471-xclk-hz: 19200000')
+    lines += [f'      relativeLuminanceTarget: {luminance}', '      AeConstraintMode:',
+              '        Normal:']
+    if front:
+        lines += ['          lower:', '            qLo: 0.96', '            qHi: 0.985',
+                  '            yTarget: 0.32']
+    lines += ['          upper:', '            qLo: 0.985', '            qHi: 1.0',
+              f'            yTarget: {ceiling}', '      AeExposureMode:', '        Normal:',
+              '          exposureTime: [ 10000, 20000, 30000, 60000 ]',
+              f'          gain: [ 1.5, 2.0, 4.0, {max_gain} ]']
     if 'focus' in cal and CAMERAS[sensor][2]:
         far, near = cal['focus']
         # The unlabelled margins in the Android descriptor are ambiguous.
         # Keep the entire search inside the measured stops.
         dioptres = 1 / tuning['near'] if tuning else (10 if sensor == 'imx766' else 25)
-        step = max(1, round((near - far) / (20 if sensor == 'imx766' else 10)))
-        lines += ['  - Af:', f'      coarse-step: {step}', f'      fine-step: {max(1, round(step/5))}',
-                  '      skip-frames: 2', '      scan-drop: 0.3',
+        main = sensor == 'imx766'
+        step = max(1, round((near - far) / (12 if main else 8)))
+        fine = max(1, round(round((near - far) / (14 if main else 9)) / 4))
+        lines += ['  - Af:', f'      coarse-step: {step}', f'      fine-step: {fine}',
+                  '      skip-frames: 1', '      scan-drop: 0.15', '      max-change: 0.42',
                   f'      map: [ 0.0, {far}, {dioptres:.2f}, {near} ]']
     return '\n'.join(lines + ['...', ''])
 
@@ -339,7 +378,7 @@ def generate(profiles, output, devices=None):
     for sensor in CAMERAS:
         cal = read_device(sensor, devices) if devices is not None else {}
         tuning = profiles.get(sensor)
-        text = render(sensor, tuning, cal)
+        text = render(sensor, tuning, cal, sensor_clock(sensor, devices))
         write_atomic(output / (sensor + '.yaml'), text, 0o644)
         label = tuning['module'] if tuning else 'neutral'
         print(f'{sensor}: {label}, EEPROM {", ".join(sorted(cal)) or "—"}')
