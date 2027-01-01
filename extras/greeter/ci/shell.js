@@ -123,7 +123,8 @@ async function test() {
     await display(2, 0);
     const info = Main.extensionManager.lookup(UUID);
     must(info, 'missing extension');
-    const d0 = Main.screenShield?._dialog;
+    await until('GDM startup', () => Main.screenShield?._dialog);
+    const d0 = Main.screenShield._dialog;
     const [, [[spec]], monitors, props] = await call('GetCurrentState');
     print('OK display ' + JSON.stringify([spec, monitors, props['layout-mode']]));
     print('OK greeter ' + JSON.stringify({
@@ -135,6 +136,7 @@ async function test() {
         first: info.stateObj?._ui?._first, screen: info.stateObj?._ui?._screen,
         logo: d0?._settings.get_string('logo'),
     }));
+    must(d0._disableUserList !== undefined, 'LoginDialog missed startup-complete');
     if (!info.stateObj?._ui?.who.visible)
         await shot('initial');
     await until('first account', () => info.stateObj?._ui?.who.visible);

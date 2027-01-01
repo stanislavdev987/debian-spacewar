@@ -58,11 +58,13 @@ gdbus call --system --dest org.freedesktop.login1 --object-path /org/freedesktop
     --method org.freedesktop.DBus.Mock.AddMethod org.freedesktop.login1.Manager GetUser u o \
     'ret = "/org/freedesktop/login1/user/_" + str(args[0])' >/dev/null
 export XDG_SESSION_ID=c1
-gsettings set org.gnome.desktop.interface enable-animations false
+# GDM_GREETER_TEST delays startup-prepared by 200 ms. Shell's 500 ms
+# animation keeps startup-complete (where LoginDialog loads users) after it.
+gsettings set org.gnome.desktop.interface enable-animations true
 gsettings set org.gnome.shell welcome-dialog-last-shown-version 99
 gsettings get org.gnome.shell enabled-extensions | grep -F spacewar-greeter
 gsettings get org.gnome.shell allow-extension-installation | grep -x false
-timeout 160 gnome-shell --mode=gdm --wayland --no-x11 --headless --unsafe-mode \
+timeout 160 gnome-shell --mode=gdm --wayland --no-x11 --headless --force-animations --unsafe-mode \
     --virtual-monitor 1080x2400@120 --automation-script /home/tester/shell.js
 SESSION
 check() {
