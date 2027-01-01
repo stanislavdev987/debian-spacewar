@@ -10,6 +10,7 @@ import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {sleep, disableHelperAutoExit} from 'resource:///org/gnome/shell/ui/scripting.js';
 import {getInputSourceManager} from 'resource:///org/gnome/shell/ui/status/keyboard.js';
 import {LoginDialog} from 'resource:///org/gnome/shell/gdm/loginDialog.js';
+import {MessageType} from 'resource:///org/gnome/shell/gdm/util.js';
 import {AuthPrompt, AuthPromptStatus} from 'resource:///org/gnome/shell/gdm/authPrompt.js';
 
 const UUID = 'spacewar-greeter@spacewar.local';
@@ -182,6 +183,35 @@ async function test() {
         await sleep(900);
         await shot(id);
         measure(true);
+        if (!multi || scale !== 2 || angle > 1)
+            continue;
+        // A direct activation alone won't catch a popup under the keyboard.
+        menu._button.emit('clicked', 1);
+        await until('GDM session popup', () => menu._menu.isOpen && menu._menu.actor.mapped);
+        await sleep(500);
+        const edge = global.screen_height - (Main.keyboard.visible ? Main.layoutManager.keyboardBox.height : 0);
+        const [mx, my, mw, mh] = rect(menu._menu.actor);
+        print('OK session popup ' + [mx, my, mw, mh, edge]);
+        await shot(angle ? 'session-wide' : 'session');
+        if (mx < 0 || my < 0 || mx + mw > global.screen_width || my + mh > edge + 1)
+            failures.push('session popup clipped ' + [mx, my, mw, mh, edge]);
+        menu._items.get('plasma').activate(null);
+        await until('GDM session choice', () => !menu._menu.isOpen && menu._activeSessionId === 'plasma');
+        await sleep(400);
+        must(selection === 'plasma', 'session callback');
+        menu.setActiveSession('gnome');
+        p._entry.grab_key_focus();
+        Main.keyboard.open(Main.layoutManager.primaryIndex);
+        p.setMessage('Неверный пароль. Попробуйте ещё раз.', MessageType.ERROR);
+        await until('retry with keyboard', () => Main.keyboard.visible);
+        await sleep(600);
+        await shot(angle ? 'retry-wide' : 'retry');
+        measure(true);
+        const [, y, , tall] = rect(p._message);
+        if (y + tall > global.screen_height - Main.layoutManager.keyboardBox.height + 1)
+            failures.push('authentication error behind keyboard');
+        p.setMessage(null, MessageType.INFO);
+        p._message.hide();
     }
     await display(2, 0);
     group('us').activate(false);
@@ -191,6 +221,13 @@ async function test() {
     await until('chooser', () => d._userSelectionBox.visible);
     await sleep(500);
     await shot('chooser');
+    d._notListedButton.emit('clicked', 1);
+    await until('manual username', () => p.mapped && p.cancelButton.mapped && !ui.who.visible);
+    must(!multi || !menu._button.mapped, 'unexpected session selector on username prompt');
+    await sleep(400);
+    await shot('manual');
+    p.cancelButton.emit('clicked', 1);
+    await until('return to chooser', () => d._userSelectionBox.visible);
     d._userList.getItemFromUserName('anna').emit('activate');
     await until('switch', () => ui._shown?.get_user_name() === 'anna');
     ui.actions.get_first_child().emit('clicked', 1);
@@ -198,6 +235,25 @@ async function test() {
     Main.keyboard.open(Main.layoutManager.primaryIndex);
     await sleep(800);
     await shot('create');
+    const add = ui._accounts._modal;
+    const [, name, first, repeat] = add.contentLayout.get_children();
+    const submit = add.buttonLayout.get_last_child();
+    for (const [login, password, confirm, focus] of [
+        ['invalid name', '', '', name], ['guest', 'short', 'short', first],
+        ['guest', 'example1', 'example2', repeat],
+    ]) {
+        name.set_text(login);
+        first.set_text(password);
+        repeat.set_text(confirm);
+        submit.emit('clicked', 1);
+        await sleep(150);
+        must(!ui._accounts._pending && add.mapped && focus.contains(global.stage.get_key_focus()),
+            'invalid account must remain in the form');
+    }
+    name.set_text('');
+    first.set_text('');
+    repeat.set_text('');
+    name.grab_key_focus();
     if (multi) {
         await display(2, 1);
         await sleep(550);
