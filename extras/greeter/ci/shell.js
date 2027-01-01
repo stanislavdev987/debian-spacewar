@@ -9,6 +9,7 @@ import Shell from 'gi://Shell';
 import * as Main from 'resource:///org/gnome/shell/ui/main.js';
 import {sleep, disableHelperAutoExit} from 'resource:///org/gnome/shell/ui/scripting.js';
 import {getInputSourceManager} from 'resource:///org/gnome/shell/ui/status/keyboard.js';
+import {Component as PolkitAgent} from 'resource:///org/gnome/shell/ui/components/polkitAgent.js';
 import {LoginDialog} from 'resource:///org/gnome/shell/gdm/loginDialog.js';
 import {MessageType} from 'resource:///org/gnome/shell/gdm/util.js';
 import {AuthPrompt, AuthPromptStatus} from 'resource:///org/gnome/shell/gdm/authPrompt.js';
@@ -118,6 +119,53 @@ function check(ui, kb) {
     checkButtons(Main.panel);
     if (kb)
         checkButtons(Main.keyboard.keyboardActor);
+}
+
+// Ask Shell to lay out its real administrator prompt with an inert identity.
+// No agent registration and no polkit or PAM session in the headless test.
+async function confirmation(ui, failures) {
+    const manager = AccountsService.UserManager.get_default();
+    const admin = new Demo('tester', 'Spacewar', 7);
+    Object.defineProperty(admin, 'is_loaded', {value: false});
+    const agent = {_onDialogDone() {}};
+    ui._accounts._pending = true;
+    manager.get_user = () => admin;
+    try {
+        PolkitAgent.prototype._onInitiate.call(agent, null,
+            'org.freedesktop.accounts.user-administration',
+            'Для изменения пользовательских данных требуется аутентификация',
+            '', '', ['tester']);
+    } finally {
+        delete manager.get_user;
+    }
+    const modal = agent._currentDialog;
+    must(!modal._session, 'active session in a layout-only test');
+    modal._userLabel.set_text(admin.get_real_name());
+    modal._userAvatar.update();
+    modal._onSessionRequest(null, 'Password:', false);
+    await until('confirmation dialog', () => modal.mapped);
+    Main.keyboard.open(Main.layoutManager.primaryIndex);
+    await until('confirmation keyboard', () => Main.keyboard.visible);
+    for (const angle of [0, 1, 3]) {
+        if (angle)
+            await display(2, angle);
+        await sleep(900);
+        must(Main.keyboard.visible, 'confirmation keyboard lost on rotation');
+        const edge = global.screen_height - Main.layoutManager.keyboardBox.height;
+        const box = rect(modal.contentLayout.get_parent());
+        const buttons = rect(modal.buttonLayout);
+        print('OK administrator dialog ' + angle + ': ' + box + ' buttons ' + buttons + ' edge ' + edge);
+        await shot(['confirm', 'confirm-wide', '', 'confirm-wide-left'][angle]);
+        for (const [x, y, w, h] of [box, buttons]) {
+            if (x < 0 || y < 0 || x + w > global.screen_width || y + h > edge + 1)
+                failures.push('administrator dialog under keyboard ' + [angle, x, y, w, h, edge]);
+        }
+    }
+    modal.close();
+    ui._accounts._pending = false;
+    Main.keyboard.close();
+    await sleep(600);
+    await display(2, 0);
 }
 
 async function test() {
@@ -279,6 +327,8 @@ async function test() {
     form.close();
     Main.keyboard.close();
     await sleep(600);
+    if (multi)
+        await confirmation(ui, failures);
     // Policy changes must remove all styling and return the session button.
     ext._settings.set_boolean('disable-user-list', true);
     await until('policy fallback', () => !ext._ui);
