@@ -31,7 +31,7 @@ CONTROL
 if [[ -d $root/etc ]];then (cd "$root";find etc -type f -printf '/%p\n'|sort) >"$root/DEBIAN/conffiles";fi
 doc="$root/usr/share/doc/spacewar-workstation"
 install -Dm644 ../LICENSE "$doc/copyright"
-for s in build-server touch network;do install -Dm644 "$s/README.md" "$doc/$s.md";done
+for s in build-server touch network greeter;do install -Dm644 "$s/README.md" "$doc/$s.md";done
 install -Dm644 README.md "$doc/README.md"
 install -Dm644 ACCEPTANCE.md "$doc/ACCEPTANCE.md"
 test -z "$(find "$root" -name '*.pem' -o -name '*.key' -o -name '*.nmconnection' -o -name '*id_ed25519*')"

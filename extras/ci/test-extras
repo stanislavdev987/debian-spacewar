@@ -19,6 +19,9 @@ python3 -B tests/test-stock-power.py
 /usr/bin/python3 -B tests/test-profiles.py "${profiles_args[@]}"
 node extras/touch/test.mjs
 python3 -B extras/touch/test-copy.py
+python3 -B extras/greeter/test.py
+python3 -B extras/ci/gdm-qa/test-ready.py
+bash -n extras/greeter/install.sh
 /usr/bin/python3 -B desktop/test-backlight.py
 python3 -B desktop/test-apps.py
 bash -n extras/build-server/tests/test-integration.sh

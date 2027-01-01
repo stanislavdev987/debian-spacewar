@@ -155,6 +155,10 @@ async function test() {
     if (multi) {
         menu._items.get('plasma').activate(null);
         must(selection === 'plasma', 'GDM session activation');
+        menu.updateSensitivity(false);
+        must(!menu._button.visible, 'disabled session selector');
+        menu.updateSensitivity(true);
+        must(menu._button.visible, 'restored session selector');
         menu.setActiveSession('gnome');
     }
     const sources = Object.values(getInputSourceManager().inputSources);
@@ -191,7 +195,11 @@ async function test() {
         await sleep(500);
         const edge = global.screen_height - (Main.keyboard.visible ? Main.layoutManager.keyboardBox.height : 0);
         const [mx, my, mw, mh] = rect(menu._menu.actor);
-        print('OK session popup ' + [mx, my, mw, mh, edge]);
+        const [bx, by, bw, bh] = rect(menu._button);
+        const gap = Math.min(Math.abs(my + mh - by), Math.abs(my - by - bh));
+        print('OK session popup ' + [mx, my, mw, mh, edge] + ' button ' + [bx, by, bw, bh]);
+        if (gap > 20 || mx + mw < bx || mx > bx + bw || overlaps(rect(menu._menu.actor), rect(menu._button)))
+            failures.push('session popup did not follow its button ' + gap);
         await shot(angle ? 'session-wide' : 'session');
         if (mx < 0 || my < 0 || mx + mw > global.screen_width || my + mh > edge + 1)
             failures.push('session popup clipped ' + [mx, my, mw, mh, edge]);

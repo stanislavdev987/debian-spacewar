@@ -54,6 +54,25 @@ jobs:
           name: greeter-synthetic
           path: ${{ runner.temp }}/shots/*.png
           retention-days: 3
+  profile:
+    if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[gdm-qa]'))
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 10
+    env:
+      SPACEWAR_BUILD_ID: ${{ github.run_id }}
+      SPACEWAR_PROFILE: full
+    steps:
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803
+        with:
+          persist-credentials: false
+      - name: Run the full profile checks before starting a kernel build
+        run: |
+          set -euo pipefail
+          python3 -B extras/prepare.py --apply full
+          sudo apt-get -qq update
+          sudo apt-get -qq install -y --no-install-recommends build-essential patch bc flex bison libelf-dev libssl-dev kmod cpio perl python3-gi device-tree-compiler zstd e2fsprogs openssh-client dbus-daemon dbus-bin
+          bash ci/check
+          bash extras/ci/test-extras
   guest:
     # Explicit integration check against an existing main artifact, no kernel rebuild.
     if: github.event_name == 'workflow_dispatch' || (github.event_name == 'push' && contains(github.event.head_commit.message, '[gdm-qa]'))

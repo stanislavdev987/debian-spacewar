@@ -206,27 +206,53 @@ class Greeter {
         const btn = menu._button;
         const oldChild = btn.child;
         const oldStyle = btn.style_class;
+        const oldVisible = btn.visible;
+        const popup = menu._menu;
+        const alignment = popup._arrowAlignment;
+        const side = popup.actor._userArrowSide;
+        this._style(popup.actor, 'swg-sessions');
+        // Opening a menu drops entry focus. The keyboard then slides away
+        // and the whole prompt moves, without changing the button's size.
+        let reposition = 0;
+        this._watch(this.p, 'notify::allocation', () => {
+            if (!popup.isOpen || reposition)
+                return;
+            reposition = GLib.idle_add(GLib.PRIORITY_DEFAULT_IDLE, () => {
+                reposition = 0;
+                if (popup.isOpen)
+                    popup.actor.queue_relayout();
+                return GLib.SOURCE_REMOVE;
+            });
+        });
         const title = label('', 'swg-session');
         const content = row(symbol('video-display-symbolic'), title, symbol('pan-down-symbolic'));
         this._undo.push(() => {
+            if (reposition)
+                GLib.source_remove(reposition);
             menu.close();
+            popup._arrowAlignment = alignment;
+            popup.actor._userArrowSide = side;
             if (btn.get_parent() === this.actions)
                 this.actions.remove_child(btn);
             menu.set_child(btn);
             btn.style_class = oldStyle;
+            btn.visible = oldVisible;
             btn.set_child(oldChild);
             content.destroy();
         });
+        popup._arrowAlignment = 0.5;
+        popup.actor._userArrowSide = St.Side.TOP;
         menu.set_child(null);
         btn.style_class = 'swg-action';
         btn.set_child(content);
         this.actions.add_child(btn);
         const update = () => {
-            btn.visible = menu.visible;
+            btn.visible = menu.visible && menu.opacity > 0;
             title.text = menu._items.get(menu._activeSessionId)?.label?.text ??
                 tr('Среда', 'Session');
         };
         this._watch(menu, 'notify::visible', update);
+        this._watch(menu, 'notify::opacity', update);
         this._watch(menu, 'session-activated', update);
         // Default-session-name-changed can arrive after the initial prompt.
         const original = menu.setActiveSession;

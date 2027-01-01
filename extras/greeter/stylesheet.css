@@ -118,6 +118,31 @@
     border-color: #ff8cc4;
 }
 .swg-session { max-width: 96px; }
+.swg-sessions.popup-menu {
+    min-width: 220px;
+    color: #ffffff;
+    -boxpointer-gap: 6px;
+}
+.swg-sessions .popup-menu-content {
+    background-color: #27132e;
+    border-radius: 22px;
+    border: 1px solid rgba(255,172,214,0.42);
+    padding: 6px;
+}
+.swg-sessions .popup-menu-item {
+    min-height: 44px;
+    padding: 0 12px;
+    font-size: 17px;
+    border-radius: 16px;
+    color: #fde8f3;
+}
+.swg-sessions .popup-menu-item:focus,
+.swg-sessions .popup-menu-item:hover,
+.swg-sessions .popup-menu-item:active {
+    background-color: #582650;
+    color: #ffffff;
+}
+.swg-sessions .popup-menu-ornament { color: #ff8cc4; }
 .swg-wide .swg-name { font-size: 22px; max-width: 270px; }
 .swg-wide .swg-capsule { min-height: 52px; }
 .swg-compact .swg-avatar {
