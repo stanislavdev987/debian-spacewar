@@ -2,6 +2,7 @@
 // Only in the throw-away, headless Shell. Exercise the real LoginDialog actors,
 // native session menu and OSK against an inert user list. No PAM or credentials.
 import AccountsService from 'gi://AccountsService';
+import Clutter from 'gi://Clutter';
 import Gio from 'gi://Gio';
 import GLib from 'gi://GLib';
 import GObject from 'gi://GObject';
@@ -89,6 +90,13 @@ function rect(actor) {
     return [r.get_x(), r.get_y(), r.get_width(), r.get_height()].map(Math.round);
 }
 const overlaps = ([x, y, w, h], [a, b, c, d]) => x + w > a && x < a + c && y + h > b && y < b + d;
+function touchTarget(actor, what) {
+    const [x, y, w, h] = rect(actor);
+    const picked = global.stage.get_actor_at_pos(Clutter.PickMode.REACTIVE,
+        Math.floor(x + w / 2), Math.floor(y + h / 2));
+    must(actor.mapped && actor.reactive && picked && (picked === actor || actor.contains(picked)),
+        what + ' blocked at ' + [x, y, w, h] + ' by ' + picked?.constructor.name);
+}
 function check(ui, kb) {
     const {width: w, height: h} = Main.layoutManager.primaryMonitor;
     const {side, scale} = ui._screen;
@@ -116,6 +124,13 @@ function check(ui, kb) {
         for (const child of actor.get_children())
             checkButtons(child);
     };
+    // An actor may have valid coordinates and still be covered by an
+    // invisible sibling or a panel. Check Clutter's actual input target.
+    touchTarget(ui.go, 'sign in');
+    touchTarget(ui.who, 'choose user');
+    touchTarget(ui.p._entry, 'prompt');
+    for (const button of ui.actions.get_children())
+        touchTarget(button, 'action');
     checkButtons(Main.panel);
     if (kb)
         checkButtons(Main.keyboard.keyboardActor);
@@ -152,6 +167,7 @@ async function confirmation(ui, failures) {
         await sleep(900);
         must(Main.keyboard.visible, 'confirmation keyboard lost on rotation');
         const edge = global.screen_height - Main.layoutManager.keyboardBox.height;
+        touchTarget(modal.buttonLayout.get_first_child(), 'cancel confirmation');
         const box = rect(modal.contentLayout.get_parent());
         const buttons = rect(modal.buttonLayout);
         print('OK administrator dialog ' + angle + ': ' + box + ' buttons ' + buttons + ' edge ' + edge);
@@ -329,6 +345,19 @@ async function test() {
     await sleep(600);
     if (multi)
         await confirmation(ui, failures);
+    // Only the inert user list is present. No verifier or credentials are
+    // used here. Pressing the arrow twice must activate AuthPrompt once.
+    await until('return from form', () => d._userSelectionBox.visible);
+    d._userList.getItemFromUserName('spacewar').emit('activate');
+    await until('submit ready', () => p.mapped && p._entry.reactive && ui.go.mapped);
+    must(!p._queryingService && !d._nextSignalId, 'unexpected live query');
+    let submits = 0;
+    const signal = p.connect('next', () => { submits++; });
+    ui.go.emit('clicked', 1);
+    ui.go.emit('clicked', 1);
+    p.disconnect(signal);
+    must(submits === 1 && !p._entry.reactive, 'submit count ' + submits);
+    print('OK native AuthPrompt submitted once');
     // Policy changes must remove all styling and return the session button.
     ext._settings.set_boolean('disable-user-list', true);
     await until('policy fallback', () => !ext._ui);
