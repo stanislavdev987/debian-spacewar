@@ -218,6 +218,64 @@ static void test(decltype(&ipaCreate) create, const Sensor &s, int peak, Profile
 			}
 		}
 	}
+	if (profile == Profile::Full && std::string(s.model) == "imx471") {
+		/* Alternate illuminants and scene brightness. Replay 0..5 frames
+		 * of extra control latency on top of the current sensor frame. */
+		std::vector<Settings> history(6, settings[(events - 1) % 2]);
+		auto previous = *params.data;
+		double maxStep = 0.0, maxColour = 0.0, maxCcm = 0.0;
+		for (unsigned int delay = 0; delay <= 5; ++delay) {
+			double low = 1e9, high = 0;
+			for (unsigned int i = 0; i < 288; ++i) {
+				auto frame = events;
+				const auto applied = history[history.size() - 1 - delay];
+				ControlList v4l2(sensor);
+				v4l2.set(exp.id(), applied.lines);
+				v4l2.set(gain.id(), applied.code);
+				ipa->queueRequest(frame, ControlList(camera));
+				ipa->computeParams(frame);
+				const auto &p = *params.data;
+				const auto &a = previous.gains;
+				CHECK(p.gains.r() > 0 && p.gains.b() > 0);
+				maxColour = std::max({ maxColour, std::abs(p.gains.r() / a.r() - 1.0),
+						       std::abs(p.gains.b() / a.b() - 1.0) });
+				for (size_t j = 0; j < 9; ++j) {
+					const double d = p.combinedMatrix.data()[j] - previous.combinedMatrix.data()[j];
+					CHECK(std::isfinite(d));
+					maxCcm = std::max(maxCcm, std::abs(d));
+				}
+				previous = p;
+				auto &st = *stats.data;
+				st.valid = frame % 3 == 0;
+				st.yHistogram.fill(0);
+				const double appliedEv = applied.lines * s.gain(applied.code);
+				int bin = std::clamp(4 + int(appliedEv / (i < 108 ? 170 : 14)), 4, 63);
+				if (i < 24)
+					bin = i % 6 < 3 ? 4 : 63;
+				st.yHistogram[bin] = 1000;
+				st.sum_ = (i / 66) % 2 ? RGB<uint64_t>{ { 50000, 96000, 115000 } }
+							: RGB<uint64_t>{ { 115000, 96000, 50000 } };
+				ipa->processStats(frame, 0, v4l2);
+				CHECK(events == frame + 1);
+				const auto chosen = settings[frame % 2];
+				const auto prev = history.back();
+				const double ev = chosen.lines * s.gain(chosen.code);
+				const double step = std::abs(std::log2(ev / (prev.lines * s.gain(prev.code))));
+				CHECK(std::isfinite(step));
+				maxStep = std::max(maxStep, step);
+				if (i > 240) {
+					low = std::min(low, ev);
+					high = std::max(high, ev);
+				}
+				history.push_back(chosen);
+			}
+			CHECK(low > 100 && high < 750 && high <= low * 1.1);
+		}
+		std::cout << "max step EV=" << maxStep << " WB=" << maxColour << " CCM=" << maxCcm << std::endl;
+		CHECK(maxStep > 0.04 && maxStep < 0.13);
+		CHECK(maxColour > 0.005 && maxColour < 0.0241);
+		CHECK(maxCcm > 0 && maxCcm < 0.015);
+	}
 	ipa->stop();
 	const auto [low, high] = std::minmax_element(tail.begin(), tail.end());
 	std::cout << "EV " << *low << ".." << *high << ", focus " << position << std::endl;

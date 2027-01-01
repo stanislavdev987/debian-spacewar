@@ -199,7 +199,8 @@ def fixture(out):
     """No personal values. This is the data source for test-isp.cpp."""
     for name in cam['CAMERAS']:
         tuning = dict(black=4096, near=.1, gains=[[2800, 1.5, 2], [6500, 2, 1.5]],
-                      ccms=[[ct, [1, 0, 0, 0, 1, 0, 0, 0, 1]] for ct in (3000, 6500)])
+                      ccms=[[3000, [1.2, -.2, 0, 0, 1, 0, 0, 0, 1]],
+                            [6500, [1, 0, 0, 0, 1, 0, 0, -.2, 1.2]]])
         data = cam['calibration'](name, eeprom())
         for suffix, profile, blocks in [('', tuning, data), ('-eeprom', None, data), ('-neutral', None, {})]:
             text = cam['render'](name, profile, blocks)
