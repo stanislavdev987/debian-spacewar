@@ -53,7 +53,21 @@
  }
  
  int DebayerEGL::getInputConfig(PixelFormat inputFormat, DebayerInputConfig &config)
-@@ -411,8 +437,8 @@
+@@ -401,18 +427,19 @@
+ 	nativeOutputSize_ = outSizeRange.max;
+ 
+ 	/*
+-	 * The output shows the input scaled to cover it, cropped to the output
+-	 * size from the top-left corner. Gather the statistics over that part
+-	 * of the input.
++	 * Centre the scaled viewfinder and measure the same sensor rectangle.
++	 * Align its origin to complete Bayer patterns for the stats reader.
+ 	 */
+ 	const float scale = outputScale();
+ 	window_ = Rectangle(Size(std::min(width_, static_cast<uint32_t>(outputSize_.width / scale)),
+ 				 std::min(height_, static_cast<uint32_t>(outputSize_.height / scale))));
++	window_.x = ((width_ - window_.width) / 2) & ~(inputConfig_.patternSize.width - 1);
++	window_.y = ((height_ - window_.height) / 2) & ~(inputConfig_.patternSize.height - 1);
  	stats_->setWindow(window_);
  	inputCrop_ = window_;
  
@@ -64,7 +78,7 @@
  
  	return 0;
  }
-@@ -461,8 +487,8 @@
+@@ -461,16 +488,17 @@
  	GLfloat firstRed[] = { firstRed_x_, firstRed_y_ };
  	GLfloat imgSize[] = { (GLfloat)width_,
  			      (GLfloat)height_ };
@@ -74,8 +88,19 @@
 +			   1.0f / height_ };
  	GLfloat Stride = (GLfloat)width_ / (shaderStridePixels_ / bytesPerPixel_);
  	GLfloat scale = outputScale();
- 	GLfloat trans = -(1.0f - scale);
-@@ -667,7 +693,8 @@
+-	GLfloat trans = -(1.0f - scale);
++	GLfloat transX = scale - 1.0f - 2.0f * scale * window_.x / width_;
++	GLfloat transY = scale - 1.0f - 2.0f * scale * window_.y / height_;
+ 	GLfloat projMatrix[] = {
+ 		scale, 0, 0, 0,
+ 		0, scale, 0, 0,
+ 		0, 0, 1, 0,
+-		trans, trans, 0, 1
++		transX, transY, 0, 1
+ 	};
+ 	/* Static const coordinates */
+ 	static const GLfloat vcoordinates[4][2] = {
+@@ -667,7 +695,8 @@
  	if (!eglImageOut)
  		return -ENOMEM;
  
@@ -85,7 +110,7 @@
  	setShaderVariableValues(*eglImageIn, params);
  
  	glViewport(0, 0, width_, height_);
-@@ -717,25 +744,31 @@
+@@ -717,25 +746,31 @@
  			assert(!inDmaSyncer);
  			inDmaSyncer.emplace(input->planes()[0].fd, DmaSyncer::SyncType::Read);
  			inMapped.emplace(input, MappedFrameBuffer::MapFlag::Read);
