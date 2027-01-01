@@ -45,10 +45,11 @@ class DebayerEGLTest
 			auto row = &pixels[256 * y];
 			for (int x = 0; x < 64; ++x) {
 				const int distance = std::abs(x % 11 - 5);
-				const double blur[] = { 1.0, 0.84, 0.15, 0.003 };
-				const double stroke = soft ? blur[std::min(3, distance)] : double(distance <= 1);
-				double neutral = x < 22 ? stroke : double(x >= 25 && x < 36);
-				RGB<double> light(intensity * neutral);
+				/* Vary the stroke, not the ambient black background. */
+				const double blur[] = { 1.0, 0.84, 0.15 };
+				const double stroke = soft ? (distance < 3 ? intensity * blur[distance] : 0.003)
+							   : (distance <= 1 ? intensity : 0.0);
+				RGB<double> light(x < 22 ? stroke : (x >= 25 && x < 36 ? intensity : 0.0));
 				if (x >= 39 && x < 50)
 					light = { { 0.55, 0.46, 0.10 } };
 				if (x >= 53)
