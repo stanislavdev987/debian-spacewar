@@ -12,11 +12,11 @@ import tempfile
 import time
 
 if (os.environ.get('GITHUB_ACTIONS') != 'true' or not Path('/.dockerenv').exists() or
-        os.geteuid() or os.environ.get('APT_SIGNING_SUBKEY_B64')):
+        os.geteuid() == 0 or os.environ.get('APT_SIGNING_SUBKEY_B64')):
     sys.exit('Only run unprivileged in the disposable CI container')
 tools = Path('/apt-test')
 sys.path.insert(0, str(tools))
-from archive import build, POOL, require
+from archive import build, DIST, POOL, require
 
 helpers = runpy.run_path(str(tools / 'test.py'))
 cmd = helpers['cmd']
@@ -51,6 +51,9 @@ def prepare(work, deb):
             shutil.copyfile(camera, src / f'spacewar-camera_{v}_arm64.deb')
         dest = work / f'repo{i}'
         build(src, dest, key, i, previous, epoch=now + i)
+        # Cached file: metadata must also have a distinct modification time when
+        # several test generations are produced in the same second.
+        os.utime(dest / DIST / 'InRelease', (now + i, now + i))
         previous = dest
     require((previous / POOL / deb.name).read_bytes() == deb.read_bytes(), 'wrong camera bytes')
 

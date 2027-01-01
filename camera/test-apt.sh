@@ -35,6 +35,7 @@ for gen in 2 3; do
     mv "repo$gen" repo
     apt-get "${opts[@]}" update
     ./guard check
+    test "$(cut -d' ' -f1 var/lib/spacewar/apt/last)" = "$gen"
     if [[ $gen == 2 ]]; then
         apt-get "${opts[@]}" -s --no-install-recommends full-upgrade > opt-out
         if grep -F 'Inst spacewar-camera ' opt-out; then exit 1; fi
